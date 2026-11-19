@@ -1,6 +1,28 @@
 # makingrobot_main_project_03
 MakingRobot팀의 Fairino FR5 매니퓰레이터 프로젝트 진행에 사용되는 저장소입니다.
 
+## 프로젝트: FR5 선물 세트 키팅 로봇
+
+운영자가 화면에서 선물 세트를 고르면 FR5가 손목 D435로 보관 테이블의 블록을 찾아 집고, 트레이형 상자의 맞는 구멍에 끼운 뒤 검사·복구·기록한다.
+
+- 기간: 2026-11-18 ~ 2026-12-03 (기능 동결 12-02)
+- 팀: MakingRobot 4명
+
+## 팀
+
+| 파트 | 담당 | 역할 |
+|---|---|---|
+| A | 문강호 | 비전 |
+| B | 임현진 | 모션 |
+| C | 박준영 | 작업 흐름·복구 |
+| D | 박봉현 | 화면·데이터, 고정 웹캠 |
+
+## 기술
+
+- Ubuntu 22.04, ROS 2 Humble, Python 3.10
+- FAIRINO FR5 + Command Server (`ros2_cmd_server`)
+- RealSense D435 (손목 카메라)
+- MoveIt 2: 시뮬레이션과 도달·충돌 확인에만 쓴다
 
 # 시스템 구조
 
@@ -95,3 +117,25 @@ flowchart TB
     style COM fill:transparent,stroke:#9CA3AF
     linkStyle 1,6 stroke:#C62828,stroke-width:3px
 ```
+
+## 패키지 구성
+
+작성 예정
+
+## 빠른 시작
+
+작성 예정
+
+## 처음 clone한 뒤
+
+Git 훅을 켜기 위해 한 번만 실행한다.
+
+```bash
+bash scripts/setup-git-hooks.sh
+```
+
+## 문서와 규칙
+
+- 팀 공식 문서: [docs/](docs/) 폴더
+- 브랜치 · PR 규칙: [COMMIT_RULES.md](COMMIT_RULES.md)
+- 명명 · 코드 규칙: [CONVENTIONS.md](CONVENTIONS.md)

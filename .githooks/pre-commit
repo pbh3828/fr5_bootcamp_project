@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# COMMIT_RULES.md 1절·4절을 로컬에서 강제한다.
+#  1) main / develop 에 직접 커밋 금지 (PR로만 반영)
+#  2) 브랜치명 형식 경고 (막지는 않음)
+#  3) colcon 빌드 산출물(build/, install/, log/) 커밋 차단
+#  4) 10 MB 초과 파일 차단
+
+set -euo pipefail
+
+branch="$(git symbolic-ref --short -q HEAD || true)"
+
+# rebase 중 등 detached HEAD는 검사하지 않음
+[[ -z "$branch" ]] && exit 0
+
+# ── 1) 보호 브랜치 ──────────────────────────────────────────
+if [[ "$branch" == "main" || "$branch" == "develop" ]]; then
+  echo "" >&2
+  echo "✖ pre-commit 훅: '$branch' 브랜치에는 직접 커밋할 수 없습니다." >&2
+  echo "  작업 브랜치를 만들고 develop으로 PR을 보내세요." >&2
+  echo "    git switch develop && git pull" >&2
+  echo "    git switch -c feature/<scope>-<기능>     예) feature/interfaces-type" >&2
+  echo "" >&2
+  exit 1
+fi
+
+# ── 2) 브랜치명 형식 (경고만) ───────────────────────────────
+if [[ ! "$branch" =~ ^(feature|fix|docs|chore|test)/[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+  echo "⚠ pre-commit 훅 경고: 브랜치명 '$branch'가 규칙과 다릅니다." >&2
+  echo "  feature|fix|docs|chore|test/<scope>-<기능> (영문 소문자 + 하이픈)" >&2
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+errors=0
+
+mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR)
+
+# ── 3) 빌드 산출물 ──────────────────────────────────────────
+# 워크스페이스 위치가 정해지지 않았으므로 어느 깊이에 있든 막는다.
+for f in "${staged[@]}"; do
+  case "$f" in
+    build/*|install/*|log/*|*/build/*|*/install/*|*/log/*)
+      echo "✖ colcon 빌드 산출물은 커밋하지 않습니다: $f" >&2; errors=1 ;;
+  esac
+done
+
+# ── 4) 대용량 파일 ──────────────────────────────────────────
+limit=$((10 * 1024 * 1024))
+for f in "${staged[@]}"; do
+  [[ -f "$repo_root/$f" ]] || continue
+  size=$(wc -c < "$repo_root/$f" | tr -d ' ')
+  if (( size > limit )); then
+    echo "✖ 10 MB를 넘는 파일은 커밋하지 않습니다: $f ($((size / 1024 / 1024)) MB)" >&2
+    echo "    → 저장소 밖에서 공유하세요." >&2
+    errors=1
+  fi
+done
+
+if (( errors )); then
+  echo "" >&2
+  echo "  잘못 올린 파일 빼기: git restore --staged <파일>" >&2
+  exit 1
+fi
+
+exit 0
