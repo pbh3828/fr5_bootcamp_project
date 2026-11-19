@@ -34,7 +34,7 @@ flowchart TB
     classDef pb fill:#FDEBDD,stroke:#C2410C,color:#1F2937
     classDef pc fill:#E3EBFD,stroke:#1D4ED8,color:#1F2937
     classDef pd fill:#F1E5FB,stroke:#7E22CE,color:#1F2937
-    classDef pw fill:#ECEDEF,stroke:#4B5563,color:#1F2937,stroke-dasharray:5 4
+    classDef pw fill:#ECEDEF,stroke:#4B5563,color:#1F2937
     classDef px fill:#F5F7FA,stroke:#6B7280,color:#1F2937
     classDef stop fill:#FBEBEB,stroke:#C62828,color:#7F1D1D
 
@@ -60,8 +60,8 @@ flowchart TB
         mot["kitting_motion<br/>액션 3 · 서비스 4<br/>로봇 명령은 여기서만"]
     end
 
-    subgraph PW["W · C920, 위치 미정"]
-        web["kitting_webcam<br/>이송 중 든 블록 확인"]
+    subgraph PW["W · 담당 D"]
+        web["kitting_webcam<br/>웹캠 영상 발행<br/>이송 중 확인은 🔴 미정"]
     end
 
     subgraph PR["D · 기록"]
@@ -73,7 +73,7 @@ flowchart TB
         rs["realsense2_camera<br/>D435 손목 카메라"]
         cmd["ros2_cmd_server<br/>FR5 + PGEA-100-40"]
         mg["move_group<br/>IK · 충돌 확인만"]
-        usb["USB 웹캠"]
+        usb["USB 웹캠 C920 🟢"]
     end
 
     subgraph COM["공통 패키지"]
@@ -96,7 +96,7 @@ flowchart TB
     vis ---|"컬러 · 깊이 구독"| rs
     mot <-->|"명령 · 상태"| cmd
     mot -->|"/joint_states"| mg
-    web -.- usb
+    web --- usb
     rs ~~~ itf
     cmd ~~~ bring
     mg ~~~ fake
@@ -114,15 +114,17 @@ flowchart TB
     style PC fill:transparent,stroke:#1D4ED8
     style PA fill:transparent,stroke:#0F766E
     style PB fill:transparent,stroke:#C2410C
-    style PW fill:transparent,stroke:#4B5563,stroke-dasharray:5 4
+    style PW fill:transparent,stroke:#4B5563
     style EXT fill:transparent,stroke:#9CA3AF
     style COM fill:transparent,stroke:#9CA3AF
     linkStyle 1,6 stroke:#C62828,stroke-width:3px
 ```
 
 ## 패키지 구성
+![패키지 구성도](/docs/visuals/MakingRobot_261119_3_structure.png)
+![주문 흐름도](/docs/visuals/MakingRobot_261119_3_flowchart.png)
 
-작성 예정
+추가 작성 예정
 
 ## 빠른 시작
 
