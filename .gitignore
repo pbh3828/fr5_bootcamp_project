@@ -1,0 +1,20 @@
+# ── ROS 2 (colcon 빌드 산출물, 기록 파일) ──
+build/
+install/
+log/
+__pycache__/
+*.pyc
+*.egg-info/
+*.bag
+*.db3
+*.db
+
+# ── 도구 ──
+.pytest_cache/
+.ruff_cache/
+
+# ── 개인 환경 ──
+.vscode/
+.idea/
+*.log
+.DS_Store
