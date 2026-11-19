@@ -26,14 +26,14 @@
 
 | scope | 대상 | 담당 |
 |---|---|---|
-| `interfaces` | 공용 메시지 정의 (패키지 구성 확정 후 기입) | C |
-| `task` | 작업 흐름 (패키지 구성 확정 후 기입) | C |
-| `fake` | 가짜 노드 (패키지 구성 확정 후 기입) | C |
-| `vision` | 비전 (패키지 구성 확정 후 기입) | A |
-| `motion` | 모션 (패키지 구성 확정 후 기입) | B |
-| `webcam` | 고정 웹캠 (패키지 구성 확정 후 기입) | D |
-| `dashboard` | 화면·기록 (패키지 구성 확정 후 기입) | D |
-| `bringup` | launch·config (패키지 구성 확정 후 기입) | 공동 |
+| `interfaces` | 공용 메시지 정의 (`kitting_interfaces`) | C |
+| `task` | 작업 흐름 (`kitting_task_manager`) | C |
+| `fake` | 가짜 노드 (`kitting_fake`) | C |
+| `vision` | 비전 (`kitting_vision`) | A |
+| `motion` | 모션 (`kitting_motion`) | B |
+| `webcam` | 고정 웹캠 (`kitting_webcam`) | D |
+| `dashboard` | 화면·기록 (`kitting_dashboard`, recorder 포함) | D |
+| `bringup` | launch·config (`kitting_bringup`) | 공동 |
 
 ## 2. PR
 
@@ -58,7 +58,7 @@
 | `m3` | 11/25 | 주문 1건 |
 | `m4` | 11/27 | 검사·복구·기록 |
 | `m5` | 12/01 | 시연 준비 |
-| `v1.0` | 12/03 | 발표 |
+| `final` | 12/03 | 발표 |
 
 - 12/02 기능 동결 뒤에는 버그 수정만 머지한다.
 

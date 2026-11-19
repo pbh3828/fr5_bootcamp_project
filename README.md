@@ -24,7 +24,9 @@ MakingRobot팀의 Fairino FR5 매니퓰레이터 프로젝트 진행에 사용�
 - RealSense D435 (손목 카메라)
 - MoveIt 2: 시뮬레이션과 도달·충돌 확인에만 쓴다
 
-# 시스템 구조
+## 시스템 구조
+
+🟢 확정 · 🟡 제안 · 🔴 미정
 
 ```mermaid
 flowchart TB
@@ -58,7 +60,7 @@ flowchart TB
         mot["kitting_motion<br/>액션 3 · 서비스 4<br/>로봇 명령은 여기서만"]
     end
 
-    subgraph PW["W · 선택 🔴"]
+    subgraph PW["W · C920, 위치 미정"]
         web["kitting_webcam<br/>이송 중 든 블록 확인"]
     end
 
