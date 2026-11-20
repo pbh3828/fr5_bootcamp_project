@@ -1,0 +1,40 @@
+# ==============================================================================
+# GoPose.action
+# 이름 붙은 자세로 로봇을 옮긴다 (HOME, 관찰 자세, 검사 지점, 재개 첫 동작 SAFE_LIFT).
+#
+# [연결] 액션 /motion/go_pose.
+#        B(kitting_motion) 제공 → C(kitting_task_manager) 사용.
+# [순서] 정지 뒤 다시 움직일 때 C가 보내는 첫 동작은 항상 SAFE_LIFT이다 (D06 5.3).
+# [주의] C는 60초 안에 끝나지 않으면 취소를 요청하고 NODE_TIMEOUT(206)으로 본다
+#        (task.yaml timeouts_s.go_pose, 제안).
+# [주의] 취소되면 B는 정지 명령을 보내고 CANCELED(209)를 돌려준다. 화면 E-STOP으로
+#        취소된 액션은 SOFT_ESTOP(210)을 돌려준다.
+# [!] 필드 순서와 타입을 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
+# [근거] D07 7절 (11/18 확정), FR-507, FR-702, D09 5.2
+# ==============================================================================
+
+# ---------------- Goal (요청) ----------------
+# 자세 이름. cell.yaml에 있는 이름을 쓴다.
+#   HOME              대기·시작·종료 자세
+#   TRANSIT           이송 경유 자세
+#   BOX_VIEW          상자 관찰 자세
+#   WEBCAM_CHECK      웹캠 이송 확인 지점
+#   SHELF_VIEW_ALL    보관 테이블 전체 관찰 (약 50 cm 위)
+#   SLOT_VIEW_Sn      자리 하나 관찰. 예: SLOT_VIEW_S3
+#   NG_TRAY_VIEW      NG 트레이 관찰
+# 특수 이름:
+#   SAFE_LIFT         현재 위치에서 수직 MoveL로 안전 높이까지 올라간다 (재개 첫 동작)
+string pose_name
+---
+# ---------------- Result (결과) ----------------
+# 결과 코드 (ResultCode.msg). 다음 중 하나이다.
+#   OK(0), MOTION_FAILED(208), PROTECTIVE_STOP(202), ROBOT_FAULT(207),
+#   CANCELED(209), SOFT_ESTOP(210)
+uint16 code
+---
+# ---------------- Feedback (피드백) ----------------
+# 진행 단계 이름. 이 액션은 moving 하나이다
+string stage
+
+# 진행률. 범위 0 ~ 1
+float32 progress

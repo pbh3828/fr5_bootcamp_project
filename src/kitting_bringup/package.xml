@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  ==============================================================================
+  package.xml (kitting_bringup)
+  셀 전체를 띄우는 launch 파일과 공용 설정 파일을 담는 패키지다. 담당: 공동
+
+  [주의] launch 가 띄우는 패키지는 빌드 순서와 무관해 여기에 적지 않았다.
+         필요해지면 exec_depend 로 더한다.
+  ==============================================================================
+-->
+<package format="3">
+  <name>kitting_bringup</name>
+  <version>0.0.1</version>
+  <description>FR5 선물 세트 키팅 로봇: launch 파일과 공용 설정</description>
+  <maintainer email="todo@todo.todo">MakingRobot</maintainer>
+  <license>TODO: License declaration</license>
+
+  <!-- 파일 설치에만 쓰는 빌드 도구 -->
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- launch 파일 실행 -->
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

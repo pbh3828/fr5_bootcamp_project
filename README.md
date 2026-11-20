@@ -124,11 +124,34 @@ flowchart TB
 ![패키지 구성도](/docs/visuals/MakingRobot_261119_3_structure.png)
 ![주문 흐름도](/docs/visuals/MakingRobot_261119_3_flowchart.png)
 
-추가 작성 예정
+저장소 루트가 곧 colcon 워크스페이스이고, 패키지는 `src/` 아래에 둔다.
+
+| 패키지 | 내용 | 담당 | 지금 상태 |
+|---|---|---|---|
+| `kitting_interfaces` | msg 14 · srv 11 · action 3 (D07) | C 작성, 전원 검토 | 정의 완료 |
+| `kitting_bringup` | `launch/kitting.launch.py`, `config/*.yaml` | 공동 (yaml은 파일별 관리 파트) | 뼈대 |
+| `kitting_task_manager` | 작업 흐름 노드 | C | 뼈대 |
+| `kitting_vision` | 비전 노드 | A | 뼈대 |
+| `kitting_motion` | 모션 노드 | B | 뼈대 |
+| `kitting_webcam` | 고정 웹캠 노드 | W (D 담당) | 뼈대 |
+| `kitting_dashboard` | 대시보드, recorder 노드 | D | 뼈대 |
+| `kitting_fake` | 가짜 노드 4개 | C | 뼈대 |
+
+뼈대 패키지의 노드는 시작 로그 한 줄만 남긴다. 각 파트는 develop에서 작업 브랜치를 만들어
+자기 패키지와 자기 yaml을 채운다.
 
 ## 빠른 시작
 
-작성 예정
+Ubuntu 22.04 + ROS 2 Humble 기준이다. 저장소 루트에서 실행한다.
+
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install
+source install/setup.bash
+ros2 launch kitting_bringup kitting.launch.py mode:=fake
+```
+
+인터페이스 확인: `ros2 interface list | grep kitting_interfaces`
 
 ## 처음 clone한 뒤
 

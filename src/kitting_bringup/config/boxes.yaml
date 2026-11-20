@@ -1,0 +1,15 @@
+# ==============================================================================
+# boxes.yaml
+# box_type(BASIC, PREMIUM)별 marker_id와 구멍 목록: hole_index, hole_size, xy_mm, yaw_deg, depth_mm, seated_top_mm, camera_side
+#
+# 관리: D (박봉현)
+# 읽는 노드: kitting_task_manager(C), kitting_vision(A), kitting_motion(B), kitting_dashboard(D)
+# 단위 규칙: 키 끝에 단위를 붙인다 (_mm, _deg, _s). 읽는 노드가 불러올 때 한 번
+#            SI(m, rad, 초)로 바꾼다 (CONVENTIONS 3절).
+# 고치는 절차: 1) 관리 파트가 작업 브랜치에서 키와 값을 채운다.
+#              2) 실물에서 잰 값에는 잰 날짜와 사람을 줄 끝에 남긴다.
+#              3) 공용 설정 파일이므로 PR에서 4명 모두에게 알린다 (COMMIT_RULES 2절).
+# [근거] D06 6절, D10 9.2, D12 6.3
+# ==============================================================================
+
+# 아직 값이 없다. 관리 파트가 채운다.
