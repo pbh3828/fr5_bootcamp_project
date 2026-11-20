@@ -129,22 +129,28 @@ flowchart TB
 | 패키지 | 내용 | 담당 | 지금 상태 |
 |---|---|---|---|
 | `kitting_interfaces` | msg 14 · srv 11 · action 3 (D07) | C 작성, 전원 검토 | 정의 완료 |
-| `kitting_bringup` | `launch/kitting.launch.py`, `config/*.yaml` | 공동 (yaml은 파일별 관리 파트) | 뼈대 |
-| `kitting_task_manager` | 작업 흐름 노드 | C | 뼈대 |
-| `kitting_vision` | 비전 노드 | A | 뼈대 |
-| `kitting_motion` | 모션 노드 | B | 뼈대 |
-| `kitting_webcam` | 고정 웹캠 노드 | W (D 담당) | 뼈대 |
-| `kitting_dashboard` | 대시보드, recorder 노드 | D | 뼈대 |
-| `kitting_fake` | 가짜 노드 4개 | C | 뼈대 |
+| `kitting_bringup` | `launch/kitting.launch.py`, `config/*.yaml` 8개 | 공동 (yaml은 파일별 관리 파트) | 키와 기본값 있음, 실측값은 `null` |
+| `kitting_vision` | 비전 노드, Hand-Eye TF (D08) | A | 명세대로 구현, 실물 확인 전 |
+| `kitting_motion` | 모션 노드, 로봇 상태 (D09) | B | 명세대로 구현, 실물 확인 전 |
+| `kitting_webcam` | 고정 웹캠 노드 | W (D 담당) | 명세대로 구현, 실물 확인 전 |
+| `kitting_dashboard` | 대시보드 서버와 화면, recorder (D11, D10 8절) | D | 명세대로 구현, 실물 확인 전 |
+| `kitting_task_manager` | 작업 흐름 노드 (D10) | C | 뼈대 (별도 브랜치에서 작업) |
+| `kitting_fake` | 가짜 노드 4개 | C | 뼈대 (별도 브랜치에서 작업) |
 
-뼈대 패키지의 노드는 시작 로그 한 줄만 남긴다. 각 파트는 develop에서 작업 브랜치를 만들어
-자기 패키지와 자기 yaml을 채운다.
+- "명세대로 구현"은 실물에서 재거나 확인해야 하는 부분만 남겼다는 뜻이다. 남긴 곳은
+  yaml의 `null`과 `[실측 필요]`, 코드의 `TODO(담당)`으로 찾는다:
+  `grep -rn "실측 필요\|TODO(" src/`
+- 아직 `colcon build`와 노드 실행으로 확인하지 않았다. 판단 로직 단위 시험만 통과한 상태다.
+- 판단 로직 단위 시험은 ROS 없이 돌아간다: `cd src/<패키지> && python3 -m pytest -q`
 
 ## 빠른 시작
 
 Ubuntu 22.04 + ROS 2 Humble 기준이다. 저장소 루트에서 실행한다.
 
 ```bash
+# 한 번만: 의존성 설치 (cv_bridge, fastapi 등 package.xml에 적힌 것)
+rosdep install --from-paths src --ignore-src -r -y
+
 source /opt/ros/humble/setup.bash
 colcon build --symlink-install
 source install/setup.bash

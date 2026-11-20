@@ -7,7 +7,10 @@ node.py
 토픽, 서비스, 액션, 로직은 담당 파트가 작업 브랜치에서 더한다.
 
 [담당] C (박준영)
-[연결] 아직 없음. 만들 것: /task/state, /task/event, /task/prompt, /task/order_report, /inventory/state 발행, /order/submit, /operator/command, /inventory/request_scan 서비스, A·B·W 클라이언트
+[연결] 아직 없음. 만들 것:
+       발행 /task/state, /task/event, /task/prompt, /task/order_report, /inventory/state
+       서비스 /order/submit, /operator/command, /inventory/request_scan
+       A·B·W의 서비스와 액션 클라이언트
 [설정] 아직 없음. 읽을 파일: task.yaml, products.yaml, boxes.yaml, cell.yaml
 [사용] ros2 run kitting_task_manager task_manager
 [근거] D05 4절, D10, D07

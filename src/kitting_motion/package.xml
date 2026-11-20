@@ -3,22 +3,66 @@
 <!--
   ==============================================================================
   package.xml (kitting_motion)
-  모션 노드와 로봇 상태 발행 패키지다. 담당: B (임현진)
+  FR5와 PGEA 그리퍼를 움직이는 모션 노드 kitting_motion 의 패키지다. 관리: B
 
-  지금은 뼈대라 기본 의존성(rclpy)만 있다.
-  [주의] 코드에서 다른 패키지를 import 하면 여기에 exec_depend 를 더하고 이유를 주석으로 적는다.
-         예: kitting_interfaces, std_srvs, sensor_msgs
+  [하는 일]
+    - GoPose·Pick·Place 액션, CheckReach·GetGripState·화면 E-STOP 서비스 제공
+    - /robot/status(10 Hz), /joint_states, tcp 정적 TF 발행
+    - Command Server(ros2_cmd_server)에 명령 문자열을 보내고 상태를 받는다
+  [근거] D05 4절, D09 2절, D07 6.3·7절
+  [!] Command Server 에 연결하는 노드는 이 패키지의 노드 하나뿐이다 (CONVENTIONS 4절).
+  [주의] 코드에서 다른 패키지를 import 하면 여기에 exec_depend 를 더하고 이유를 적는다.
   ==============================================================================
 -->
 <package format="3">
   <name>kitting_motion</name>
-  <version>0.0.1</version>
-  <description>FR5 선물 세트 키팅 로봇: 모션 노드와 로봇 상태 발행</description>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇: 모션 노드와 로봇 상태 발행 (파트 B)</description>
   <maintainer email="todo@todo.todo">MakingRobot</maintainer>
   <license>TODO: License declaration</license>
 
-  <!-- 노드 실행 -->
+  <!-- 노드 실행 (Node, 액션 서버, 서비스 서버·클라이언트, 타이머) -->
   <exec_depend>rclpy</exec_depend>
+  <!-- D07의 action(GoPose, Pick, Place), srv(CheckReach, GetGripState),
+       msg(RobotStatus, GripState) -->
+  <exec_depend>kitting_interfaces</exec_depend>
+  <!-- /motion/emergency_stop, /motion/reset_stop (std_srvs/Trigger) -->
+  <exec_depend>std_srvs</exec_depend>
+  <!-- /joint_states (sensor_msgs/JointState) -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <!-- tcp 정적 TF 의 TransformStamped, 계획 장면 물체의 Pose -->
+  <exec_depend>geometry_msgs</exec_depend>
+  <!-- 손목 끝 링크 → tcp 정적 TF 발행 (StaticTransformBroadcaster) -->
+  <exec_depend>tf2_ros</exec_depend>
+  <!-- CheckReach: move_group 의 /compute_ik, /check_state_validity, /planning_scene (D09 7절) -->
+  <exec_depend>moveit_msgs</exec_depend>
+  <!-- 계획 장면에 넣는 상자 형상 (shape_msgs/SolidPrimitive) -->
+  <exec_depend>shape_msgs</exec_depend>
+  <!-- IK 제한 시간 (builtin_interfaces/Duration) -->
+  <exec_depend>builtin_interfaces</exec_depend>
+  <!-- Command Server 의 파라미터 넣기 (rcl_interfaces/srv/SetParameters, D09 3.1) -->
+  <exec_depend>rcl_interfaces</exec_depend>
+  <!--
+    Command Server 의 서비스(RemoteCmdInterface)와 상태 메시지(RobotNonrtState).
+    FAIRINO 공식 저장소(frcobot_ros2)의 fairino_msgs 패키지다. fairino_hardware 와 함께
+    워크스페이스에 넣어 빌드한다 (D09 3.1). rosdep 으로는 설치되지 않는다.
+    코드에서는 실행할 때 import 하고(robot_io.load_fairino_types), 없으면 안내하고 끝낸다.
+  -->
+  <exec_depend>fairino_msgs</exec_depend>
+  <!-- config_dir 파라미터가 비었을 때 kitting_bringup 의 설치 경로를 찾는다 -->
+  <exec_depend>ament_index_python</exec_depend>
+  <!--
+    [주의] kitting_bringup 은 의존성으로 적지 않는다. kitting_bringup 이 이 패키지를
+    띄우므로(launch) 서로 의존하면 colcon 이 빌드 순서를 정하지 못한다.
+    설정 폴더는 launch 가 config_dir 파라미터로 넘겨준다.
+  -->
+  <!-- 설정 파일(YAML) 읽기 -->
+  <exec_depend>python3-yaml</exec_depend>
+  <!-- 자세 변환의 행렬 계산 (pose_conv.py) -->
+  <exec_depend>python3-numpy</exec_depend>
+
+  <!-- 순수 Python 모듈 단위 시험 (RT-1 ~ RT-7) -->
+  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_python</build_type>
