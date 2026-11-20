@@ -60,6 +60,8 @@ node.py
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
+import importlib.util
 import os
 import threading
 from typing import Any
@@ -360,6 +362,33 @@ class KittingDashboard(Node):
         return wsm.make_reply(req_id, response.code, response.reason, data)
 
 
+def _pick_ws_backend(node: Node) -> str:
+    """uvicorn 이 WebSocket(/ws)에 쓸 라이브러리를 고른다.
+
+    Ubuntu 22.04 의 apt 패키지 python3-websockets(9.1)는 Python 3.10 에서 연결을 받을 때
+    "the *loop* parameter was removed from Lock()" 오류로 죽는다. 그래서 websockets 가
+    10 보다 낮으면 wsproto 를 쓴다 (sudo apt install python3-wsproto).
+
+    [호출] main 이 웹 서버를 만들 때 한 번
+    [반환] uvicorn.Config 의 ws 값: "websockets" | "wsproto" | "auto"
+    """
+    try:
+        major = int(importlib.metadata.version("websockets").split(".")[0])
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        major = 0  # 설치되지 않았거나 버전을 읽을 수 없음
+    if major >= 10:
+        return "websockets"
+    if importlib.util.find_spec("wsproto") is not None:
+        node.get_logger().info("WebSocket: websockets 가 10 보다 낮아 wsproto 를 쓴다")
+        return "wsproto"
+    node.get_logger().error(
+        "WebSocket 을 받을 수 없습니다: python3-websockets 9.x 는 Python 3.10 과 맞지 않습니다. "
+        "'sudo apt install python3-wsproto' 를 실행한 뒤 다시 띄우세요. "
+        "그 전까지 화면에는 '서버 연결 끊김'이 표시됩니다."
+    )
+    return "auto"
+
+
 def main(args: list[str] | None = None) -> None:
     """노드는 보조 스레드에서, 웹 서버는 주 스레드에서 돌린다.
 
@@ -376,7 +405,13 @@ def main(args: list[str] | None = None) -> None:
     spin_thread.start()
     try:
         # log_level="warning": 요청마다 찍히는 uvicorn 의 접속 로그를 끈다.
-        config = uvicorn.Config(node.app, host=node.host, port=node.port, log_level="warning")
+        config = uvicorn.Config(
+            node.app,
+            host=node.host,
+            port=node.port,
+            log_level="warning",
+            ws=_pick_ws_backend(node),
+        )
         uvicorn.Server(config).run()  # Ctrl+C 를 누를 때까지 여기서 머문다
     except KeyboardInterrupt:
         pass  # Ctrl+C 는 정상 종료로 본다
