@@ -134,13 +134,16 @@ flowchart TB
 | `kitting_motion` | 모션 노드, 로봇 상태 (D09) | B | 명세대로 구현, 실물 확인 전 |
 | `kitting_webcam` | 고정 웹캠 노드 | W (D 담당) | 명세대로 구현, 실물 확인 전 |
 | `kitting_dashboard` | 대시보드 서버와 화면, recorder (D11, D10 8절) | D | 명세대로 구현, 실물 확인 전 |
-| `kitting_task_manager` | 작업 흐름 노드 (D10) | C | 뼈대 (별도 브랜치에서 작업) |
-| `kitting_fake` | 가짜 노드 4개 | C | 뼈대 (별도 브랜치에서 작업) |
+| `kitting_task_manager` | 작업 흐름 노드와 행동 트리 (D10) | C | 명세대로 구현, 가짜 모드 실행 확인 전 |
+| `kitting_fake` | 가짜 노드 4개, 시나리오와 오류 주입 | C | 명세대로 구현, 가짜 모드 실행 확인 전 |
 
 - "명세대로 구현"은 실물에서 재거나 확인해야 하는 부분만 남겼다는 뜻이다. 남긴 곳은
   yaml의 `null`과 `[실측 필요]`, 코드의 `TODO(담당)`으로 찾는다:
   `grep -rn "실측 필요\|TODO(" src/`
-- 아직 `colcon build`와 노드 실행으로 확인하지 않았다. 판단 로직 단위 시험만 통과한 상태다.
+- `colcon build`와 `colcon test`(판단 로직 단위 시험)는 통과했다. **노드를 실제로 띄워
+  서로 주고받는 것은 아직 확인하지 않았다.** 가짜 모드(`mode:=fake`)부터 확인한다.
+- 각 파트는 develop에서 작업 브랜치를 만들어 자기 패키지와 자기 yaml을 고친다.
+  공용 파일(인터페이스, launch, 다른 파트의 yaml)을 고칠 때는 4명에게 알린다.
 - 판단 로직 단위 시험은 ROS 없이 돌아간다: `cd src/<패키지> && python3 -m pytest -q`
 
 ## 빠른 시작
@@ -156,6 +159,20 @@ colcon build --symlink-install
 source install/setup.bash
 ros2 launch kitting_bringup kitting.launch.py mode:=fake
 ```
+
+다른 터미널에서 상태를 보고 주문을 넣는다 (BASIC 예).
+
+```bash
+ros2 topic echo /task/state
+ros2 service call /order/submit kitting_interfaces/srv/SubmitOrder "{box_type: BASIC, items: [
+  {hole_index: 0, item_code: 2x2_blue},   {hole_index: 1, item_code: 1x1_yellow},
+  {hole_index: 2, item_code: 1x1_purple}, {hole_index: 3, item_code: 1x2_yellow},
+  {hole_index: 4, item_code: 1x1_orange}, {hole_index: 5, item_code: 1x1_yellow},
+  {hole_index: 6, item_code: 1x2_orange}, {hole_index: 7, item_code: 1x1_purple},
+  {hole_index: 8, item_code: 1x1_orange}]}"
+```
+
+오류 주입과 실행 조합은 [kitting.launch.py](src/kitting_bringup/launch/kitting.launch.py) 머리말에 있다.
 
 인터페이스 확인: `ros2 interface list | grep kitting_interfaces`
 

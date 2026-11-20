@@ -1,38 +1,1146 @@
 """
 ==============================================================================
 node.py
-주문 검사, 순서 계획, 행동 트리 실행, 재시도·정지·보충 대기 판단을 맡는 작업 흐름 노드다.
+작업 흐름 노드 kitting_task_manager 의 ROS 부분이다 (파트 C).
 
-지금은 패키지 뼈대다. 노드를 띄우고 시작 로그 한 줄만 남긴다.
-토픽, 서비스, 액션, 로직은 담당 파트가 작업 브랜치에서 더한다.
+주문을 받고, 행동 트리를 tick 하고, 결과 코드에 따라 재시도·정지·보충 대기를
+가르고, 상태·이벤트·버튼 창·재고·보고서를 발행한다. 판단 자체는 순수 모듈
+(validate, planner, policy, prompt, inventory, report)에 있고, 이 파일은
+그 판단을 ROS 토픽·서비스·액션에 잇는 일만 한다.
 
-[담당] C (박준영)
-[연결] 아직 없음. 만들 것:
-       발행 /task/state, /task/event, /task/prompt, /task/order_report, /inventory/state
-       서비스 /order/submit, /operator/command, /inventory/request_scan
-       A·B·W의 서비스와 액션 클라이언트
-[설정] 아직 없음. 읽을 파일: task.yaml, products.yaml, boxes.yaml, cell.yaml
+[연결]
+  발행 (C → D)
+    /task/state         TaskState       reliable, transient local, depth 1
+    /task/event         TaskEvent       reliable, depth 50
+    /task/prompt        OperatorPrompt  reliable, transient local, depth 1
+    /task/order_report  OrderReport     reliable, transient local, depth 10
+    /inventory/state    InventoryState  reliable, transient local, depth 1
+  구독
+    /robot/status       RobotStatus     B가 10 Hz로 발행
+  서비스 서버 (D가 호출)
+    /order/submit, /operator/command, /inventory/request_scan
+  서비스 클라이언트
+    A: /vision/check_calibration, detect_block, estimate_stock, locate_box, inspect_box
+    W: /webcam/check_held_block
+    B: /motion/check_reach, /motion/get_grip_state, /motion/reset_stop (C만 호출)
+  액션 클라이언트 (B)
+    /motion/go_pose, /motion/pick, /motion/place
+[설정] 파라미터 config_dir: kitting_bringup/config 폴더 (비우면 설치된 패키지에서 찾음)
+       그 안의 products.yaml, boxes.yaml, cell.yaml, task.yaml
 [사용] ros2 run kitting_task_manager task_manager
-[근거] D05 4절, D10, D07
-[설계서와의 차이] 없음 (뼈대)
+       보통은 ros2 launch kitting_bringup kitting.launch.py mode:=fake
+[근거] D10 2~8절, D06 3~5절, D07, FR-1xx·2xx·5xx
+[!] 단일 스레드 실행기로 돌린다. 서비스 콜백과 tick 이 같은 스레드에서 차례로
+    돌아 셀 상태를 동시에 바꾸는 일이 없다 (D10 2.3).
+[!] C는 로봇을 직접 움직이지 않는다. B의 액션과 서비스만 부른다 (D05 3절).
+[설계서와의 차이]
+    1) 주문 트리를 Plan·Hole·Inspect 토막으로 나눠 이 파일이 차례로 돌린다 (trees.py 참고).
+    2) 뼈대 단계라 아직 없는 것: 07 복구 순서(D10 5.4의 3·4번), MANUAL_DONE 뒤 그 구멍
+       확인(D10 6.3), 204 뒤 LocateBox 다시 하기(D10 6.4의 2번). TODO(C)로 표시했다.
 ==============================================================================
 """
 
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Callable
+
+import py_trees
 import rclpy
+from ament_index_python.packages import get_package_share_directory
+from py_trees.common import Status
+from rclpy.action import ActionClient
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from std_srvs.srv import Trigger
+
+from kitting_interfaces.action import GoPose, Pick, Place
+from kitting_interfaces.msg import AttemptRecord as AttemptRecordMsg
+from kitting_interfaces.msg import (
+    InventoryState,
+    OperatorPrompt,
+    OrderItem,
+    OrderReport,
+    RobotStatus,
+    SlotStock,
+    TaskEvent,
+    TaskState,
+)
+from kitting_interfaces.srv import (
+    CheckCalibration,
+    CheckHeldBlock,
+    CheckReach,
+    DetectBlock,
+    EstimateStock,
+    GetGripState,
+    InspectBox,
+    LocateBox,
+    OperatorCommand,
+    RequestInventoryScan,
+    SubmitOrder,
+)
+from kitting_task_manager import codes, policy, prompt
+from kitting_task_manager.cell_state import (
+    BOOT,
+    CellStateMachine,
+    Event,
+    InvalidTransition,
+    state_name,
+)
+from kitting_task_manager.codes import EventLevel, ResultCode, StockLevel
+from kitting_task_manager.codes import TaskStateValue as S
+from kitting_task_manager.config import ConfigError, load_config
+from kitting_task_manager.inventory import InventoryTable, SlotRecord, StockNotice
+from kitting_task_manager.order import (
+    HOLE_ACTIVE,
+    HOLE_DONE,
+    HOLE_MANUAL,
+    HOLE_SKIPPED,
+    STEP_INSPECT,
+    STEP_OBSERVE_SLOT,
+    STEP_TRANSIT_CHECK,
+    HoleJob,
+    OrderContext,
+)
+from kitting_task_manager.planner import remaining_jobs
+from kitting_task_manager.report import AttemptRecord, build_report, stage_for
+from kitting_task_manager.tree import trees
+from kitting_task_manager.tree.behaviours import Blackboard
+from kitting_task_manager.validate import validate_order
+
+# ---------------- 지금 돌리는 트리의 종류 ----------------
+#: 이 값으로 트리가 끝났을 때 다음에 할 일을 고른다 (_on_tree_done)
+STAGE_NONE = ""
+STAGE_SELF_CHECK = "self_check"  # 00 자가 점검
+STAGE_SCAN_OVERVIEW = "scan_overview"  # 재고파악 1단계: 전체 관찰
+STAGE_SCAN_SLOTS = "scan_slots"  # 재고파악 2단계: 자리별 관찰
+STAGE_PLAN = "plan"  # 04 순서 계획
+STAGE_HOLE = "hole"  # 05 구멍 하나
+STAGE_INSPECT = "inspect"  # 06 품질검사
+STAGE_RESUME = "resume"  # 정지 뒤 SAFE_LIFT 등
+STAGE_HOME = "home"  # HOME 복귀 (결과에 따라 할 일이 없음)
+
+
+def _latched(depth: int) -> QoSProfile:
+    """늦게 켠 구독자도 마지막 값을 받는 QoS (reliable + transient local, D07 2절)."""
+    return QoSProfile(
+        depth=depth,
+        reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL,
+    )
 
 
 class KittingTaskManager(Node):
-    """kitting_task_manager 노드 (뼈대)."""
+    """작업 흐름 노드. 노드 이름은 kitting_task_manager (11/18 확정)."""
 
     def __init__(self) -> None:
         super().__init__("kitting_task_manager")
-        # TODO(C): 발행, 구독, 서비스, 액션을 여기에 만든다.
-        self.get_logger().info("kitting_task_manager 시작 (뼈대)")
+
+        # ---------------- 1) 설정 읽기 ----------------
+        #: 설정 폴더. 비우면 설치된 kitting_bringup 의 config 를 쓴다 (default: "")
+        self.declare_parameter("config_dir", "")
+        config_dir = self.get_parameter("config_dir").get_parameter_value().string_value
+        if not config_dir:
+            config_dir = os.path.join(get_package_share_directory("kitting_bringup"), "config")
+        try:
+            self.cfg = load_config(config_dir)
+        except ConfigError as e:
+            # 설정이 틀리면 시작하지 않는다 (D10 9.3). 이유는 fatal 로그로 남긴다.
+            self.get_logger().fatal(str(e))
+            raise
+        self._warn_unmeasured()
+
+        # ---------------- 2) 판단 모듈 ----------------
+        #: 셀 상태 기계. 상태는 _go() 로만 바꾼다
+        self.machine = CellStateMachine()
+        floors = {slot_id: self.floor_z(slot_id) for slot_id in self.cfg.slots}
+        #: 재고 표. 시작할 때는 모든 자리가 UNKNOWN 이다
+        self.inventory = InventoryTable(self.cfg.products, floors, self.cfg.task.stock_fraction_tol)
+        #: 버튼 창 관리
+        self.prompts = prompt.PromptBook()
+        #: 행동들이 함께 쓰는 블랙보드
+        self.bb = Blackboard(cfg=self.cfg)
+
+        # ---------------- 3) 실행 상태 ----------------
+        #: 지금 돌리는 트리. 없으면 None
+        self._tree: py_trees.trees.BehaviourTree | None = None
+        #: 지금 트리의 종류 (STAGE_*)
+        self._stage: str = STAGE_NONE
+        #: 정지했을 때의 트리 종류. 버튼을 처리할 때 '무엇을 하다 멈췄는지' 알려 준다
+        self._halt_stage: str = STAGE_NONE
+        #: 정지를 일으킨 결과 코드
+        self._halt_code: int = 0
+        #: STAGE_RESUME 트리가 성공한 뒤 이어서 할 일
+        self._then: Callable[[], None] | None = None
+        #: 지금 구멍 트리 앞쪽의 '재시도 전 동작' 개수 (그 안의 실패는 정지로 본다)
+        self._pre_count: int = 0
+        #: 방금 끝난 트리에서 실패한 자식의 순번. 없으면 -1
+        self._failed_index: int = -1
+        #: 콜백이 받아 둔 버튼. 다음 tick 에서 처리한다 (D10 6.2)
+        self._pending_command: str = ""
+        #: /motion/reset_stop 응답을 기다리는 future
+        self._reset_future: Any | None = None
+        #: 06에서 MANUAL_DONE 을 누른 뒤의 검사인지 (또 불합격이면 FAILED 로 끝낸다)
+        self._manual_inspect: bool = False
+        #: 재고 스캔을 시작한 시각 (s). 전체 시간 제한(task.yaml timeouts_s.scan)에 쓴다
+        self._scan_started_at: float = 0.0
+        #: 마지막 재고파악에서 본 자리 밖 블록 (geometry_msgs/Pose 목록)
+        self._stray_blocks: list[Any] = []
+        #: 마지막 /robot/status 와 받은 시각
+        self.robot: RobotStatus | None = None
+        self._robot_seen_at: float = 0.0
+        #: connected 가 false 가 된 시각. 연결 중이면 None
+        self._disconnected_since: float | None = None
+        #: 주문이 없을 때의 phase (자가 점검 0)
+        self._phase: int = 0
+        #: /task/state 의 text
+        self._state_text: str = ""
+        #: 마지막으로 발행한 상태의 요약. 바뀌었는지 비교하는 데 쓴다
+        self._last_state_key: tuple | None = None
+
+        # ---------------- 4) 발행 5개 (D07 4절) ----------------
+        self._pub_state = self.create_publisher(TaskState, "/task/state", _latched(1))
+        self._pub_event = self.create_publisher(
+            TaskEvent, "/task/event", QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        )
+        self._pub_prompt = self.create_publisher(OperatorPrompt, "/task/prompt", _latched(1))
+        self._pub_report = self.create_publisher(OrderReport, "/task/order_report", _latched(10))
+        self._pub_inventory = self.create_publisher(InventoryState, "/inventory/state", _latched(1))
+
+        # ---------------- 5) 서비스 서버 3개 (D07 6.4) ----------------
+        self.create_service(SubmitOrder, "/order/submit", self._on_submit_order)
+        self.create_service(OperatorCommand, "/operator/command", self._on_operator_command)
+        self.create_service(RequestInventoryScan, "/inventory/request_scan", self._on_request_scan)
+
+        # ---------------- 6) A·B·W 클라이언트 (D07 6~7절) ----------------
+        self.cl_check_calibration = self.create_client(
+            CheckCalibration, "/vision/check_calibration"
+        )
+        self.cl_detect_block = self.create_client(DetectBlock, "/vision/detect_block")
+        self.cl_estimate_stock = self.create_client(EstimateStock, "/vision/estimate_stock")
+        self.cl_locate_box = self.create_client(LocateBox, "/vision/locate_box")
+        self.cl_inspect_box = self.create_client(InspectBox, "/vision/inspect_box")
+        self.cl_check_held_block = self.create_client(CheckHeldBlock, "/webcam/check_held_block")
+        self.cl_check_reach = self.create_client(CheckReach, "/motion/check_reach")
+        self.cl_get_grip_state = self.create_client(GetGripState, "/motion/get_grip_state")
+        #: 화면 E-STOP 잠금 해제. C만 부른다 (11/19 확정). emergency_stop 은 D가 B를 직접 부른다
+        self.cl_reset_stop = self.create_client(Trigger, "/motion/reset_stop")
+        self.ac_go_pose = ActionClient(self, GoPose, "/motion/go_pose")
+        self.ac_pick = ActionClient(self, Pick, "/motion/pick")
+        self.ac_place = ActionClient(self, Place, "/motion/place")
+
+        # ---------------- 7) 구독과 타이머 ----------------
+        self.create_subscription(RobotStatus, "/robot/status", self._on_robot_status, 10)
+        #: 트리 tick (task.yaml tick_hz, 기본 10 Hz)
+        self.create_timer(1.0 / self.cfg.task.tick_hz, self._on_tick)
+        #: 바뀌지 않아도 /task/state 를 다시 발행 (task.yaml state_period_s, 기본 1초)
+        self.create_timer(self.cfg.task.state_period_s, self.publish_state)
+
+        self.publish_inventory()  # 모든 자리 UNKNOWN 인 첫 재고표
+        self.get_logger().info(f"kitting_task_manager 시작 (설정: {config_dir})")
+
+    # ==================== 도우미 ====================
+    def now(self) -> float:
+        """지금 ROS 시각 (s)."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _stamp(self, seconds: float) -> Any:
+        """초(float)를 builtin_interfaces/Time 메시지로 바꾼다."""
+        return Time(nanoseconds=int(seconds * 1e9)).to_msg()
+
+    def floor_z(self, slot_id: str) -> float:
+        """자리 바닥 높이 (m). cell.yaml 실측 전(null)에는 0.0 으로 본다 (임시)."""
+        value = self.cfg.slots[slot_id].floor_z_m
+        return 0.0 if value is None else value
+
+    def _warn_unmeasured(self) -> None:
+        """cell.yaml 에 null 이 남은 자리를 한 번 알린다."""
+        missing = [s for s, spec in self.cfg.slots.items() if spec.floor_z_m is None]
+        if missing:
+            self.get_logger().warn(
+                f"cell.yaml slots 의 floor_z_m 이 null 입니다: {', '.join(missing)}. "
+                "0.0 으로 계산합니다 (실측 전 임시 처리)."
+            )
+
+    def _go(self, event: Event) -> bool:
+        """상태 전이 한 번. 로그를 남기고 /task/state 를 발행한다.
+
+        [반환] 전이했으면 True. 전이표에 없는 조합이면 상태를 그대로 두고 False (D10 3.4)
+        """
+        before = self.machine.state
+        try:
+            after = self.machine.go(event)
+        except InvalidTransition as e:
+            self.get_logger().error(f"상태 전이 거부: {e}")
+            self.emit(EventLevel.WARN, f"내부 오류: {e}")
+            return False
+        # 상태 전이는 반드시 info 로 남긴다 (CONVENTIONS 3절)
+        self.get_logger().info(
+            f"상태 전이: {state_name(before)} → {state_name(after)} ({event.name})"
+        )
+        self.publish_state()
+        return True
+
+    # ==================== 발행 ====================
+    def publish_state(self) -> None:
+        """/task/state 를 발행한다.
+
+        [호출] 전이할 때, tick 에서 내용이 바뀌었을 때, 1초 타이머 (D10 2.3)
+        """
+        if self.machine.state == BOOT:
+            return  # 시작 전 내부 상태는 TaskState 에 없는 값이라 발행하지 않는다
+        order, job = self.bb.order, self.bb.job
+        msg = TaskState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.state = int(self.machine.state)
+        msg.order_id = order.order_id if order else ""
+        msg.box_type = order.box_type if order else ""
+        msg.phase = order.phase if order else self._phase
+        msg.step = self.bb.step
+        msg.current_hole = job.hole_index if job else -1
+        msg.current_item = job.item_code if job else ""
+        msg.attempt = job.attempt if job else 0
+        msg.max_attempts = self.cfg.task.max_attempts
+        msg.done_holes = order.done_holes if order else 0
+        msg.total_holes = len(order.holes) if order else 0
+        msg.last_code = int(self.bb.last_code)
+        msg.text = self._state_text
+        self._pub_state.publish(msg)
+        self._last_state_key = self._state_key()
+
+    def _state_key(self) -> tuple:
+        """상태, phase, 구멍, 시도 번호, 단계 가운데 하나라도 바뀌었는지 보는 요약."""
+        order, job = self.bb.order, self.bb.job
+        return (
+            self.machine.state,
+            order.phase if order else self._phase,
+            job.hole_index if job else -1,
+            job.attempt if job else 0,
+            self.bb.step,
+            order.done_holes if order else 0,
+        )
+
+    def emit(
+        self,
+        level: int,
+        text: str,
+        code: int = 0,
+        case_id: str = "",
+        popup: bool = False,
+        with_stock: bool = False,
+    ) -> None:
+        """/task/event 로 로그·알림 한 건을 낸다 (D10 8.2).
+
+        [인자] level: EventLevel (INFO, WARN, CRITICAL, HALT)
+               with_stock: 재고 메시지면 그 시점 재고표를 stock_snapshot 에 싣는다
+        [주의] 문장은 C가 정하고 화면은 그대로 보여 준다 (D11 5.3).
+        """
+        msg = TaskEvent()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.level = int(level)
+        msg.order_id = self.bb.order.order_id if self.bb.order else ""
+        msg.code = int(code)
+        msg.case_id = case_id
+        msg.text = text
+        msg.popup = popup
+        if with_stock:
+            msg.stock_snapshot = [self._slot_msg(r) for r in self.inventory.records()]
+        self._pub_event.publish(msg)
+        self.get_logger().info(f"[event {EventLevel(level).name}] {text}")
+
+    def emit_info(self, text: str) -> None:
+        """INFO 이벤트를 낸다 (트리가 부른다)."""
+        self.emit(EventLevel.INFO, text)
+
+    def _publish_prompt(self, spec: prompt.PromptSpec | None) -> None:
+        """/task/prompt 로 버튼 창을 열거나 닫는다."""
+        if spec is None:
+            return
+        msg = OperatorPrompt()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.active = spec.active
+        msg.prompt_id = spec.prompt_id
+        msg.code = int(spec.code)
+        msg.case_id = spec.case_id
+        msg.text = spec.text
+        msg.allowed = list(spec.allowed)
+        msg.need_area_clear_check = spec.need_area_clear_check
+        self._pub_prompt.publish(msg)
+
+    def _slot_msg(self, rec: SlotRecord) -> SlotStock:
+        """재고 한 줄을 SlotStock 메시지로 바꾼다."""
+        msg = SlotStock()
+        msg.slot_id = rec.slot_id
+        msg.item_code = rec.item_code
+        msg.count = int(rec.count)
+        msg.capacity = int(rec.capacity)
+        msg.level = int(rec.level)
+        msg.top_height = float(rec.top_height_m)
+        msg.item_matches = rec.item_matches
+        msg.detected_item = rec.detected_item
+        msg.offset_mm = float(rec.offset_mm)
+        msg.tilted = rec.tilted
+        msg.measured_at = self._stamp(rec.measured_at)
+        msg.source = rec.source
+        return msg
+
+    def publish_inventory(self, full_scan: bool = False) -> None:
+        """/inventory/state 를 발행한다. 바뀐 자리가 하나여도 전체 자리를 싣는다 (D10 7.3).
+
+        [인자] full_scan: 재고파악 모드로 모든 자리를 이번에 실제로 잰 값이면 true
+        """
+        msg = InventoryState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.slots = [self._slot_msg(r) for r in self.inventory.records()]
+        msg.full_scan = full_scan
+        msg.stray_blocks = list(self._stray_blocks)
+        self._pub_inventory.publish(msg)
+
+    def _publish_report(self) -> None:
+        """/task/order_report 로 보고서 한 건을 낸다 (08 기록, FR-601)."""
+        data = build_report(self.bb.order, self.now())
+        msg = OrderReport()
+        msg.order_id = data.order_id
+        msg.box_type = data.box_type
+        msg.items = [OrderItem(hole_index=i, item_code=c) for i, c in data.items]
+        msg.result = int(data.result)
+        msg.skipped_holes = data.skipped_holes
+        msg.manual_holes = data.manual_holes
+        msg.started_at = self._stamp(data.started_at)
+        msg.finished_at = self._stamp(data.finished_at)
+        for a in data.attempts:
+            rec = AttemptRecordMsg()
+            rec.stamp = self._stamp(a.stamp)
+            rec.hole_index = a.hole_index
+            rec.item_code = a.item_code
+            rec.attempt = a.attempt
+            rec.stage = a.stage
+            rec.code = int(a.code)
+            rec.case_id = a.case_id
+            rec.operator_action = a.operator_action
+            msg.attempts.append(rec)
+        self._pub_report.publish(msg)
+        self.get_logger().info(f"보고서 발행: {data.order_id} 결과 {int(data.result)}")
+
+    # ==================== 재고 (트리가 부른다) ====================
+    def _apply_notices(self, notices: list[StockNotice]) -> None:
+        """재고 표가 돌려준 알림을 이벤트로 내고 재고를 발행한다 (D10 7.4)."""
+        for n in notices:
+            self.emit(n.level, n.text, popup=n.popup, with_stock=True)
+        self.publish_inventory()
+
+    def observe_slot(self, slot_id: str, top_height_m: float) -> None:
+        """집으러 가며 관찰한 높이로 그 자리 재고를 고친다 (source "pick")."""
+        self._apply_notices(
+            self.inventory.observe(
+                slot_id, top_height_m=top_height_m, source=codes.SOURCE_PICK, now=self.now()
+            )
+        )
+
+    def minus_one(self, slot_id: str, top_height_m: float) -> None:
+        """재관찰을 통과했을 때 재고를 하나 줄인다 (source "pick_minus_one", FR-202)."""
+        self._apply_notices(
+            self.inventory.minus_one(slot_id, top_height_m=top_height_m, now=self.now())
+        )
+
+    def apply_scan(self, slots: Any, stray_blocks: Any) -> None:
+        """EstimateStock 결과를 재고 표에 합친다 (D10 7.5).
+
+        [인자] slots: SlotStock[] (A는 높이와 EMPTY·UNKNOWN만 정한다. 경고 단계는 C가 계산)
+               stray_blocks: 자리 밖 블록의 Pose[]. 로봇은 치우지 않고 관리자가 치운다 (제안)
+        """
+        now = self.now()
+        notices: list[StockNotice] = []
+        for s in slots:
+            if s.slot_id not in self.cfg.slots:
+                continue
+            if s.level == StockLevel.UNKNOWN:
+                self.inventory.mark_unknown(s.slot_id, now=now)  # 가려졌거나 판정이 애매함
+                continue
+            if not s.item_matches:
+                self.inventory.mark_unknown(s.slot_id, now=now, detected_item=s.detected_item)
+                self.emit(
+                    EventLevel.WARN,
+                    f"자리 {s.slot_id}에 다른 품목({s.detected_item})이 있습니다",
+                )
+                continue
+            notices += self.inventory.observe(
+                s.slot_id,
+                top_height_m=s.top_height,
+                source=codes.SOURCE_SCAN,
+                now=now,
+                tilted=s.tilted,
+                offset_mm=s.offset_mm,
+            )
+            if abs(s.offset_mm) / 1000.0 > self.cfg.task.stock_offset_warn_m:
+                self.emit(
+                    EventLevel.WARN,
+                    f"자리 {s.slot_id}의 더미가 {s.offset_mm:.0f} mm 어긋나 있습니다",
+                )
+        self._stray_blocks = list(stray_blocks)
+        if self._stray_blocks:
+            self.emit(EventLevel.WARN, f"자리 밖에 블록 {len(self._stray_blocks)}개가 있습니다")
+        self._apply_notices(notices)
+
+    # ==================== 서비스 콜백 (D가 호출) ====================
+    def _on_submit_order(self, request: Any, response: Any) -> Any:
+        """/order/submit: 01~03을 이 콜백 안에서 끝낸다 (D10 3.1).
+
+        [호출] 대시보드의 [주문 넣기]. 로봇은 여기서 움직이지 않는다.
+        [반환] code: 0 OK / 401 / 402 / 403
+        """
+        items = [(int(i.hole_index), i.item_code) for i in request.items]
+        check = validate_order(
+            cell_is_idle=self.machine.is_idle(),
+            box_type=request.box_type,
+            items=items,
+            cfg=self.cfg,
+            last_counts=self.inventory.last_counts(),
+        )
+        response.code = int(check.code)
+        response.reason = check.reason
+        if check.code != ResultCode.OK:
+            # 거부한 주문도 WARN 이벤트로 남겨 기록 화면에서 볼 수 있게 한다 (제안, FR-102)
+            self.emit(EventLevel.WARN, f"주문 거부: {check.reason}", code=check.code)
+            return response
+
+        order = OrderContext(
+            order_id=self._next_order_id(),
+            box_type=request.box_type,
+            holes=check.holes,
+            started_at=self.now(),
+        )
+        self.bb.order = order
+        self.bb.job = None
+        self.bb.data.clear()
+        response.order_id = order.order_id
+        self._go(Event.ORDER_ACCEPTED)  # 전이 5: phase 4부터
+        self.emit_info(f"주문 {order.order_id} 수락 ({order.box_type}, 구멍 {len(order.holes)}개)")
+        for text in check.warnings:
+            self.emit(EventLevel.WARN, text)
+        self._start(STAGE_PLAN, trees.build_plan_tree(self))
+        return response
+
+    def _on_operator_command(self, request: Any, response: Any) -> Any:
+        """/operator/command: 관리자 버튼을 받는다 (D10 6.2).
+
+        [!] 로봇 동작은 이 콜백 안에서 하지 않는다. 버튼을 적어 두고 다음 tick 에서 처리한다.
+        [반환] code: 0 OK / 404 NOT_ALLOWED_NOW
+        """
+        robot = self.robot
+        code, reason = self.prompts.check_command(
+            prompt_id=request.prompt_id,
+            command=request.command,
+            area_clear_confirmed=request.area_clear_confirmed,
+            robot_fault=bool(robot and robot.fault),
+            robot_estop=bool(robot and robot.estop),
+        )
+        response.code = code
+        response.reason = reason
+        if code != ResultCode.OK:
+            return response
+        self._publish_prompt(self.prompts.close())  # 창을 닫는다. 다른 화면의 늦은 클릭은 거부된다
+        self._pending_command = request.command
+        # 누른 버튼은 정지를 일으킨 시도의 기록에 적는다 (D10 6.2)
+        order = self.bb.order
+        if order and order.attempts and request.command != codes.CMD_RESET:
+            order.attempts[-1].operator_action = request.command
+        self.emit_info(f"관리자 {request.command} ({request.prompt_id})")
+        return response
+
+    def _on_request_scan(self, request: Any, response: Any) -> Any:
+        """/inventory/request_scan: 재고 파악 버튼 (SC-03, FR-205).
+
+        [반환] code: 0 OK(스캔 시작) / 403 BUSY / 404 NOT_ALLOWED_NOW
+        """
+        robot = self.robot
+        if not self.machine.is_idle():
+            response.code = int(ResultCode.BUSY)
+            response.reason = "주문 처리 중이거나 보충 대기 중에는 재고파악을 할 수 없습니다"
+        elif not request.area_clear_confirmed:
+            response.code = int(ResultCode.NOT_ALLOWED_NOW)
+            response.reason = "'작업 영역에 사람 없음'을 체크한 뒤 눌러 주세요"
+        elif robot is None or robot.fault or robot.estop or not robot.connected:
+            response.code = int(ResultCode.NOT_ALLOWED_NOW)
+            response.reason = "로봇이 연결되지 않았거나 오류 상태입니다"
+        else:
+            response.code = int(ResultCode.OK)
+            self._go(Event.SCAN_REQUESTED)  # 전이 6
+            self._start_scan(list(request.slot_ids))
+        return response
+
+    def _next_order_id(self) -> str:
+        """주문 번호를 발급한다. 예: "ORD-0007" (D10 3.1, 제안).
+
+        마지막 번호를 파일에 적어 두어, 노드를 다시 켜도 번호가 겹치지 않게 한다.
+        """
+        path = self.cfg.task.state_file
+        last = 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                last = int(json.load(f).get("last_order_no", 0))
+        except (OSError, ValueError):
+            pass  # 파일이 없거나 깨졌으면 1번부터 다시 센다
+        number = last + 1
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"last_order_no": number}, f)
+        return f"ORD-{number:04d}"
+
+    # ==================== tick ====================
+    def _on_robot_status(self, msg: RobotStatus) -> None:
+        """[호출] /robot/status 를 받을 때마다 (B가 10 Hz). 값만 보관하고 판단은 tick 이 한다."""
+        self.robot = msg
+        self._robot_seen_at = self.now()
+
+    def _on_tick(self) -> None:
+        """[호출] tick 타이머 (기본 10 Hz).
+
+        [순서] 1) 로봇 상태 감시 → 2) 시작 조건 → 3) RESET 응답 → 4) 버튼 → 5) 트리 tick
+        """
+        now = self.now()
+        # 1) 매 tick 로봇 상태를 본다. 문제가 있으면 호출 결과를 기다리지 않고 정지한다.
+        if self._watch_robot(now):
+            return
+        # 2) 전이 1: 모든 노드가 뜨고 로봇이 연결되면 자가 점검을 시작한다
+        if self.machine.state == BOOT:
+            if self._ready_to_start():
+                self._go(Event.STARTUP_READY)
+                self._start_self_check()
+            return
+        # 3) /motion/reset_stop 응답
+        if self._reset_future is not None and self._reset_future.done():
+            self._on_reset_done()
+        # 4) 콜백이 받아 둔 버튼
+        if self._pending_command:
+            command, self._pending_command = self._pending_command, ""
+            self._apply_command(command)
+        # 5) 트리 tick
+        if self._tree is not None:
+            scanning = self._stage in (STAGE_SCAN_OVERVIEW, STAGE_SCAN_SLOTS)
+            if scanning and now - self._scan_started_at > self.cfg.task.timeouts.scan_s:
+                self._halt(ResultCode.NODE_TIMEOUT)  # 재고 스캔 전체 시간 제한
+                return
+            self._tree.tick()
+            status = self._tree.root.status
+            if status in (Status.SUCCESS, Status.FAILURE):
+                self._failed_index = self._first_failed_child(self._tree.root)
+                stage, self._tree, self._stage = self._stage, None, STAGE_NONE
+                self._on_tree_done(stage, status == Status.SUCCESS)
+        if self._state_key() != self._last_state_key:
+            self.publish_state()
+
+    def _ready_to_start(self) -> bool:
+        """전이 1의 조건: 로봇이 연결되고 A·B(·W)의 서비스와 액션이 모두 떠 있는지."""
+        if self.robot is None or not self.robot.connected:
+            return False
+        clients = [
+            self.cl_check_calibration,
+            self.cl_detect_block,
+            self.cl_estimate_stock,
+            self.cl_locate_box,
+            self.cl_inspect_box,
+            self.cl_check_reach,
+            self.cl_get_grip_state,
+            self.cl_reset_stop,
+        ]
+        if self.cfg.task.use_webcam:
+            clients.append(self.cl_check_held_block)
+        actions = [self.ac_go_pose, self.ac_pick, self.ac_place]
+        # all(...): 모두 True 일 때만 True
+        return all(c.service_is_ready() for c in clients) and all(
+            a.server_is_ready() for a in actions
+        )
+
+    def _watch_robot(self, now: float) -> bool:
+        """로봇 상태를 보고 필요하면 정지한다.
+
+        [반환] 이번 tick 에 정지했으면 True
+        [근거] D10 2.3, D06 전이 7·16, D06 8절 5번 (연결 끊김 1초는 제안)
+        """
+        robot = self.robot
+        if robot is None:
+            return False
+        # 메시지가 끊긴 것도 연결 끊김으로 본다
+        stale = now - self._robot_seen_at > self.cfg.task.robot_disconnect_timeout_s
+        if robot.connected and not stale:
+            self._disconnected_since = None
+        elif self._disconnected_since is None:
+            self._disconnected_since = now
+
+        if self.machine.state in (S.RUNNING, S.SCANNING_INVENTORY):
+            if robot.soft_estop:
+                self._halt(ResultCode.SOFT_ESTOP)  # 전이 16 (S4)
+                return True
+            if robot.estop or robot.fault:
+                self._halt(ResultCode.ROBOT_FAULT)  # 전이 7 (S2)
+                return True
+            lost_for = 0.0 if self._disconnected_since is None else now - self._disconnected_since
+            if lost_for > self.cfg.task.robot_disconnect_timeout_s:
+                self._halt(ResultCode.NODE_TIMEOUT)  # 전이 7 (S1)
+                return True
+
+        # 202·207 뒤 로봇 오류가 풀리면 버튼이 있는 일반 창을 다시 연다 (D10 6.1)
+        current = self.prompts.current
+        if (
+            current is not None
+            and current.situation == prompt.SIT_ROBOT_FAULT
+            and not (robot.estop or robot.fault)
+        ):
+            self._open_prompt(self._normal_situation(), current.code, current.case_id, current.text)
+        return False
+
+    # ==================== 트리 시작과 끝 ====================
+    def _start(self, stage: str, root: Any) -> None:
+        """트리 하나를 새로 돌리기 시작한다."""
+        self._stage = stage
+        self._tree = py_trees.trees.BehaviourTree(root)
+
+    def _start_self_check(self) -> None:
+        """00 자가 점검을 시작한다 (전이 1 뒤, 또는 점검 실패 뒤 RETRY)."""
+        self._phase = 0
+        self._state_text = "자가 점검 중"
+        self._start(STAGE_SELF_CHECK, trees.build_self_check_tree(self))
+
+    def _start_scan(self, slot_ids: list[str]) -> None:
+        """재고파악을 시작한다.
+
+        [인자] slot_ids: 비우면 전체(전체 관찰 → UNKNOWN 자리만 다시 관찰),
+               있으면 그 자리만 SLOT_VIEW 로 본다 (화면의 [다시 보기], D11 7.2)
+        """
+        self._scan_started_at = self.now()
+        self._state_text = "재고파악 중"
+        if slot_ids:
+            self._start(STAGE_SCAN_SLOTS, trees.build_scan_slots_tree(self, slot_ids))
+        else:
+            self._start(STAGE_SCAN_OVERVIEW, trees.build_scan_overview_tree(self))
+
+    def _on_tree_done(self, stage: str, ok: bool) -> None:
+        """트리가 끝났을 때 다음에 할 일을 고른다.
+
+        [인자] stage: 끝난 트리의 종류, ok: 성공했는지 (실패 코드는 블랙보드 last_code)
+        """
+        code = int(self.bb.last_code)
+        if stage == STAGE_SELF_CHECK:
+            if ok:
+                self._go(Event.SELF_CHECK_PASSED)  # 전이 2: 시작 재고파악으로
+                self._start_scan([])
+            else:
+                self._halt(code, stage)  # 전이 3
+        elif stage == STAGE_SCAN_OVERVIEW:
+            if ok:
+                # UNKNOWN 인 자리만 SLOT_VIEW 로 다시 본다 (D10 7.5의 2번)
+                unknown = self.inventory.unknown_slots()
+                self._start(STAGE_SCAN_SLOTS, trees.build_scan_slots_tree(self, unknown))
+            else:
+                self._halt(code, stage)
+        elif stage == STAGE_SCAN_SLOTS:
+            if ok:
+                for slot_id in self.inventory.unknown_slots():
+                    self.emit(EventLevel.WARN, f"자리 {slot_id}는 다시 봐도 개수를 알 수 없습니다")
+                self._state_text = ""
+                self._go(Event.SCAN_FINISHED)  # 전이 4
+            else:
+                self._halt(code, stage)
+        elif stage == STAGE_PLAN:
+            if ok:
+                self.bb.order.phase = 5
+                self._next_hole()
+            else:
+                self._halt(code, stage)  # 204 상자 문제, 208 도달 불가
+        elif stage == STAGE_HOLE:
+            self._on_hole_done(ok, code)
+        elif stage == STAGE_INSPECT:
+            self._on_inspect_done(ok, code)
+        elif stage == STAGE_RESUME:
+            then, self._then = self._then, None
+            if not ok:
+                # SAFE_LIFT 가 실패하면 다시 버튼 창을 연다. 관리자가 티칭 펜던트로
+                # 로봇을 옮긴 뒤 RETRY 를 누른다 (D10 6.4).
+                self._halt(code, self._halt_stage)
+            elif then is not None:
+                then()
+        elif stage == STAGE_HOME and not ok:
+            # 대기·보충 대기 중의 HOME 복귀가 실패했다. 상태는 그대로 두고 알리기만 한다.
+            # TODO(C): 이때 관리자 창을 열지 정한다 (D06 전이표에 없는 경우다).
+            self.emit(EventLevel.WARN, f"HOME 복귀 실패 ({code})", code=code)
+
+    # ==================== 05 구멍 작업 ====================
+    def _next_hole(self) -> None:
+        """다음 구멍을 시작한다. 남은 구멍이 없으면 06 품질검사로 간다."""
+        jobs = remaining_jobs(self.bb.order.holes)
+        if not jobs:
+            self._start_inspect()
+            return
+        self._start_hole(jobs[0], STEP_OBSERVE_SLOT)
+
+    def _start_hole(
+        self, job: HoleJob, start_step: str, pre_actions: tuple[str, ...] = (), count: bool = True
+    ) -> None:
+        """구멍 트리를 start_step 부터 돌린다.
+
+        [인자] count: 시도 수를 1 늘릴지. 보충 완료 뒤 이어 갈 때는 False (3xx는 세지 않는다)
+        """
+        job.status = HOLE_ACTIVE
+        if count:
+            job.attempt += 1
+        self.bb.job = job
+        self.bb.last_verdict = None
+        self._pre_count = len(pre_actions)
+        product = self.cfg.products[job.item_code]
+        self._state_text = f"구멍 {job.hole_index}: {product.name} (시도 {job.attempt})"
+        self.get_logger().info(
+            f"구멍 {job.hole_index} 시작: {job.item_code} ← 자리 {job.slot_id}, "
+            f"단계 {start_step}, 시도 {job.attempt}/{self.cfg.task.max_attempts}"
+        )
+        self._start(STAGE_HOLE, trees.build_hole_tree(self, job, start_step, pre_actions))
+
+    def _record_attempt(self, job: HoleJob, step: str, code: int, case_id: str) -> None:
+        """시도 하나가 끝날 때 기록을 더한다 (D10 8.1)."""
+        self.bb.order.attempts.append(
+            AttemptRecord(
+                stamp=self.now(),
+                hole_index=job.hole_index,
+                item_code=job.item_code,
+                attempt=job.attempt,
+                stage=stage_for(step) if step else "",
+                code=int(code),
+                case_id=case_id,
+            )
+        )
+
+    def _on_hole_done(self, ok: bool, code: int) -> None:
+        """구멍 트리가 끝났을 때: 성공이면 다음 구멍, 실패면 policy 에 물어본다."""
+        job, step = self.bb.job, self.bb.step
+        if ok:
+            self._record_attempt(job, step, ResultCode.OK, "")
+            job.status = HOLE_DONE
+            self.emit_info(f"구멍 {job.hole_index} 완료")
+            self._next_hole()
+            return
+
+        case_id = policy.case_id_for(code, step, self.bb.last_verdict)
+        self._record_attempt(job, step, code, case_id)
+        # 재시도 전 동작 안에서 생긴 실패는 다시 재시도하지 않고 정지한다 (D10 5.3, 제안)
+        failed_in_pre = 0 <= self._failed_index < self._pre_count
+        decision = policy.decide(code, job, self.cfg.task)
+        if failed_in_pre or decision.kind == policy.KIND_HALT:
+            self._halt(code, STAGE_HOLE)
+        elif decision.kind == policy.KIND_RESTOCK:
+            self._wait_restock(job, code, case_id)
+        else:  # KIND_RETRY
+            self.emit(
+                EventLevel.WARN,
+                f"구멍 {job.hole_index}: {ResultCode(code).name}({case_id}), "
+                f"재시도 {job.attempt + 1}/{self.cfg.task.max_attempts}",
+                code=code,
+                case_id=case_id,
+            )
+            self._start_hole(job, decision.restart_step, decision.pre_actions)
+
+    # @staticmethod: self 를 쓰지 않는 함수. 객체 없이도 부를 수 있다.
+    @staticmethod
+    def _first_failed_child(root: Any) -> int:
+        """끝난 트리에서 몇 번째 자식이 실패했는지 찾는다. 없으면 -1.
+
+        [호출] _on_tick 이 트리를 비우기 직전에 (재시도 전 동작의 실패를 가리는 데 쓴다)
+        """
+        for index, child in enumerate(root.children):
+            if child.status == Status.FAILURE:
+                return index
+        return -1
+
+    # ==================== 06 품질검사, 08 기록 ====================
+    def _start_inspect(self) -> None:
+        """06 품질검사를 시작한다. 검사 횟수를 1 늘린다 (D10 5.4)."""
+        order = self.bb.order
+        order.phase = 6
+        order.kit_inspections += 1
+        self.bb.job = None
+        self._state_text = f"품질검사 {order.kit_inspections}회"
+        self._start(STAGE_INSPECT, trees.build_inspect_tree(self))
+
+    def _on_inspect_done(self, ok: bool, code: int) -> None:
+        """06 품질검사가 끝났을 때."""
+        order = self.bb.order
+        inspect_codes: dict[int, int] = self.bb.data.get("inspect_codes", {})
+        # 검사한 구멍마다 기록 하나 (stage inspect, attempt 는 검사 횟수) (D10 8.1)
+        for hole_index, hole_code in sorted(inspect_codes.items()):
+            job = order.job(hole_index)
+            order.attempts.append(
+                AttemptRecord(
+                    stamp=self.now(),
+                    hole_index=hole_index,
+                    item_code=job.item_code,
+                    attempt=order.kit_inspections,
+                    stage="inspect",
+                    code=hole_code,
+                    case_id=policy.case_id_for(hole_code, STEP_INSPECT, job.verdict),
+                )
+            )
+        passed = sum(1 for c in inspect_codes.values() if c == ResultCode.OK)
+        # 검사 영상은 BOX_VIEW 에 멈춘 동안 찍힌 것이어야 하므로, 결과 이벤트를 낸 뒤
+        # 다음 이동을 시작한다 (D10 8.4).
+        self.emit_info(
+            f"06 검사 {order.kit_inspections}회: {len(inspect_codes)}개 중 {passed}개 합격"
+        )
+        if ok:
+            self._finish_order()
+        elif self._manual_inspect:
+            # MANUAL_DONE 뒤의 검사도 불합격이면 결과를 FAILED 로 보고하고 끝낸다 (제안)
+            order.failed_after_manual = True
+            self._finish_order()
+        else:
+            # TODO(C): 07 복구 — 1xx(108, 107, 109)인 구멍을 hole_index 순서로 고친 뒤
+            #          다시 검사한다. kit_inspections 한도(3) + extra_kit_inspections 까지.
+            #          (D10 5.4의 3·4번) 지금은 불합격이면 바로 관리자 창을 연다.
+            self._halt(code, STAGE_INSPECT)
+
+    def _finish_order(self) -> None:
+        """주문을 끝낸다: 보고서 발행 → DONE → HOME → IDLE (전이 14, 15)."""
+        order = self.bb.order
+        order.phase = 8
+        self._manual_inspect = False
+        self._publish_report()
+        self._go(Event.ORDER_FINISHED)  # 전이 14
+        self._close_order()
+
+    def _close_order(self) -> None:
+        """보고서를 낸 뒤 주문을 비우고 IDLE 로 돌아간다 (전이 15)."""
+        # TODO(C): 전이 15의 '로봇이 HOME 에 있는지 확인'을 HOME 도착 뒤로 옮긴다.
+        #          지금은 HOME 이동을 시작만 하고 바로 IDLE 로 간다.
+        self.bb.order = None
+        self.bb.job = None
+        self.bb.step = ""
+        self._state_text = ""
+        self._go(Event.REPORT_PUBLISHED)
+        self._start(STAGE_HOME, trees.build_home_tree(self))
+
+    # ==================== 정지와 보충 대기 ====================
+    def _normal_situation(self) -> str:
+        """멈춘 단계에 맞는 버튼 구성을 고른다 (D10 6.1 표)."""
+        return {
+            STAGE_SELF_CHECK: prompt.SIT_SELF_CHECK_FAILED,
+            STAGE_SCAN_OVERVIEW: prompt.SIT_SCAN_HALT,
+            STAGE_SCAN_SLOTS: prompt.SIT_SCAN_HALT,
+            STAGE_PLAN: prompt.SIT_PLAN_HALT,
+            STAGE_INSPECT: prompt.SIT_INSPECT_FAILED,
+        }.get(self._halt_stage, prompt.SIT_HOLE_HALT)
+
+    def _open_prompt(self, situation: str, code: int, case_id: str, text: str) -> None:
+        """버튼 창을 열고 /task/prompt 로 발행한다."""
+        order = self.bb.order
+        if order is not None:
+            order.prompt_count += 1
+        spec = self.prompts.open(
+            situation=situation,
+            code=code,
+            case_id=case_id,
+            text=text,
+            order_id=order.order_id if order else "",
+            order_prompt_no=order.prompt_count if order else 0,
+        )
+        self._publish_prompt(spec)
+
+    def _halt(self, code: int, stage: str | None = None) -> None:
+        """즉시 정지: 트리를 멈추고 WAITING_OPERATOR 로 가서 버튼 창을 연다.
+
+        [인자] code: 정지를 일으킨 결과 코드
+               stage: 무엇을 하다 멈췄는지. None 이면 지금 돌리던 트리의 종류
+        [순서] 1) 진행 중인 액션 취소 2) 상태 전이 3) 버튼 창 4) HALT 이벤트
+        [!] 2xx 뒤 로봇은 그 자리에 멈춘다. 자동으로 안전 자세로 옮기지 않는다 (FR-506).
+        """
+        if stage is None:
+            stage = self._stage
+        # 1) 돌던 트리를 멈춘다. ActionCall.terminate 가 B에게 취소를 요청한다.
+        if self._tree is not None:
+            self._tree.root.stop(Status.INVALID)
+            self._tree = None
+        self._stage = STAGE_NONE
+        if stage != STAGE_RESUME:
+            self._halt_stage = stage
+        self._halt_code = int(code)
+
+        # 2) 상태 전이. 이미 WAITING_OPERATOR 면(재개 동작이 실패한 경우) 그대로 둔다.
+        if self.machine.state != S.WAITING_OPERATOR:
+            if code == ResultCode.SOFT_ESTOP:
+                event = Event.SOFT_ESTOP  # 전이 16
+            elif self._halt_stage == STAGE_SELF_CHECK:
+                event = Event.SELF_CHECK_FAILED  # 전이 3
+            else:
+                event = Event.HALT  # 전이 7
+            if not self._go(event):
+                return
+
+        # 3) 버튼 창
+        robot = self.robot
+        if code == ResultCode.SOFT_ESTOP:
+            situation = prompt.SIT_SOFT_ESTOP  # RESET 하나만
+        elif robot is not None and (robot.fault or robot.estop):
+            situation = prompt.SIT_ROBOT_FAULT  # 오류가 풀릴 때까지 버튼 없음
+        else:
+            situation = self._normal_situation()
+        case_id = policy.case_id_for(code, self.bb.step, self.bb.last_verdict)
+        text = self._halt_text(code, case_id)
+        self._open_prompt(situation, code, case_id, text)
+
+        # 4) HALT 이벤트
+        self._state_text = text
+        self.emit(EventLevel.HALT, text, code=code, case_id=case_id)
+        self.publish_state()
+
+    def _halt_text(self, code: int, case_id: str) -> str:
+        """버튼 창과 이벤트에 쓸 문장을 만든다.
+
+        TODO(C): D11 6.3의 세 줄 틀(구멍·품목·단계·시도 / 원인 / 할 일)과 사례별
+                 문장 표로 바꾼다. 지금은 코드 이름과 사례 번호만 담은 임시 문장이다.
+        """
+        job = self.bb.job
+        where = f"구멍 {job.hole_index} ({job.item_code}) · " if job else ""
+        try:
+            name = ResultCode(code).name
+        except ValueError:
+            name = "UNKNOWN"
+        case = f"{case_id}, " if case_id else ""
+        return f"{where}{self.bb.step or self._halt_stage}: {name} ({case}{int(code)})"
+
+    def _wait_restock(self, job: HoleJob, code: int, case_id: str) -> None:
+        """보충 대기: WAITING_RESTOCK 으로 가서 '보충 완료' 창을 연다 (전이 12, FR-204)."""
+        self._halt_stage = STAGE_HOLE
+        self._halt_code = int(code)
+        if not self._go(Event.OUT_OF_STOCK):
+            return
+        product = self.cfg.products[job.item_code]
+        text = (
+            f"{product.name} 자리({job.slot_id})가 비었습니다. "
+            "자리를 채운 뒤 [보충 완료]를 누르세요."
+        )
+        self._open_prompt(prompt.SIT_RESTOCK, code, case_id, text)
+        self._state_text = text
+        self.emit(EventLevel.HALT, text, code=code, case_id=case_id)
+        # 보충은 로봇이 HOME 에 멈춰 있을 때 한다 (D06 8절 7번, HOME 이동은 제안)
+        self._start(STAGE_HOME, trees.build_home_tree(self))
+
+    # ==================== 버튼 처리 (D10 6.3) ====================
+    def _resume_then(
+        self, then: Callable[[], None], *, to_ng_tray: bool = False, go_home: bool = False
+    ) -> None:
+        """SAFE_LIFT(와 뒤 동작)를 먼저 하고, 성공하면 then 을 부른다."""
+        self._then = then
+        self._start(
+            STAGE_RESUME, trees.build_resume_tree(self, to_ng_tray=to_ng_tray, go_home=go_home)
+        )
+
+    def _apply_command(self, command: str) -> None:
+        """받아 둔 버튼을 처리한다.
+
+        [호출] _on_tick (콜백이 버튼을 적어 둔 다음 tick)
+        [주의] 블록을 들고 있는지는 OrderContext.holding 으로 본다.
+               TODO(C): 처리 전에 GetGripState 를 한 번 더 불러 맞춰 본다 (D10 6.3, 제안).
+        """
+        order, job, stage = self.bb.order, self.bb.job, self._halt_stage
+        holding = bool(order and order.holding)
+
+        # --- 화면 E-STOP 해제: 로봇은 움직이지 않는다 (전이 17) ---
+        if command == codes.CMD_RESET:
+            self._reset_future = self.cl_reset_stop.call_async(Trigger.Request())
+            return
+
+        # --- 보충 완료: 그 자리만 다시 보고 멈춘 구멍을 이어 간다 (전이 13) ---
+        if command == codes.CMD_RESTOCK_DONE:
+            if self._go(Event.OP_RESTOCK_DONE):
+                self._start_hole(job, STEP_OBSERVE_SLOT, count=False)  # 3xx는 시도에 세지 않는다
+            return
+
+        # --- 주문이 없는 정지 (자가 점검, 재고 스캔) ---
+        if stage == STAGE_SELF_CHECK:
+            if self._go(Event.OP_RETRY):  # 전이 8: SelfCheckTree 를 처음부터
+                self._resume_then(self._start_self_check)
+            return
+        if stage in (STAGE_SCAN_OVERVIEW, STAGE_SCAN_SLOTS):
+            if command == codes.CMD_RETRY:
+                if self._go(Event.SCAN_RETRY):  # 아직 보지 못한 자리만 다시 본다
+                    unknown = self.inventory.unknown_slots()
+                    self._resume_then(lambda: self._start_scan(unknown))
+            else:  # ABORT: 못 본 자리는 UNKNOWN 으로 두고 IDLE 로
+                self._resume_then(lambda: self._go(Event.SCAN_ABORT), go_home=True)
+            return
+
+        # --- 주문 중단: 든 블록은 NG 트레이, HOME, 보고서 (전이 11) ---
+        if command == codes.CMD_ABORT:
+            if self._go(Event.OP_ABORT):
+                order.aborted = True
+                self._resume_then(self._abort_done, to_ng_tray=holding, go_home=True)
+            return
+
+        # --- 04 순서 계획 중 정지 ---
+        if stage == STAGE_PLAN:
+            if self._go(Event.OP_RETRY):  # GoPose(BOX_VIEW) 부터 다시
+                self._resume_then(lambda: self._start(STAGE_PLAN, trees.build_plan_tree(self)))
+            return
+
+        # --- 06 품질검사 정지 ---
+        if stage == STAGE_INSPECT:
+            if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):
+                order.extra_kit_inspections += 1  # 복구와 검사를 한 번 더 허용
+                self._resume_then(self._start_inspect)
+            elif command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):
+                # 불합격 구멍을 MANUAL 로 두고 검사만 한 번 더 한다
+                for hole_index, c in self.bb.data.get("inspect_codes", {}).items():
+                    if c != ResultCode.OK:
+                        order.job(hole_index).status = HOLE_MANUAL
+                self._manual_inspect = True
+                self._resume_then(self._start_inspect)
+            return
+
+        # --- 05 구멍 작업 중 정지 ---
+        if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
+            job.extra_attempts += 1  # 시도 수는 초기화하지 않고 한 번만 더 준다
+            step, pre = self._resume_point(job, holding)
+            self._resume_then(lambda: self._start_hole(job, step, pre))
+        elif command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9 (범위 미정)
+            job.status = HOLE_SKIPPED
+            self._resume_then(self._next_hole, to_ng_tray=holding)
+        elif command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):  # 전이 10
+            job.status = HOLE_MANUAL
+            # TODO(C): GoPose(BOX_VIEW) 뒤 InspectBox([그 구멍]) 으로 확인하고,
+            #          불합격이면 다시 버튼 창을 연다 (D10 6.3). 지금은 확인 없이 넘어간다.
+            self._resume_then(self._next_hole, to_ng_tray=holding)
+
+    def _resume_point(self, job: HoleJob, holding: bool) -> tuple[str, tuple[str, ...]]:
+        """RETRY 뒤 구멍 작업을 다시 시작할 단계와 그 전 동작을 정한다 (D10 6.4, 제안).
+
+        [반환] (단계 이름, 재시도 전 동작)
+        """
+        rule = policy.RETRY_RULES.get(self._halt_code)
+        if rule is not None:
+            return rule.restart_step, rule.pre_actions  # 1) 1xx 시도 소진 뒤
+        # TODO(C): 2) 204였으면 GoPose(BOX_VIEW)·LocateBox 로 job.target 을 다시 구한다.
+        if holding:
+            return STEP_TRANSIT_CHECK, ()  # 3) 무엇을 들었는지 다시 확인한 뒤 끼운다
+        return STEP_OBSERVE_SLOT, ()  # 4) 들고 있지 않으면 자리 관찰부터
+
+    def _abort_done(self) -> None:
+        """ABORT 의 로봇 동작이 끝난 뒤: 보고서를 내고 IDLE 로 (전이 11 → 15)."""
+        self._publish_report()
+        self._close_order()
+
+    def _on_reset_done(self) -> None:
+        """/motion/reset_stop 응답을 처리한다 (전이 17, 11/19 확정)."""
+        result, self._reset_future = self._reset_future.result(), None
+        text = "화면에서 E-STOP을 눌러 로봇을 멈췄습니다."
+        if result is not None and result.success and self._go(Event.OP_RESET):
+            # 성공: 새 창 번호로 일반 버튼 창(재시도, 다음, 주문 중단)을 연다
+            self._open_prompt(prompt.SIT_AFTER_RESET, ResultCode.SOFT_ESTOP, "S4", text)
+        else:
+            # 실패(로봇 오류·물리 비상정지가 남음): RESET 창을 다시 연다
+            self._open_prompt(prompt.SIT_SOFT_ESTOP, ResultCode.SOFT_ESTOP, "S4", text)
 
 
-def main(args=None) -> None:
-    """노드를 띄우고 Ctrl+C 를 누를 때까지 돌린다."""
+def main(args: list[str] | None = None) -> None:
+    """노드를 단일 스레드 실행기로 돌린다 (D10 2.3)."""
     rclpy.init(args=args)
     node = KittingTaskManager()
     try:

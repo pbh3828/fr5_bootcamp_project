@@ -1,11 +1,12 @@
 """
 ==============================================================================
 setup.py (kitting_fake)
-가짜 노드와 오류 주입 (mode:=fake) 패키지의 설치 정보다. colcon build가 이 파일을 읽는다.
+가짜 노드 패키지의 설치 정보다. colcon build가 이 파일을 읽는다.
 
-[담당] C (박준영)
-[주의] 노드 파일을 더하면 console_scripts 에도 한 줄 더한다. 여기 적은 이름이
-       `ros2 run kitting_fake <이름>` 과 launch 파일의 executable 이 된다.
+[사용] 저장소 루트에서:  colcon build --packages-select kitting_fake
+[주의] 노드 파일을 추가하면 entry_points의 console_scripts에도 한 줄 더한다.
+       여기 적은 이름이 `ros2 run kitting_fake <이름>`과 launch의 executable이 된다.
+[근거] D06 9.1 (가짜 노드 4개)
 ==============================================================================
 """
 
@@ -16,7 +17,8 @@ PACKAGE_NAME = "kitting_fake"
 
 setup(
     name=PACKAGE_NAME,
-    version="0.0.1",
+    version="0.1.0",
+    # test 폴더는 설치하지 않는다.
     packages=find_packages(exclude=["test"]),
     data_files=[
         # ament가 패키지를 찾을 때 쓰는 표식 파일
@@ -25,13 +27,14 @@ setup(
     ],
     install_requires=["setuptools"],
     zip_safe=True,
-    maintainer="MakingRobot",
+    maintainer="박준영",
     maintainer_email="todo@todo.todo",
     description="FR5 선물 세트 키팅 로봇: 가짜 노드와 오류 주입 (mode:=fake)",
     license="TODO: License declaration",
+    tests_require=["pytest"],
     entry_points={
         "console_scripts": [
-            # <실행 이름> = <모듈 경로>:<함수>
+            # <실행 이름> = <모듈 경로>:<함수>. launch 파일(kitting_bringup)과 약속한 이름이다.
             "fake_vision = kitting_fake.fake_vision:main",
             "fake_motion = kitting_fake.fake_motion:main",
             "fake_webcam = kitting_fake.fake_webcam:main",

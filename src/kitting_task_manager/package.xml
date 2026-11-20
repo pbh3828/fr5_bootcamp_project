@@ -3,22 +3,46 @@
 <!--
   ==============================================================================
   package.xml (kitting_task_manager)
-  작업 흐름 노드와 행동 트리 패키지다. 담당: C (박준영)
+  셀의 작업 흐름을 지휘하는 노드 kitting_task_manager 의 패키지다. 관리: C
 
-  지금은 뼈대라 기본 의존성(rclpy)만 있다.
-  [주의] 코드에서 다른 패키지를 import 하면 여기에 exec_depend 를 더하고 이유를 주석으로 적는다.
-         예: kitting_interfaces, std_srvs, sensor_msgs
+  [하는 일]
+    - 주문 검사(01~03), 순서 계획(04), 행동 트리로 단계 실행(05~07), 기록(08)
+    - 결과 코드로 재시도·즉시 정지·보충 대기 판단, 관리자 버튼 처리
+    - 재고 표 관리, 상태·이벤트·버튼 창·재고·보고서 발행
+  [근거] D05 4절·7.1, D10 2절
+  [!] 이 노드는 로봇을 직접 움직이지 않는다. A·B·W의 서비스와 액션만 부른다.
   ==============================================================================
 -->
 <package format="3">
   <name>kitting_task_manager</name>
-  <version>0.0.1</version>
-  <description>FR5 선물 세트 키팅 로봇: 작업 흐름 노드와 행동 트리</description>
-  <maintainer email="todo@todo.todo">MakingRobot</maintainer>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇: 작업 흐름 노드와 행동 트리 (파트 C)</description>
+  <maintainer email="todo@todo.todo">박준영</maintainer>
   <license>TODO: License declaration</license>
 
-  <!-- 노드 실행 -->
+  <!-- 노드 실행 (Node, 서비스 서버·클라이언트, 액션 클라이언트) -->
   <exec_depend>rclpy</exec_depend>
+  <!-- D07의 msg·srv·action 정의 -->
+  <exec_depend>kitting_interfaces</exec_depend>
+  <!-- /motion/reset_stop (std_srvs/Trigger) -->
+  <exec_depend>std_srvs</exec_depend>
+  <!-- 메시지 안의 Pose와 Time -->
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <!-- 행동 트리 (11/18 확정). 설치: sudo apt install ros-humble-py-trees -->
+  <exec_depend>py_trees</exec_depend>
+  <!-- config_dir 파라미터가 비었을 때 kitting_bringup의 설치 경로를 찾는다 -->
+  <exec_depend>ament_index_python</exec_depend>
+  <!--
+    [주의] kitting_bringup 은 의존성으로 적지 않는다. kitting_bringup 이 이 패키지를
+    띄우므로(launch) 서로 의존하면 colcon 이 빌드 순서를 정하지 못한다.
+    설정 폴더는 launch 가 config_dir 파라미터로 넘겨준다.
+  -->
+  <!-- 설정 파일(YAML) 읽기 -->
+  <exec_depend>python3-yaml</exec_depend>
+
+  <!-- 순수 Python 모듈 단위 시험 (PT-1~PT-6) -->
+  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_python</build_type>
