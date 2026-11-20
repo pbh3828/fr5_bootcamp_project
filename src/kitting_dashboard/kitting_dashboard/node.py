@@ -320,7 +320,10 @@ class KittingDashboard(Node):
             client.remove_pending_request(ros_future)  # 늦게 온 응답을 기다리지 않게 치운다
             return None
 
-    async def handle(self, kind: str, req_id: Any, fields: dict[str, Any]) -> dict[str, Any]:
+    # [!] 이름을 handle 로 짓지 않는다. rclpy Node 의 속성 handle 을 가려 노드가 시작하지 못한다.
+    async def handle_request(
+        self, kind: str, req_id: Any, fields: dict[str, Any]
+    ) -> dict[str, Any]:
         """브라우저의 요청 하나를 서비스로 부르고 reply 메시지를 돌려준다.
 
         [호출] web.py 의 /ws 가 요청을 받을 때마다 (요청마다 따로 도는 asyncio 작업)

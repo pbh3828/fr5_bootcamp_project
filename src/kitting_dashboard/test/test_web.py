@@ -30,7 +30,7 @@ class FakeBackend:
         #: 받은 요청 기록 [(kind, fields)]
         self.calls: list = []
 
-    async def handle(self, kind, req_id, fields):
+    async def handle_request(self, kind, req_id, fields):
         """estop 은 성공, 나머지는 OK 를 돌려준다."""
         self.calls.append((kind, fields))
         if kind == wsm.REQ_ESTOP:

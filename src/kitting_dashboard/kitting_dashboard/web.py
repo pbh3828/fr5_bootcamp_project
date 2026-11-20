@@ -66,7 +66,9 @@ MAX_EVENT_LIMIT = 5000
 class Backend(Protocol):
     """ROS 서비스를 대신 불러 주는 쪽 (node.py 의 KittingDashboard 가 구현한다)."""
 
-    async def handle(self, kind: str, req_id: Any, fields: dict[str, Any]) -> dict[str, Any]:
+    async def handle_request(
+        self, kind: str, req_id: Any, fields: dict[str, Any]
+    ) -> dict[str, Any]:
         """요청 하나를 서비스로 부르고 reply 메시지(dict)를 돌려준다. 5초 제한을 지킨다."""
         ...
 
@@ -300,7 +302,7 @@ def create_app(
                     return
                 if kind == wsm.REQ_SUBMIT_ORDER:
                     warn_if_form_mismatch(fields)
-                await send(await backend.handle(kind, req_id, fields))
+                await send(await backend.handle_request(kind, req_id, fields))
             except asyncio.CancelledError:
                 raise  # 연결이 끊겨 취소된 것은 그대로 올린다
             except Exception as e:  # noqa: BLE001  한 요청의 오류로 연결 전체가 죽지 않게 한다
