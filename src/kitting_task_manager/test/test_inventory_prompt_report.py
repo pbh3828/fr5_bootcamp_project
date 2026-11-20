@@ -1,0 +1,212 @@
+"""
+==============================================================================
+test_inventory_prompt_report.py
+재고 계산(PT-6), 버튼 받기 규칙(PT-7의 판단 부분), 보고서 결과, 설정 읽기의
+단위 시험이다. ROS 없이 돌아간다.
+
+[사용] cd src/kitting_task_manager && python3 -m pytest test/test_inventory_prompt_report.py -q
+[근거] D10 10절 PT-6, PT-7 / D10 6.2, 7.1, 7.2, 7.4, 8.1, 9.3
+[주의] PT-7의 본 시험은 launch_testing 으로 노드에 가짜 버튼 요청을 보내는 것이다(M3).
+       여기서는 그 판단을 맡는 prompt.py 만 확인한다.
+==============================================================================
+"""
+
+import pytest
+
+from kitting_task_manager import prompt
+from kitting_task_manager.codes import (
+    SOURCE_PICK,
+    SOURCE_SCAN,
+    EventLevel,
+    ReportResult,
+    ResultCode,
+)
+from kitting_task_manager.codes import StockLevel as L
+from kitting_task_manager.config import ConfigError, check_config, load_config
+from kitting_task_manager.inventory import InventoryTable, count_from_height, level_for
+from kitting_task_manager.report import decide_result, stage_for
+
+
+# ---------------- PT-6 재고 계산 (D10 7.1, 7.2) ----------------
+@pytest.mark.parametrize(
+    "top_mm, stack_mm, count",
+    [(0, 25, 0), (25, 25, 1), (100, 25, 4), (50, 50, 1), (100, 50, 2), (52, 25, 2)],
+)
+def test_pt6_count_from_height(top_mm, stack_mm, count):
+    """PT-6: 높이에서 센 개수가 맞다. 2x2는 50 mm면 1개, 100 mm면 2개 (V8)."""
+    assert count_from_height(top_mm / 1000, 0.0, stack_mm / 1000)[0] == count
+
+
+def test_pt6_count_fraction():
+    """PT-6: 정수에서 벗어난 정도를 함께 돌려준다 (0.3 넘으면 UNKNOWN 판단에 쓴다)."""
+    _, off = count_from_height(0.035, 0.0, 0.025)  # 1.4개
+    assert off == pytest.approx(0.4)  # approx: 소수 계산 오차를 허용해 비교한다
+
+
+@pytest.mark.parametrize(
+    "count, warn_at, critical_at, level",
+    [
+        (4, 2, 1, L.OK),
+        (3, 2, 1, L.OK),
+        (2, 2, 1, L.WARN),
+        (1, 2, 1, L.CRITICAL),
+        (0, 2, 1, L.EMPTY),
+        (2, 1, 1, L.OK),  # 2x2, 최대 2개
+        (1, 1, 1, L.CRITICAL),  # 2x2는 WARN 단계가 없다
+    ],
+)
+def test_pt6_level_for(count, warn_at, critical_at, level):
+    """PT-6: 개수와 기준 조합의 수준이 D10 7.2 표와 같다."""
+    assert level_for(count, warn_at, critical_at) == level
+
+
+def _table(cfg):
+    """자리 바닥 높이를 0으로 둔 재고 표 (cell.yaml 실측 전과 같은 조건)."""
+    floors = {slot_id: 0.0 for slot_id in cfg.slots}
+    return InventoryTable(cfg.products, floors, cfg.task.stock_fraction_tol)
+
+
+def test_pt6_starts_unknown_and_scan_fills(cfg):
+    """PT-6: 시작할 때 모든 자리가 UNKNOWN이고, 관찰하면 개수와 수준이 채워진다."""
+    table = _table(cfg)
+    assert len(table.unknown_slots()) == 9
+    assert table.last_counts()["1x1_yellow"] is None
+    notices = table.observe("S1", top_height_m=0.100, source=SOURCE_SCAN, now=1.0)
+    assert notices == []  # OK 로 바뀔 때는 알림이 없다
+    assert (table.record("S1").count, table.record("S1").level) == (4, L.OK)
+
+
+def test_pt6_minus_one_and_popup_once(cfg):
+    """PT-6: 집을 때마다 1씩 줄고, 팝업은 위험 단계에 처음 들어설 때만 뜬다 (D10 7.4)."""
+    table = _table(cfg)
+    table.observe("S1", top_height_m=0.075, source=SOURCE_PICK, now=1.0)  # 3개, OK
+    warn = table.minus_one("S1", top_height_m=0.050, now=2.0)  # 2개 → WARN
+    assert [(n.level, n.popup) for n in warn] == [(EventLevel.WARN, False)]
+    crit = table.minus_one("S1", top_height_m=0.025, now=3.0)  # 1개 → CRITICAL
+    assert [(n.level, n.popup) for n in crit] == [(EventLevel.CRITICAL, True)]
+    assert "1/4" in crit[0].text  # 메시지마다 남은 개수 (FR-203)
+    empty = table.minus_one("S1", top_height_m=0.0, now=4.0)  # 0개 → EMPTY
+    assert [(n.level, n.popup) for n in empty] == [(EventLevel.CRITICAL, False)]
+    assert table.record("S1").source == "pick_minus_one"
+    assert table.last_counts()["1x1_yellow"] == 0
+
+
+def test_pt6_untrusted_height_is_unknown(cfg):
+    """PT-6: 정수에서 0.3개 넘게 벗어나거나 기울었으면 UNKNOWN으로 둔다."""
+    table = _table(cfg)
+    table.observe("S1", top_height_m=0.035, source=SOURCE_SCAN, now=1.0)  # 1.4개
+    assert table.record("S1").level == L.UNKNOWN
+    table.observe("S2", top_height_m=0.050, source=SOURCE_SCAN, now=1.0, tilted=True)
+    assert table.record("S2").level == L.UNKNOWN
+
+
+# ---------------- PT-7 버튼 받기 규칙 (D10 6.2) ----------------
+def _open_halt(book):
+    return book.open(
+        situation=prompt.SIT_HOLE_HALT,
+        code=203,
+        case_id="T3",
+        text="구멍 4: 이동 중 블록을 놓침",
+        order_id="ORD-0007",
+        order_prompt_no=2,
+    )
+
+
+def _press(book, **overrides):
+    """기본은 '모두 맞는 RETRY'이고, 바꿀 값만 넘겨 check_command 를 부른다."""
+    args = {
+        "prompt_id": "ORD-0007-P2",
+        "command": "RETRY",
+        "area_clear_confirmed": True,
+        "robot_fault": False,
+        "robot_estop": False,
+    }
+    args.update(overrides)
+    return book.check_command(**args)[0]
+
+
+def test_pt7_prompt_id_and_allowed():
+    """PT-7: 창 번호는 주문 번호-P순번이고, 구멍 정지 창에는 버튼 네 개가 있다."""
+    spec = _open_halt(prompt.PromptBook())
+    assert spec.prompt_id == "ORD-0007-P2"
+    assert spec.allowed == ("RETRY", "NEXT", "MANUAL_DONE", "ABORT")
+    assert spec.need_area_clear_check
+
+
+def test_pt7_rejects_bad_commands():
+    """PT-7: 오래된 창, 없는 버튼, 로봇 오류 중, 사람 확인 없음은 모두 404."""
+    book = prompt.PromptBook()
+    _open_halt(book)
+    no = ResultCode.NOT_ALLOWED_NOW
+    assert _press(book) == ResultCode.OK
+    assert _press(book, prompt_id="ORD-0007-P1") == no
+    assert _press(book, command="RESTOCK_DONE") == no
+    assert _press(book, robot_fault=True) == no
+    assert _press(book, robot_estop=True) == no
+    assert _press(book, area_clear_confirmed=False) == no
+
+
+def test_pt7_second_click_is_rejected_after_close():
+    """PT-7: 창을 닫은 뒤 온 응답(다른 화면의 늦은 클릭)은 404."""
+    book = prompt.PromptBook()
+    _open_halt(book)
+    closed = book.close()
+    assert closed is not None and not closed.active
+    assert _press(book) == ResultCode.NOT_ALLOWED_NOW
+
+
+def test_pt7_soft_estop_prompt_has_reset_only():
+    """PT-7: 화면 E-STOP 창은 RESET 하나이고 사람 확인 체크가 필요 없다 (11/19 확정)."""
+    book = prompt.PromptBook()
+    spec = book.open(situation=prompt.SIT_SOFT_ESTOP, code=210, case_id="S4", text="E-STOP")
+    assert spec.prompt_id == "SYS-0001"
+    assert spec.allowed == ("RESET",)
+    assert not spec.need_area_clear_check
+    assert prompt.ALLOWED[prompt.SIT_AFTER_RESET] == ("RETRY", "NEXT", "ABORT")
+
+
+# ---------------- 보고서 결과 (D10 8.1) ----------------
+def test_report_result_priority():
+    """D10 8.1: ABORTED > FAILED > PARTIAL > COMPLETE 순서로 처음 맞는 것을 고른다."""
+    pick = decide_result
+    assert pick(aborted=True, failed_after_manual=True, skipped_holes=[1]) == ReportResult.ABORTED
+    assert pick(aborted=False, failed_after_manual=True, skipped_holes=[1]) == ReportResult.FAILED
+    assert pick(aborted=False, failed_after_manual=False, skipped_holes=[1]) == ReportResult.PARTIAL
+    assert pick(aborted=False, failed_after_manual=False, skipped_holes=[]) == ReportResult.COMPLETE
+
+
+def test_report_stage_mapping():
+    """D10 8.1: HoleTree 단계 이름이 AttemptRecord.stage 값으로 바뀐다."""
+    assert stage_for("observe_slot") == "detect"
+    assert stage_for("reobserve") == "pick"
+    assert stage_for("post_insert_check") == "inspect"
+
+
+# ---------------- 설정 읽기 (D10 9.3) ----------------
+def test_config_loads_real_files(cfg):
+    """D10 9.3: 저장소의 YAML이 읽히고 단위가 SI로 바뀐다."""
+    assert len(cfg.products) == 9
+    assert set(cfg.boxes) == {"BASIC", "PREMIUM"}
+    assert len(cfg.slots) == 9
+    assert cfg.task.max_attempts == 3
+    assert cfg.task.timeouts.place_s == 90
+    assert cfg.products["2x2_red"].stack_height_m == pytest.approx(0.050)
+    assert cfg.task.stock_offset_warn_m == pytest.approx(0.005)
+    assert cfg.boxes["BASIC"].holes[0].xy_m == pytest.approx((-0.165, -0.0865))
+
+
+def test_config_missing_dir_fails(tmp_path):
+    """D10 9.3: 설정 파일이 없으면 노드를 시작하지 않도록 ConfigError 를 낸다."""
+    # tmp_path: pytest 가 주는 빈 임시 폴더
+    with pytest.raises(ConfigError):
+        load_config(str(tmp_path))
+
+
+def test_config_cross_check_catches_bad_slot(cfg):
+    """D10 9.3: 품목의 slot_id가 cell.yaml에 없으면 이유를 알려 준다."""
+    from dataclasses import replace  # 사본을 만들며 일부 값만 바꾼다
+
+    slots = dict(cfg.slots)
+    del slots["S1"]
+    with pytest.raises(ConfigError, match="S1"):
+        check_config(replace(cfg, slots=slots))

@@ -1,0 +1,124 @@
+"""
+==============================================================================
+test_validate_planner.py
+주문 검사(PT-1)와 순서 계획(PT-2)의 단위 시험이다. ROS 없이 돌아간다.
+
+[사용] cd src/kitting_task_manager && python3 -m pytest test/test_validate_planner.py -q
+[근거] D10 10절 PT-1, PT-2 / D10 3.1, 4.1
+==============================================================================
+"""
+
+from kitting_task_manager.codes import ResultCode
+from kitting_task_manager.planner import order_text, plan_order, remaining_jobs
+from kitting_task_manager.validate import validate_order
+
+#: D10 4.1 표의 PREMIUM 주문 예 (구멍 번호, 품목)
+PREMIUM_ITEMS = [
+    (0, "2x2_red"),
+    (1, "1x2_purple"),
+    (2, "1x2_yellow"),
+    (3, "2x2_green"),
+    (4, "1x2_orange"),
+    (5, "1x1_yellow"),
+    (6, "1x1_purple"),
+    (7, "1x2_purple"),
+    (8, "1x1_orange"),
+]
+
+#: BASIC 주문 예: 2x2 1 + 1x1 6 + 1x2 2 (boxes.yaml BASIC 구멍 표)
+BASIC_ITEMS = [
+    (0, "2x2_blue"),
+    (1, "1x1_yellow"),
+    (2, "1x1_purple"),
+    (3, "1x2_yellow"),
+    (4, "1x1_orange"),
+    (5, "1x1_yellow"),
+    (6, "1x2_orange"),
+    (7, "1x1_purple"),
+    (8, "1x1_orange"),
+]
+
+
+def _check(cfg, items, *, idle=True, box_type="PREMIUM", counts=None):
+    """validate_order 를 짧게 부르는 도우미. counts 를 안 주면 모두 '관찰 전'이다."""
+    return validate_order(
+        cell_is_idle=idle,
+        box_type=box_type,
+        items=items,
+        cfg=cfg,
+        last_counts=counts or {},
+    )
+
+
+# ---------------- PT-1 주문 검사 (D10 3.1) ----------------
+def test_pt1_busy_when_not_idle(cfg):
+    """PT-1 1번: 셀이 IDLE이 아니면 403 BUSY (FR-104)."""
+    assert _check(cfg, PREMIUM_ITEMS, idle=False).code == ResultCode.BUSY
+
+
+def test_pt1_unknown_box_type(cfg):
+    """PT-1 2번: boxes.yaml에 없는 키트는 401."""
+    assert _check(cfg, PREMIUM_ITEMS, box_type="DELUXE").code == ResultCode.INVALID_ORDER
+
+
+def test_pt1_missing_hole(cfg):
+    """PT-1 3번: 구멍이 하나 빠지거나 같은 번호가 두 번 나오면 401."""
+    assert _check(cfg, PREMIUM_ITEMS[:-1]).code == ResultCode.INVALID_ORDER
+    doubled = PREMIUM_ITEMS[:-1] + [(0, "2x2_red")]
+    assert _check(cfg, doubled).code == ResultCode.INVALID_ORDER
+
+
+def test_pt1_unknown_item(cfg):
+    """PT-1 4번: products.yaml에 없는 품목은 401."""
+    items = [(0, "2x2_pink")] + PREMIUM_ITEMS[1:]
+    assert _check(cfg, items).code == ResultCode.INVALID_ORDER
+
+
+def test_pt1_size_mismatch(cfg):
+    """PT-1 5번: 구멍 크기와 품목 크기가 다르면 401이고 이유에 구멍 번호가 나온다 (FR-102)."""
+    items = [(0, "1x1_yellow")] + PREMIUM_ITEMS[1:]  # 0번은 2x2 구멍
+    result = _check(cfg, items)
+    assert result.code == ResultCode.INVALID_ORDER
+    assert "구멍 0" in result.reason
+
+
+def test_pt1_stock_zero(cfg):
+    """PT-1 6번: 마지막 관찰 개수가 0인 품목이 있으면 402. 관찰 전(None)은 통과."""
+    assert _check(cfg, PREMIUM_ITEMS, counts={"2x2_red": 0}).code == (
+        ResultCode.STOCK_ZERO_AT_ORDER
+    )
+    assert _check(cfg, PREMIUM_ITEMS, counts={"2x2_red": None}).code == ResultCode.OK
+
+
+def test_pt1_accept_with_shortage_warning(cfg):
+    """PT-1 7번: 0보다 크지만 모자라면 받고 경고를 낸다 (FR-103)."""
+    result = _check(cfg, PREMIUM_ITEMS, counts={"1x2_purple": 1})  # 2개 필요
+    assert result.code == ResultCode.OK
+    assert len(result.warnings) == 1
+    assert len(result.holes) == 9
+    assert result.holes[1].slot_id == "S7"  # 1x2_purple 의 자리
+
+
+# ---------------- PT-2 순서 계획 (D10 4.1) ----------------
+def test_pt2_premium_order_follows_hole_index(cfg):
+    """PT-2: PREMIUM 주문의 순서가 hole_index 0~8이고 자리가 D10 4.1 표와 같다."""
+    jobs = plan_order(_check(cfg, PREMIUM_ITEMS).holes)
+    assert [j.hole_index for j in jobs] == list(range(9))
+    assert [j.rank for j in jobs] == list(range(9))
+    assert [j.slot_id for j in jobs] == ["S4", "S7", "S6", "S9", "S8", "S1", "S2", "S7", "S3"]
+    assert order_text(jobs) == "순서: 구멍 0, 1, 2, 3, 4, 5, 6, 7, 8"
+
+
+def test_pt2_basic_order_follows_hole_index(cfg):
+    """PT-2: BASIC 주문도 hole_index 순서다."""
+    result = _check(cfg, BASIC_ITEMS, box_type="BASIC")
+    assert result.code == ResultCode.OK
+    assert [j.hole_index for j in plan_order(result.holes)] == list(range(9))
+
+
+def test_pt2_remaining_keeps_rank(cfg):
+    """PT-2: 끝난 구멍을 빼도 남은 구멍의 순서는 바뀌지 않는다 (D10 4.3)."""
+    jobs = plan_order(_check(cfg, PREMIUM_ITEMS).holes)
+    jobs[0].status = "DONE"
+    jobs[3].status = "SKIPPED"
+    assert [j.hole_index for j in remaining_jobs(jobs)] == [1, 2, 4, 5, 6, 7, 8]

@@ -1,0 +1,149 @@
+"""
+==============================================================================
+test_injector.py
+injector.py(오류 주입 규칙)의 단위 시험이다. ROS 없이 돈다.
+
+[사용] python -m pytest src/kitting_fake/test/test_injector.py -q
+[근거] D06 9.3 (오류 주입), D02 7절 (사례 표), D07 3절 (결과 코드)
+==============================================================================
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from kitting_fake.injector import (
+    EFFECT_DROP_HELD,
+    INJECTION_TABLE,
+    TARGET_DETECT_BLOCK,
+    TARGET_GET_GRIP_STATE,
+    TARGET_GO_POSE,
+    TARGET_INSPECT_BOX_FULL,
+    TARGET_INSPECT_BOX_SINGLE,
+    TARGET_PICK,
+    TARGET_PLACE,
+    TODO_CASES,
+    Injector,
+    InjectorError,
+)
+
+#: D02 7절의 사례 25개
+ALL_CASES = (
+    ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+    + ["T1", "T2", "T3", "T4", "T5", "T6"]
+    + ["I1", "I2"]
+    + ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
+    + ["S1", "S2", "S3", "S4"]
+)
+
+
+def test_table_covers_all_cases():
+    """D02 7절의 모든 사례가 주입 표나 TODO 목록 가운데 한 곳에 있다."""
+    assert set(INJECTION_TABLE) | set(TODO_CASES) == set(ALL_CASES)
+    assert not set(INJECTION_TABLE) & set(TODO_CASES)
+    for case_id, injection in INJECTION_TABLE.items():
+        assert injection.case_id == case_id
+        assert injection.target, f"{case_id}: 대상 호출이 비어 있음"
+        # 코드와 효과가 모두 없으면 아무 일도 일어나지 않는 주입이다.
+        assert injection.code != 0 or injection.effect, f"{case_id}: 코드도 효과도 없음"
+
+
+# @pytest.mark.parametrize: 같은 시험을 인자만 바꿔 여러 번 돌리는 문법
+@pytest.mark.parametrize(
+    ("case_id", "target", "code"),
+    [
+        ("P1", TARGET_DETECT_BLOCK, 301),  # OUT_OF_STOCK
+        ("P2", TARGET_DETECT_BLOCK, 201),  # SLOT_STOCK_MISMATCH
+        ("P3", TARGET_DETECT_BLOCK, 101),  # BLOCK_NOT_FOUND
+        ("P4", TARGET_DETECT_BLOCK, 102),  # BLOCK_NOT_GRASPABLE
+        ("P5", TARGET_PICK, 103),  # EMPTY_GRASP
+        ("P6", TARGET_PICK, 104),  # GRASP_WIDTH_ABNORMAL
+        ("P7", TARGET_PICK, 202),  # PROTECTIVE_STOP
+        ("T5", TARGET_PLACE, 203),  # DROPPED_UNKNOWN
+        ("I2", TARGET_PLACE, 202),  # PROTECTIVE_STOP
+        ("Q6", TARGET_INSPECT_BOX_FULL, 204),  # BOX_PROBLEM
+        ("S2", TARGET_GO_POSE, 207),  # ROBOT_FAULT
+        ("S3", TARGET_GO_POSE, 208),  # MOTION_FAILED
+        ("S4", TARGET_GO_POSE, 210),  # SOFT_ESTOP
+    ],
+)
+def test_direct_codes_match_d07(case_id, target, code):
+    """A·B가 직접 돌려주는 사례는 대상 호출과 결과 코드가 D02 7절·D07 3절과 같다."""
+    injection = INJECTION_TABLE[case_id]
+    assert (injection.target, injection.code) == (target, code)
+    assert injection.expect_code == code
+
+
+@pytest.mark.parametrize(
+    ("case_id", "target", "expect_code"),
+    [
+        ("T1", TARGET_PICK, 105),  # DROPPED_BACK_IN_SLOT
+        ("T2", TARGET_PICK, 203),  # DROPPED_UNKNOWN
+        ("T3", TARGET_GET_GRIP_STATE, 203),  # DROPPED_UNKNOWN
+        ("I1", TARGET_INSPECT_BOX_SINGLE, 107),  # INSERT_NOT_SEATED
+        ("Q1", TARGET_INSPECT_BOX_FULL, 108),  # WRONG_BLOCK_IN_HOLE
+        ("Q2", TARGET_INSPECT_BOX_FULL, 108),  # WRONG_BLOCK_IN_HOLE
+        ("Q3", TARGET_INSPECT_BOX_FULL, 107),  # INSERT_NOT_SEATED
+        ("Q4", TARGET_INSPECT_BOX_FULL, 203),  # DROPPED_UNKNOWN
+    ],
+)
+def test_cases_judged_by_c_use_effects(case_id, target, expect_code):
+    """C가 판단해 만드는 사례는 응답 코드는 OK로 두고 효과로 상황만 만든다 (D10 5.2)."""
+    injection = INJECTION_TABLE[case_id]
+    assert injection.target == target
+    assert injection.code == 0
+    assert injection.effect
+    assert injection.expect_code == expect_code
+
+
+def test_fires_once_on_first_call():
+    """at_attempt=1이면 대상의 첫 호출에서 한 번만 주입한다."""
+    injector = Injector("P5", at_attempt=1)
+    assert injector.active
+
+    hit = injector.check(TARGET_PICK)
+    assert hit is not None
+    assert (hit.case_id, hit.code) == ("P5", 103)
+    assert injector.fired
+    assert not injector.active
+    # 두 번째 Pick부터는 정상이다 (C의 재시도가 성공하게 된다).
+    assert injector.check(TARGET_PICK) is None
+
+
+def test_fires_on_nth_call_of_target_only():
+    """at_attempt=3이면 대상 호출의 세 번째에서 주입하고, 다른 호출은 세지 않는다."""
+    injector = Injector("P3", at_attempt=3)
+    assert injector.check(TARGET_DETECT_BLOCK) is None  # 1번째
+    assert injector.check(TARGET_PICK) is None  # 다른 호출
+    assert injector.check(TARGET_DETECT_BLOCK) is None  # 2번째
+    hit = injector.check(TARGET_DETECT_BLOCK)  # 3번째
+    assert hit is not None
+    assert hit.code == 101
+    assert injector.check(TARGET_DETECT_BLOCK) is None
+
+
+def test_no_case_never_fires():
+    """사례를 주지 않으면 주입하지 않는다."""
+    injector = Injector("", at_attempt=1)
+    assert not injector.active
+    assert injector.injection is None
+    for target in (TARGET_DETECT_BLOCK, TARGET_PICK, TARGET_PLACE, TARGET_GO_POSE):
+        assert injector.check(target) is None
+    assert not injector.fired
+
+
+def test_case_id_is_case_insensitive():
+    """사례 번호는 대소문자와 앞뒤 공백을 가리지 않는다 (launch 인자 편의)."""
+    injector = Injector(" t3 ", at_attempt=1)
+    hit = injector.check(TARGET_GET_GRIP_STATE)
+    assert hit is not None
+    assert (hit.case_id, hit.effect) == ("T3", EFFECT_DROP_HELD)
+
+
+def test_bad_arguments_raise():
+    """표에 없는 사례와 1보다 작은 시점은 오류다. 노드는 이유를 남기고 시작하지 않는다."""
+    # pytest.raises: 블록 안에서 그 예외가 나야 통과하는 문법
+    with pytest.raises(InjectorError, match="모르는"):
+        Injector("Z9")
+    with pytest.raises(InjectorError, match="1 이상"):
+        Injector("P5", at_attempt=0)

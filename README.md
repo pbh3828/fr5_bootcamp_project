@@ -129,9 +129,11 @@ flowchart TB
 | 패키지 | 내용 | 담당 | 상태 |
 |---|---|---|---|
 | `kitting_interfaces` | msg 14 · srv 11 · action 3 (D07) | C 작성, 전원 검토 | 정의 완료 |
+| `kitting_task_manager` | 작업 흐름 노드와 행동 트리 (D10) | C | 가짜 모드에서 주문·재시도·정지 확인 |
+| `kitting_fake` | 가짜 노드와 오류 주입 (D06 9절) | C | C의 시험용 |
+| `kitting_bringup` | `launch/kitting.launch.py`, `config/`, `fake_scenarios/` | 공동 | C가 읽는 yaml 4개와 C 노드만 있음 |
 
-나머지 패키지(`kitting_bringup`, `kitting_task_manager`, `kitting_fake`, `kitting_vision`,
-`kitting_motion`, `kitting_webcam`, `kitting_dashboard`)는 각자 작업 브랜치에서 개발해 차례로 병합한다.
+나머지 패키지(`kitting_vision`, `kitting_motion`, `kitting_webcam`, `kitting_dashboard`)는 각자 작업 브랜치에서 개발해 차례로 병합한다.
 
 명세서 기준으로 생성한 전체 패키지 초안은 `chore/pkg-skeleton` 브랜치에 있다. 자기 패키지 초안을
 가져다 쓰려면 작업 브랜치에서 아래처럼 꺼낸다.
@@ -150,6 +152,28 @@ colcon build --symlink-install
 source install/setup.bash
 ros2 interface list | grep kitting_interfaces
 ```
+
+로봇 없이 주문 흐름을 돌려 본다 (가짜 모드).
+
+```bash
+# 한 번만: 행동 트리 라이브러리
+sudo apt install ros-humble-py-trees
+
+# 터미널 1
+ros2 launch kitting_bringup kitting.launch.py mode:=fake
+# "SCANNING_INVENTORY → IDLE" 이 나오면 주문 받을 준비가 된 것이다
+
+# 터미널 2 (BASIC 주문 예)
+ros2 service call /order/submit kitting_interfaces/srv/SubmitOrder "{box_type: BASIC, items: [
+  {hole_index: 0, item_code: 2x2_blue},   {hole_index: 1, item_code: 1x1_yellow},
+  {hole_index: 2, item_code: 1x1_purple}, {hole_index: 3, item_code: 1x2_yellow},
+  {hole_index: 4, item_code: 1x1_orange}, {hole_index: 5, item_code: 1x1_yellow},
+  {hole_index: 6, item_code: 1x2_orange}, {hole_index: 7, item_code: 1x1_purple},
+  {hole_index: 8, item_code: 1x1_orange}]}"
+```
+
+오류 주입과 관리자 버튼을 누르는 법은 [kitting.launch.py](src/kitting_bringup/launch/kitting.launch.py) 머리말에 있다.
+판단 로직 단위 시험은 ROS 없이 돌아간다: `cd src/kitting_task_manager && python3 -m pytest -q`
 
 ## 처음 clone한 뒤
 
