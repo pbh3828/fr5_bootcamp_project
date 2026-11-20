@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  ==============================================================================
+  package.xml (kitting_fake)
+  로봇·카메라 없이 전체 흐름을 시험하기 위한 가짜 노드 패키지다. 관리: C
+
+  [하는 일]
+    - mode:=fake 에서 A(비전), B(모션), W(웹캠), Command Server 자리에 뜨는
+      가짜 노드 4개(fake_vision, fake_motion, fake_webcam, fake_cmd_server)를 담는다.
+    - 가짜 노드는 진짜 노드와 같은 이름·형식의 서비스와 액션을 제공한다.
+    - 오류 주입(inject_case)으로 D02 7절의 예외 사례를 일으킨다.
+  [근거] D03 FR-705, D05 7.3, D06 9절
+  [!] 같은 역할의 진짜 노드와 가짜 노드를 함께 띄우지 않는다 (D06 9.3).
+  ==============================================================================
+-->
+<package format="3">
+  <name>kitting_fake</name>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇: 가짜 노드와 오류 주입 (mode:=fake)</description>
+  <maintainer email="todo@todo.todo">박준영</maintainer>
+  <license>TODO: License declaration</license>
+
+  <!-- 노드 실행 (Node, 서비스, 액션 서버) -->
+  <exec_depend>rclpy</exec_depend>
+  <!-- D07의 msg·srv·action 정의. 가짜 노드도 진짜와 같은 타입으로 응답한다 -->
+  <exec_depend>kitting_interfaces</exec_depend>
+  <!-- /motion/emergency_stop, /motion/reset_stop (std_srvs/Trigger) -->
+  <exec_depend>std_srvs</exec_depend>
+  <!-- /fake/world_event (std_msgs/String): 가짜 노드끼리 세계 변화를 맞춘다 -->
+  <exec_depend>std_msgs</exec_depend>
+  <!-- /joint_states (sensor_msgs/JointState): RViz 표시용 -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <!-- 응답에 넣는 Pose -->
+  <exec_depend>geometry_msgs</exec_depend>
+  <!-- 파라미터가 비었을 때 kitting_bringup의 설치 경로를 찾는다 -->
+  <exec_depend>ament_index_python</exec_depend>
+  <!-- 설정 파일과 시나리오 파일(YAML) 읽기 -->
+  <exec_depend>python3-yaml</exec_depend>
+
+  <!--
+    fake_cmd_server만 fairino_msgs(공식 패키지, fairino_hardware)를 쓴다.
+    이 패키지가 없는 PC에서도 나머지 가짜 노드를 쓸 수 있도록 의존성으로 걸지 않고,
+    fake_cmd_server가 실행될 때 import 해서 없으면 안내 문구를 낸다.
+    <exec_depend>fairino_msgs</exec_depend>
+  -->
+
+  <!-- 순수 Python 모듈(scenario, injector, fake_config) 단위 시험 -->
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

@@ -1,0 +1,654 @@
+"""
+==============================================================================
+tree/trees.py
+behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 D06 4절을 따른다.
+
+    build_self_check_tree   00 자가 점검
+    build_scan_*_tree       재고파악 (전체 관찰 → UNKNOWN 자리만 다시 관찰)
+    build_plan_tree         04 순서 계획
+    build_hole_tree         05 구멍 하나 (자리 관찰 ~ 끼운 직후 확인)
+    build_inspect_tree      06 품질검사
+    build_resume_tree       정지 뒤 다시 움직일 때 (SAFE_LIFT 먼저)
+    build_home_tree         HOME 복귀
+
+[연결] 여기서 만드는 요청은 모두 node.py 의 클라이언트로 나간다.
+       A: /vision/check_calibration, detect_block, estimate_stock, locate_box, inspect_box
+       B: /motion/go_pose, pick, place (액션), /motion/get_grip_state, check_reach
+       W: /webcam/check_held_block (task.yaml use_webcam 이 true 일 때만)
+[설정] task.yaml: timeouts_s, post_insert_check, use_webcam
+[근거] D10 3.3 (트리 네 개), D06 4.1~4.3, D07 6~7절
+[설계서와의 차이]
+    1) D10 3.3의 OrderTree 를 Plan·Hole·Inspect 토막으로 나누고 node.py 가 차례로
+       돌린다. 재시도와 버튼 뒤 재개 지점(restart_step)을 '그 단계부터 새 트리를
+       만든다'로 단순하게 하려는 것이다 (제안).
+    2) 자가 점검에서 CheckCalibration 앞에 GoPose(BOX_VIEW) 를 넣었다. 기준 마커가
+       BOX_VIEW 화면 안에 있어야 하기 때문이다 (D08 5.1).
+    3) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번),
+       07 복구 순서 (D10 5.4), Q5 남는 블록 치우기 (D10 11절 3번 미정).
+==============================================================================
+"""
+
+from __future__ import annotations
+
+from typing import Any, Sequence
+
+import py_trees
+
+from kitting_interfaces.action import GoPose, Pick, Place
+from kitting_interfaces.msg import OrderItem
+from kitting_interfaces.srv import (
+    CheckCalibration,
+    CheckHeldBlock,
+    CheckReach,
+    DetectBlock,
+    EstimateStock,
+    GetGripState,
+    InspectBox,
+    LocateBox,
+)
+from kitting_task_manager import policy
+from kitting_task_manager.codes import (
+    POSE_BOX_VIEW,
+    POSE_HOME,
+    POSE_SAFE_LIFT,
+    POSE_SHELF_VIEW_ALL,
+    POSE_TRANSIT,
+    POSE_WEBCAM_CHECK,
+    PickSource,
+    PlaceTarget,
+    ResultCode,
+    slot_view_pose,
+)
+from kitting_task_manager.order import (
+    HOLE_SKIPPED,
+    HOLE_STEPS,
+    STEP_INSPECT,
+    STEP_OBSERVE_SLOT,
+    STEP_PICK,
+    STEP_PLACE,
+    STEP_POST_INSERT_CHECK,
+    STEP_REOBSERVE,
+    STEP_TRANSIT_CHECK,
+    HoleJob,
+)
+from kitting_task_manager.planner import order_text, plan_order
+from kitting_task_manager.tree.behaviours import ActionCall, Check, ServiceCall
+
+OK = ResultCode.OK
+
+
+def _seq(name: str, children: Sequence[Any]) -> py_trees.composites.Sequence:
+    """자식을 차례로 실행하고 하나라도 실패하면 멈추는 묶음을 만든다.
+
+    memory=True: RUNNING 인 자식부터 이어서 tick 한다 (끝난 자식을 다시 하지 않는다).
+    """
+    return py_trees.composites.Sequence(name=name, memory=True, children=list(children))
+
+
+# ---------------- 공통 행동 ----------------
+def go_pose(node: Any, pose_name: str, step: str = "") -> ActionCall:
+    """GoPose(이름 붙은 자세) 행동을 만든다. 자세 값은 B가 cell.yaml에서 읽는다."""
+
+    def make_goal() -> Any:
+        goal = GoPose.Goal()
+        goal.pose_name = pose_name
+        return goal
+
+    timeout = node.cfg.task.timeouts.go_pose_s
+    return ActionCall(
+        f"GoPose({pose_name})", node, node.bb, node.ac_go_pose, timeout, make_goal, step=step
+    )
+
+
+def _get_grip_state(node: Any) -> ServiceCall:
+    """GetGripState 를 불러 GripState 를 블랙보드 data["grip"] 에 둔다."""
+
+    def on_response(res: Any) -> int:
+        node.bb.data["grip"] = res.grip
+        return res.code
+
+    timeout = node.cfg.task.timeouts.vision_s  # 짧은 서비스라 비전과 같은 제한을 쓴다
+    return ServiceCall(
+        "GetGripState", node, node.bb, node.cl_get_grip_state, timeout,
+        GetGripState.Request, on_response,
+    )  # fmt: skip
+
+
+def _place(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
+    """Place 행동을 만든다. fill(goal) 이 목표 종류와 위치를 채운다."""
+    bb = node.bb
+
+    def make_goal() -> Any:
+        goal = Place.Goal()
+        goal.hole_index = -1
+        goal.expected_width_mm = 25.0  # 세 크기 모두 25 mm 폭으로 잡는다 (D07 2절)
+        fill(goal)
+        return goal
+
+    def on_result(res: Any) -> int:
+        bb.data["grip_above"] = res.grip_above_target  # 검사 지점 ③의 간격 (기록용)
+        if res.code in (OK, ResultCode.DROPPED_UNKNOWN) and bb.order is not None:
+            bb.order.holding = False  # 놓았거나, 구멍 위에서 이미 손에 없었음 (T5)
+        return res.code
+
+    timeout = node.cfg.task.timeouts.place_s
+    return ActionCall(name, node, bb, node.ac_place, timeout, make_goal, on_result, step)
+
+
+def _pick(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
+    """Pick 행동을 만든다. fill(goal) 이 집을 곳을 채운다."""
+    bb = node.bb
+
+    def make_goal() -> Any:
+        goal = Pick.Goal()
+        goal.hole_index = -1
+        goal.expected_width_mm = 25.0
+        fill(goal)
+        return goal
+
+    def on_result(res: Any) -> int:
+        bb.data["grip"] = res.grip  # 검사 지점 ①: 들어 올린 직후 간격
+        if bb.order is not None:
+            # 폭 이상(104)도 '무언가 들고 있음'이다. 자리에 되돌려 놓아야 하기 때문이다 (P6).
+            bb.order.holding = res.code in (OK, ResultCode.GRASP_WIDTH_ABNORMAL)
+        return res.code
+
+    timeout = node.cfg.task.timeouts.pick_s
+    return ActionCall(name, node, bb, node.ac_pick, timeout, make_goal, on_result, step)
+
+
+# ---------------- 00 자가 점검 (D10 3.3 SelfCheckTree, FR-701) ----------------
+def build_self_check_tree(node: Any) -> py_trees.composites.Sequence:
+    """RobotStatusOk → GetGripState → GoPose(BOX_VIEW) → CheckCalibration.
+
+    [주의] 통과 뒤의 시작 재고파악은 node.py 가 전이 2 뒤에 따로 시작한다.
+           CheckCalibration 의 실패 코드는 D07에 없다 (D08의 211은 미정).
+    """
+    bb = node.bb
+
+    def robot_ok() -> int:
+        robot = node.robot
+        if robot is None or not robot.connected:
+            return ResultCode.NODE_TIMEOUT
+        if robot.estop or robot.fault:
+            return ResultCode.ROBOT_FAULT
+        return OK
+
+    def on_calibration(res: Any) -> int:
+        node.get_logger().info(
+            f"Hand-Eye 오차: {res.position_error_mm:.1f} mm, {res.angle_error_deg:.1f} deg "
+            f"(코드 {res.code})"
+        )
+        return res.code
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return _seq(
+        "SelfCheckTree",
+        [
+            Check("RobotStatusOk", bb, robot_ok),
+            _get_grip_state(node),
+            go_pose(node, POSE_BOX_VIEW),
+            ServiceCall(
+                "CheckCalibration",
+                node,
+                bb,
+                node.cl_check_calibration,
+                timeout,
+                CheckCalibration.Request,
+                on_calibration,
+            ),  # fmt: skip
+        ],
+    )
+
+
+# ---------------- 재고파악 (D10 3.3 ScanTree, 7.5, FR-205) ----------------
+def _estimate_stock(node: Any, view_name: str, slot_ids: Sequence[str]) -> ServiceCall:
+    """EstimateStock 한 번. 결과는 node.apply_scan 이 재고 표에 합친다."""
+
+    def make_request() -> Any:
+        req = EstimateStock.Request()
+        req.view_name = view_name
+        req.slot_ids = list(slot_ids)  # 비우면 그 자세의 모든 자리
+        return req
+
+    def on_response(res: Any) -> int:
+        if res.code == OK:
+            node.apply_scan(res.slots, res.stray_blocks)
+        return res.code
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return ServiceCall(
+        f"EstimateStock({view_name})", node, node.bb, node.cl_estimate_stock, timeout,
+        make_request, on_response,
+    )  # fmt: skip
+
+
+def build_scan_overview_tree(node: Any) -> py_trees.composites.Sequence:
+    """1단계: GoPose(HOME) → GoPose(SHELF_VIEW_ALL) → EstimateStock(전체)."""
+    return _seq(
+        "ScanTree.overview",
+        [
+            go_pose(node, POSE_HOME),
+            go_pose(node, POSE_SHELF_VIEW_ALL),
+            _estimate_stock(node, POSE_SHELF_VIEW_ALL, []),
+        ],
+    )
+
+
+def build_scan_slots_tree(node: Any, slot_ids: Sequence[str]) -> py_trees.composites.Sequence:
+    """2단계: 지정한 자리만 SLOT_VIEW 로 다시 보고, 전체 재고를 발행한 뒤 HOME.
+
+    [인자] slot_ids: 1단계 뒤에도 UNKNOWN 인 자리, 또는 관리자가 고른 자리. 비어도 된다
+    """
+    children: list[Any] = []
+    for slot_id in slot_ids:
+        view = slot_view_pose(slot_id)
+        children += [go_pose(node, view), _estimate_stock(node, view, [slot_id])]
+    children += [
+        # 끝나면 full_scan=true 로 한 번 발행한다 (11/18 확정, D10 7.5의 5번)
+        Check("PublishInventory", node.bb, lambda: node.publish_inventory(full_scan=True)),
+        go_pose(node, POSE_HOME),
+    ]
+    return _seq("ScanTree.slots", children)
+
+
+# ---------------- 04 순서 계획 (D10 4.2, FR-307·308) ----------------
+def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
+    """GoPose(BOX_VIEW) → LocateBox → PlanOrder → CheckReach."""
+    bb = node.bb
+
+    def make_locate() -> Any:
+        req = LocateBox.Request()
+        req.expected_box_type = bb.order.box_type
+        return req
+
+    def on_locate(res: Any) -> int:
+        if res.code != OK:
+            return res.code
+        # 종류가 주문과 다르거나 목표 구멍이 이미 차 있으면 T6 (D10 4.2의 1번)
+        if res.box_type != bb.order.box_type:
+            return ResultCode.BOX_PROBLEM
+        targets = {hole.hole_index: hole for hole in res.holes}
+        for job in bb.order.holes:
+            target = targets.get(job.hole_index)
+            if target is None or target.occupied:
+                return ResultCode.BOX_PROBLEM
+            job.target = target
+        return OK
+
+    def plan() -> int:
+        plan_order(bb.order.holes)
+        node.emit_info(order_text(bb.order.holes))  # 정한 순서를 INFO 이벤트로 남긴다
+        return OK
+
+    def make_reach() -> Any:
+        # TODO(C): 자리마다 맨 아래·맨 위 블록 위치와 NG 트레이 위치도 넣는다 (D10 4.2의 3번).
+        #          cell.yaml 실측값이 필요하다. 지금은 구멍 위치만 확인한다.
+        req = CheckReach.Request()
+        req.targets = [job.target.pose for job in bb.order.holes]
+        req.yaws = [float(job.target.yaw) for job in bb.order.holes]
+        return req
+
+    def on_reach(res: Any) -> int:
+        if res.code != OK:
+            return res.code
+        # reasons 가 reachable 보다 짧게 와도 죽지 않게 순번으로 꺼낸다.
+        bad = [
+            f"{i}: {res.reasons[i] if i < len(res.reasons) else ''}"
+            for i, ok in enumerate(res.reachable)
+            if not ok
+        ]
+        if bad:
+            bb.data["unreachable"] = bad  # 버튼 창에 보여 줄 목표와 사유 (D09 7.2)
+            return ResultCode.MOTION_FAILED  # 로봇을 움직이지 않고 208로 정지
+        return OK
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return _seq(
+        "OrderTree.Plan",
+        [
+            go_pose(node, POSE_BOX_VIEW),
+            ServiceCall("LocateBox", node, bb, node.cl_locate_box, timeout, make_locate, on_locate),
+            Check("PlanOrder", bb, plan),
+            ServiceCall("CheckReach", node, bb, node.cl_check_reach, timeout, make_reach, on_reach),
+        ],
+    )
+
+
+# ---------------- 05 구멍 하나 (D10 3.3 HoleTree, D06 4.2의 1~7) ----------------
+def _detect_request(job: HoleJob) -> Any:
+    req = DetectBlock.Request()
+    req.slot_id = job.slot_id
+    req.expected_item = job.item_code
+    return req
+
+
+def _observe_slot(node: Any, job: HoleJob) -> list[Any]:
+    """1 자리 관찰: GoPose(SLOT_VIEW_Sn) → DetectBlock. 재고도 함께 고친다 (source "pick")."""
+    bb = node.bb
+
+    def on_response(res: Any) -> int:
+        bb.data["detection"] = res.detection  # 집기와 재관찰이 읽는다
+        if res.code == OK:
+            node.observe_slot(job.slot_id, res.detection.top_height)
+        elif res.code == ResultCode.OUT_OF_STOCK:
+            node.observe_slot(job.slot_id, node.floor_z(job.slot_id))  # 0개로 기록 (P1)
+        return res.code
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return [
+        go_pose(node, slot_view_pose(job.slot_id), step=STEP_OBSERVE_SLOT),
+        ServiceCall(
+            "DetectBlock",
+            node,
+            bb,
+            node.cl_detect_block,
+            timeout,
+            lambda: _detect_request(job),
+            on_response,
+        ),  # fmt: skip
+    ]
+
+
+def _pick_from_slot(node: Any, job: HoleJob) -> list[Any]:
+    """2 집기 + 3 검사 지점 ①: Pick(SOURCE_SLOT) → 그리퍼 간격 판정."""
+    bb = node.bb
+
+    def fill(goal: Any) -> None:
+        detection = bb.data["detection"]
+        goal.source_type = int(PickSource.SLOT)
+        goal.slot_id = job.slot_id
+        goal.item_code = job.item_code
+        goal.top_pose = detection.top_pose
+        goal.grasp_yaw = detection.grasp_yaw  # 180° 차이 나는 두 방향의 선택은 B가 한다
+
+    def checkpoint() -> int:
+        grip = bb.data["grip"]
+        code = policy.judge_pick(grip.state, grip.verified)
+        if code == ResultCode.EMPTY_GRASP:
+            bb.order.holding = False
+        return code
+
+    return [
+        _pick(node, "Pick(SOURCE_SLOT)", fill, step=STEP_PICK),
+        Check("검사 지점 ①", bb, checkpoint),
+    ]
+
+
+def _reobserve(node: Any, job: HoleJob) -> list[Any]:
+    """4 자리 재관찰: DetectBlock → 집기 전 높이와 비교 → 통과하면 재고 −1 (FR-202)."""
+    bb = node.bb
+    product = node.cfg.products[job.item_code]
+
+    def on_response(res: Any) -> int:
+        # 마지막 블록을 집어 자리가 비었다는 답은 오류가 아니다. 바닥 높이로 본다 (D10 5.2).
+        if res.code == ResultCode.OUT_OF_STOCK:
+            bb.data["after_top"] = node.floor_z(job.slot_id)
+            return OK
+        bb.data["after_top"] = res.detection.top_height
+        # TODO(C): 다음 블록이 기울어(102) 보이는 것처럼 '이번 집기와 무관한' 코드를
+        #          여기서 어떻게 볼지 정한다. 지금은 그대로 실패로 돌려준다.
+        return res.code
+
+    def judge() -> int:
+        after_top = bb.data["after_top"]
+        code = policy.judge_reobserve(
+            before_top_m=bb.data["detection"].top_height,
+            after_top_m=after_top,
+            stack_height_m=product.stack_height_m,
+            grip_state=bb.data["grip"].state,
+            cfg=node.cfg.task,
+        )
+        if code == OK:
+            node.minus_one(job.slot_id, after_top)
+        else:
+            bb.order.holding = False  # 자리에 놓쳤거나(T1) 어딘가에 떨어뜨림(T2)
+        return code
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return [
+        ServiceCall(
+            "DetectBlock(재관찰)",
+            node,
+            bb,
+            node.cl_detect_block,
+            timeout,
+            lambda: _detect_request(job),
+            on_response,
+            step=STEP_REOBSERVE,
+        ),  # fmt: skip
+        Check("재관찰 판정", bb, judge),
+    ]
+
+
+def _transit_check(node: Any, job: HoleJob) -> list[Any]:
+    """5 검사 지점 ②: GoPose(TRANSIT|WEBCAM_CHECK) → GetGripState → (CheckHeldBlock)."""
+    bb = node.bb
+    use_webcam = node.cfg.task.use_webcam
+    children: list[Any] = [
+        go_pose(node, POSE_WEBCAM_CHECK if use_webcam else POSE_TRANSIT, step=STEP_TRANSIT_CHECK),
+        _get_grip_state(node),
+    ]
+    bb.data["held_code"] = None  # 웹캠을 끄면 None 인 채로 판정에 들어간다
+    if use_webcam:  # task.yaml use_webcam 이 false면 이 호출을 건너뛴다 (D06 11절 6번)
+
+        def make_request() -> Any:
+            req = CheckHeldBlock.Request()
+            req.expected_item = job.item_code
+            return req
+
+        def on_response(res: Any) -> int:
+            bb.data["held_code"] = res.code  # 판정은 아래 Check 가 한다
+            return OK
+
+        timeout = node.cfg.task.timeouts.vision_s
+        children.append(
+            ServiceCall(
+                "CheckHeldBlock",
+                node,
+                bb,
+                node.cl_check_held_block,
+                timeout,
+                make_request,
+                on_response,
+            )  # fmt: skip
+        )
+
+    def judge() -> int:
+        grip = bb.data["grip"]
+        code = policy.judge_transit(grip.state, grip.verified, bb.data["held_code"])
+        if code == ResultCode.DROPPED_UNKNOWN:
+            bb.order.holding = False
+        return code
+
+    children.append(Check("검사 지점 ②", bb, judge))
+    return children
+
+
+def _place_in_hole(node: Any, job: HoleJob) -> list[Any]:
+    """6 검사 지점 ③과 끼우기: Place(TARGET_HOLE). 구멍 위 간격 확인은 B가 한다 (T5)."""
+
+    def fill(goal: Any) -> None:
+        goal.target_type = int(PlaceTarget.HOLE)
+        goal.hole_index = job.hole_index
+        goal.target_pose = job.target.pose  # LocateBox 가 준 구멍 윗면 중심
+        goal.yaw = job.target.yaw
+
+    return [_place(node, "Place(TARGET_HOLE)", fill, step=STEP_PLACE)]
+
+
+def _post_insert_check(node: Any, job: HoleJob) -> list[Any]:
+    """7 끼운 직후 확인: GoPose(BOX_VIEW) → InspectBox([그 구멍])."""
+    bb = node.bb
+
+    def make_request() -> Any:
+        item = OrderItem()
+        item.hole_index = job.hole_index
+        item.item_code = job.item_code
+        req = InspectBox.Request()
+        req.expected = [item]  # 그 구멍 하나만 검사한다
+        return req
+
+    def on_response(res: Any) -> int:
+        if res.code != OK:
+            return res.code  # 204: 상자가 어긋남 → 정지
+        if not res.holes:
+            return ResultCode.NODE_TIMEOUT  # 응답이 비어 있으면 판정할 수 없다 ('모르면 멈춤')
+        job.verdict = res.holes[0].verdict
+        bb.last_verdict = job.verdict
+        return policy.judge_post_insert(job.verdict)
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return [
+        go_pose(node, POSE_BOX_VIEW, step=STEP_POST_INSERT_CHECK),
+        ServiceCall(
+            "InspectBox(구멍)", node, bb, node.cl_inspect_box, timeout, make_request, on_response
+        ),
+    ]
+
+
+def _pre_action(node: Any, job: HoleJob, action: str) -> Any:
+    """재시도 전 동작 하나를 행동으로 만든다 (D10 5.3).
+
+    [주의] 이 동작이 실패하면 다시 재시도하지 않고 그 코드로 정지한다 (제안).
+           node.py 가 '재시도 전 동작 중'임을 보고 그렇게 처리한다.
+    """
+    bb = node.bb
+    if action == policy.PRE_PLACE_SHELF_SLOT:
+
+        def fill_shelf(goal: Any) -> None:
+            detection = bb.data["detection"]
+            goal.target_type = int(PlaceTarget.SHELF_SLOT)
+            goal.slot_id = job.slot_id
+            goal.target_pose = detection.top_pose  # 집기 전에 관찰한, 블록이 원래 있던 위치
+            goal.yaw = detection.grasp_yaw
+
+        return _place(node, "Place(TARGET_SHELF_SLOT)", fill_shelf)
+    if action == policy.PRE_PLACE_NG_TRAY:
+        return place_ng_tray(node)
+    if action == policy.PRE_PICK_SOURCE_HOLE:
+
+        def fill_hole(goal: Any) -> None:
+            goal.source_type = int(PickSource.HOLE)
+            goal.hole_index = job.hole_index
+            goal.item_code = job.item_code
+            goal.top_pose = job.target.pose
+            goal.grasp_yaw = job.target.yaw
+
+        return _pick(node, "Pick(SOURCE_HOLE)", fill_hole)
+    raise ValueError(f"모르는 재시도 전 동작: {action}")
+
+
+def place_ng_tray(node: Any) -> ActionCall:
+    """든 블록을 NG 트레이에 놓는다. 위치는 B가 cell.yaml ng_tray 에서 읽는다."""
+
+    def fill(goal: Any) -> None:
+        goal.target_type = int(PlaceTarget.NG_TRAY)
+        # target_pose 는 채우지 않는다. NG 트레이는 놓는 지점이 하나다 (D12 7.2).
+
+    return _place(node, "Place(TARGET_NG_TRAY)", fill)
+
+
+def build_hole_tree(
+    node: Any,
+    job: HoleJob,
+    start_step: str = STEP_OBSERVE_SLOT,
+    pre_actions: Sequence[str] = (),
+) -> py_trees.composites.Sequence:
+    """구멍 하나의 트리를 만든다.
+
+    [인자] start_step: 이 단계부터 시작한다 (재시도·재개 때 policy 가 정한다)
+           pre_actions: 시작 전에 먼저 할 동작 (policy.PRE_*)
+    [순서] observe_slot → pick → reobserve → transit_check → place → post_insert_check
+    """
+    builders = {
+        STEP_OBSERVE_SLOT: _observe_slot,
+        STEP_PICK: _pick_from_slot,
+        STEP_REOBSERVE: _reobserve,
+        STEP_TRANSIT_CHECK: _transit_check,
+        STEP_PLACE: _place_in_hole,
+        STEP_POST_INSERT_CHECK: _post_insert_check,
+    }
+    children: list[Any] = [_pre_action(node, job, action) for action in pre_actions]
+    for step in HOLE_STEPS[HOLE_STEPS.index(start_step) :]:
+        # 끼운 직후 확인은 task.yaml post_insert_check 가 false면 건너뛴다 (D06 11절 5번)
+        if step == STEP_POST_INSERT_CHECK and not node.cfg.task.post_insert_check:
+            continue
+        children += builders[step](node, job)
+    return _seq(f"HoleTree({job.hole_index})", children)
+
+
+# ---------------- 06 품질검사 (D10 5.4, FR-401) ----------------
+def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
+    """GoPose(BOX_VIEW) → InspectBox(전체). 구멍별 코드는 data["inspect_codes"] 에 둔다."""
+    bb = node.bb
+
+    def make_request() -> Any:
+        req = InspectBox.Request()
+        for job in bb.order.holes:
+            if job.status == HOLE_SKIPPED:
+                continue  # '다음'으로 건너뛴 구멍은 검사에서 뺀다
+            item = OrderItem()
+            item.hole_index = job.hole_index
+            item.item_code = job.item_code
+            req.expected.append(item)
+        req.skipped_holes = bb.order.skipped_holes
+        return req
+
+    def on_response(res: Any) -> int:
+        if res.code != OK:
+            return res.code  # 204 (Q6): 아무것도 고치지 않고 정지
+        codes: dict[int, int] = {}
+        for hole in res.holes:
+            job = bb.order.job(hole.hole_index)
+            job.verdict = hole.verdict
+            codes[hole.hole_index] = int(policy.judge_final_inspect(hole.verdict, job.status))
+        bb.data["inspect_codes"] = codes  # node.py 가 AttemptRecord 와 복구에 쓴다
+        bb.data["extra_blocks"] = len(res.extra_block_poses)
+        # TODO(C): Q5 — 집을 수 있는 남는 블록은 NG 트레이로 치운다 (D10 5.4의 2번).
+        #          구멍이 아닌 위치를 Pick 으로 집는 방법은 미정이다 (D10 11절 3번).
+        if res.extra_block_poses:
+            return ResultCode.EXTRA_BLOCK_ON_BOX
+        failed = sorted(code for code in codes.values() if code != OK)
+        # 2xx가 하나라도 있으면 그것을 대표로 돌려준다 (정지가 먼저다, D10 5.4의 1번).
+        return failed[-1] if failed else OK
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return _seq(
+        "OrderTree.Inspect",
+        [
+            go_pose(node, POSE_BOX_VIEW, step=STEP_INSPECT),
+            ServiceCall(
+                "InspectBox(전체)",
+                node,
+                bb,
+                node.cl_inspect_box,
+                timeout,
+                make_request,
+                on_response,
+            ),
+        ],
+    )
+
+
+# ---------------- 정지 뒤 재개와 마무리 (D10 6.3, 6.4) ----------------
+def build_resume_tree(
+    node: Any, *, to_ng_tray: bool = False, go_home: bool = False
+) -> py_trees.composites.Sequence:
+    """정지 뒤 첫 동작 묶음: SAFE_LIFT → (든 블록을 NG 트레이에) → (HOME).
+
+    [!] 정지 뒤 첫 동작은 버튼과 관계없이 항상 SAFE_LIFT 다 (FR-507, 11/18 확정).
+    [인자] to_ng_tray: 블록을 들고 있어 NG 트레이에 놓아야 하는지 (NEXT, ABORT, MANUAL_DONE)
+           go_home: 끝에 HOME 으로 갈지 (ABORT)
+    """
+    children: list[Any] = [go_pose(node, POSE_SAFE_LIFT)]
+    if to_ng_tray:
+        children.append(place_ng_tray(node))
+    if go_home:
+        children.append(go_pose(node, POSE_HOME))
+    return _seq("Resume", children)
+
+
+def build_home_tree(node: Any) -> py_trees.composites.Sequence:
+    """HOME 으로 돌아간다 (08 기록 뒤, 보충 대기에 들어갈 때)."""
+    return _seq("Home", [go_pose(node, POSE_HOME)])

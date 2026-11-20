@@ -1,0 +1,143 @@
+"""
+==============================================================================
+order.py
+주문 하나를 처리하는 동안 들고 다니는 데이터(OrderContext, HoleJob)를 정의한다.
+
+행동 트리는 OrderContext 하나를 블랙보드에 두고 읽고 쓴다. 여기에는 계산이
+없고 데이터 모양만 있다. 판단은 policy.py, 순서는 planner.py 가 맡는다.
+
+[근거] D10 3.2 (주문 데이터), FR-105
+[설계서와의 차이]
+    1) started_at 은 ROS Time 대신 초(float, ROS 시간)로 둔다. 이 파일이 ROS 없이
+       시험되도록 하기 위해서다. 메시지로 바꾸는 일은 node.py 가 한다.
+    2) target 은 HoleTarget 메시지를 그대로 담으므로 형식을 Any 로 적었다.
+==============================================================================
+"""
+
+from __future__ import annotations
+
+# field(default_factory=list): 객체마다 새 빈 리스트를 만들어 준다.
+# (기본값을 [] 로 쓰면 모든 객체가 같은 리스트를 함께 써서 버그가 난다)
+from dataclasses import dataclass, field
+from typing import Any
+
+from kitting_task_manager.report import AttemptRecord
+
+# ---------------- 구멍 상태 (D10 3.2 HoleJob.status) ----------------
+#: 아직 시작하지 않음
+HOLE_PENDING = "PENDING"
+#: 지금 작업 중
+HOLE_ACTIVE = "ACTIVE"
+#: 로봇이 끼우고 확인까지 끝냄
+HOLE_DONE = "DONE"
+#: '다음'으로 건너뜀 → 검사 제외, 결과 PARTIAL
+HOLE_SKIPPED = "SKIPPED"
+#: 관리자가 손으로 끼움 ('수동 처리 완료')
+HOLE_MANUAL = "MANUAL"
+#: 끝내지 못함 (주문 중단, 검사 불합격인 채 종료)
+HOLE_FAILED = "FAILED"
+
+# ---------------- HoleTree 단계 이름 (D10 3.3) ----------------
+#: TaskState.step 에 그대로 쓰는 이름이다. AttemptRecord.stage 로는 report.py 가 바꾼다.
+STEP_OBSERVE_SLOT = "observe_slot"  # GoPose(SLOT_VIEW_Sn) → DetectBlock
+STEP_PICK = "pick"  # Pick(SOURCE_SLOT) → 검사 지점 ①
+STEP_REOBSERVE = "reobserve"  # DetectBlock → 재고 갱신
+STEP_TRANSIT_CHECK = "transit_check"  # GoPose(TRANSIT|WEBCAM_CHECK) → 검사 지점 ②
+STEP_PLACE = "place"  # Place(TARGET_HOLE) → 검사 지점 ③
+STEP_POST_INSERT_CHECK = "post_insert_check"  # GoPose(BOX_VIEW) → InspectBox([그 구멍])
+#: 06 품질검사 (구멍 트리 밖, OrderTree의 Inspect 단계)
+STEP_INSPECT = "inspect"
+
+#: HoleTree 의 단계 순서. 재시도는 이 가운데 한 단계부터 다시 시작한다 (D10 5.3)
+HOLE_STEPS = (
+    STEP_OBSERVE_SLOT,
+    STEP_PICK,
+    STEP_REOBSERVE,
+    STEP_TRANSIT_CHECK,
+    STEP_PLACE,
+    STEP_POST_INSERT_CHECK,
+)
+
+
+@dataclass
+class HoleJob:
+    """구멍 하나에 대한 작업. 주문의 구멍 수만큼 만든다."""
+
+    #: 구멍 번호 (0부터). 끼우는 순서와 같다 (FR-307)
+    hole_index: int
+    #: "1x1" | "1x2" | "2x2" (boxes.yaml)
+    hole_size: str
+    #: 끼울 품목 코드. 예: "1x2_purple"
+    item_code: str
+    #: 그 품목을 집을 자리 (products.yaml에서 찾음)
+    slot_id: str
+    #: LocateBox가 돌려준 구멍 위치(HoleTarget 메시지). 04 순서 계획에서 채운다
+    target: Any | None = None
+    #: 끼우는 차례. planner.py가 정한다. 정하기 전에는 -1
+    rank: int = -1
+    #: 지금까지 시도 수. 첫 시도가 1 (D10 5.1). 3xx 보충 대기는 세지 않는다
+    attempt: int = 0
+    #: 관리자 RETRY로 더 받은 시도 수. 누를 때마다 1 (D10 6.3)
+    extra_attempts: int = 0
+    #: HOLE_* 가운데 하나
+    status: str = HOLE_PENDING
+    #: 마지막 HoleInspection.verdict. 아직 검사하지 않았으면 None
+    verdict: int | None = None
+
+
+@dataclass
+class OrderContext:
+    """주문 하나의 진행 상태. SubmitOrder 수락부터 보고서 발행까지 산다."""
+
+    #: 주문 번호. 예: "ORD-0007" (D10 3.1)
+    order_id: str
+    #: "BASIC" | "PREMIUM"
+    box_type: str
+    #: hole_index 순서의 구멍 작업 목록
+    holes: list[HoleJob]
+    #: SubmitOrder를 받은 시각 (s, ROS 시간). OrderReport.started_at 이 된다
+    started_at: float
+    #: 지금 단계 0~8 (D02 4절). 수락된 주문은 4(순서 계획)부터 시작한다
+    phase: int = 4
+    #: 06 품질검사를 한 횟수. task.yaml kit_inspections(3)까지 (D10 5.4)
+    kit_inspections: int = 0
+    #: 관리자 RETRY로 더 허용한 06 검사 횟수 (D10 6.3)
+    extra_kit_inspections: int = 0
+    #: 그리퍼에 블록이 있다고 보는지. Pick 성공이면 True, Place 성공·빈손 판정이면 False
+    holding: bool = False
+    #: 정지할 때 적어 두는, 다시 시작할 단계 이름 (D10 6.4)
+    resume_step: str = ""
+    #: 지금까지의 시도 기록. 보고서에 그대로 들어간다 (D10 8.1)
+    attempts: list[AttemptRecord] = field(default_factory=list)
+    #: ABORT로 끝났는지 (보고서 결과 ABORTED)
+    aborted: bool = False
+    #: 06에서 MANUAL_DONE 뒤 검사도 불합격인 채 끝났는지 (보고서 결과 FAILED, 제안)
+    failed_after_manual: bool = False
+    #: 이 주문에서 연 버튼 창 수. prompt_id(ORD-0007-P2)의 번호에 쓴다 (D10 6.1)
+    prompt_count: int = 0
+
+    def job(self, hole_index: int) -> HoleJob:
+        """구멍 번호로 작업을 찾는다.
+
+        [예외] 없는 번호면 KeyError
+        """
+        for job in self.holes:
+            if job.hole_index == hole_index:
+                return job
+        raise KeyError(f"구멍 {hole_index}는 주문 {self.order_id}에 없습니다")
+
+    @property  # @property: 괄호 없이 ctx.skipped_holes 처럼 값처럼 읽게 해 준다.
+    def skipped_holes(self) -> list[int]:
+        """'다음'으로 건너뛴 구멍 번호 목록 (OrderReport.skipped_holes)."""
+        return [j.hole_index for j in self.holes if j.status == HOLE_SKIPPED]
+
+    @property
+    def manual_holes(self) -> list[int]:
+        """관리자가 손으로 끼운 구멍 번호 목록 (OrderReport.manual_holes)."""
+        return [j.hole_index for j in self.holes if j.status == HOLE_MANUAL]
+
+    @property
+    def done_holes(self) -> int:
+        """처리가 끝난 구멍 수 (TaskState.done_holes). 건너뜀과 수동도 '끝난 것'으로 센다."""
+        finished = (HOLE_DONE, HOLE_SKIPPED, HOLE_MANUAL)
+        return sum(1 for j in self.holes if j.status in finished)

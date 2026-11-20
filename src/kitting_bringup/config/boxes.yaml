@@ -1,0 +1,58 @@
+# ==============================================================================
+# boxes.yaml
+# 키트 2종(BASIC, PREMIUM)의 상자 마커와 구멍 9개의 크기·위치를 정한다.
+#
+# 관리: D (박봉현)
+#   [주의] 이 파일은 C가 패키지 뼈대를 만들면서 D10 9.2의 예시(= D12 6.3 구멍 표)를
+#          옮겨 둔 초안이다. 가짜 모드(mode:=fake)를 돌리려면 이 파일이 있어야 해서
+#          먼저 넣었다. 값과 키는 D가 확인해 확정한다.
+# 읽는 노드: kitting_task_manager(C), kitting_vision(A), kitting_motion(B),
+#            kitting_dashboard(D), kitting_fake(C)
+# 단위 규칙: 키 끝에 단위를 붙인다 (_mm, _deg). 읽는 노드가 불러올 때 한 번 m, rad로 바꾼다.
+# 고치는 절차: 공용 설정 파일이므로 PR에서 4명 모두에게 알린다 (COMMIT_RULES 2절).
+#              hole_index는 0부터 빠짐없이 매긴다. 이 번호가 곧 끼우는 순서다 (FR-307).
+# [근거] D10 9.2, D12 6.3 (구멍 표), D07 2절 (키트 종류)
+# [실측 필요] xy_mm은 도면 값이다. 상자를 만든 뒤 다시 재서 고친다 (D12 10절 8번).
+#             키트 구성(1x1·1x2·2x2 개수)은 미정이며 시험 뒤 확정한다 (D07 9절 9번).
+# ==============================================================================
+
+# 키 설명 (모든 구멍 공통)
+#   hole_index     구멍 번호 0부터. 마커에서 먼 열(x = −165)부터, 같은 열에서는 y가 작은 쪽부터
+#   hole_size      1x1 | 1x2 | 2x2. 주문에서 이 크기의 품목만 고를 수 있다 (FR-102)
+#   xy_mm          상자 좌표의 구멍 중심. 원점은 윗판 마커 중심, x는 상자의 긴 변 방향
+#   yaw_deg        구멍의 긴 축 방향. 지금은 모두 0
+#   depth_mm       구멍 깊이. 2x2는 40, 나머지는 15
+#   seated_top_mm  제대로 끼웠을 때 윗판에서 블록 윗면까지. 세 크기 모두 10 (바닥에서 50 mm)
+#                  A는 이 값과 잰 높이를 비교해 NOT_SEATED를 가린다 (D12 6.1)
+#   camera_side    카메라 방향 제약. 상자 구멍은 제약이 없어 null (B가 가까운 쪽을 고름)
+boxes:
+  # 두 키트 모두 같은 상자를 쓴다: 250 × 150 × 50 mm, 구멍 9개 (11/19 확정)
+
+  # ---------------- BASIC 실속 세트: 1x1 6개 + 1x2 2개 + 2x2 1개 ----------------
+  BASIC:
+    # 상자 윗판 ArUco 마커 번호 (DICT_4X4_50, D08 6절 — 번호는 제안)
+    marker_id: 10
+    holes:
+      - {hole_index: 0, hole_size: 2x2, xy_mm: [-165, -86.5], yaw_deg: 0, depth_mm: 40, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 1, hole_size: 1x1, xy_mm: [-165, -41], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 2, hole_size: 1x1, xy_mm: [-165, -8], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 3, hole_size: 1x2, xy_mm: [-110, -86.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 4, hole_size: 1x1, xy_mm: [-110, -41], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 5, hole_size: 1x1, xy_mm: [-110, -8], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 6, hole_size: 1x2, xy_mm: [-55, -86.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 7, hole_size: 1x1, xy_mm: [-55, -41], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 8, hole_size: 1x1, xy_mm: [0, -86.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+
+  # ---------------- PREMIUM 프리미엄 세트: 1x1 3개 + 1x2 4개 + 2x2 2개 ----------------
+  PREMIUM:
+    marker_id: 11
+    holes:
+      - {hole_index: 0, hole_size: 2x2, xy_mm: [-165, -86.5], yaw_deg: 0, depth_mm: 40, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 1, hole_size: 1x2, xy_mm: [-165, -28.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 2, hole_size: 1x2, xy_mm: [-110, -86.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 3, hole_size: 2x2, xy_mm: [-110, -28.5], yaw_deg: 0, depth_mm: 40, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 4, hole_size: 1x2, xy_mm: [-55, -86.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 5, hole_size: 1x1, xy_mm: [-55, -41], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 6, hole_size: 1x1, xy_mm: [-55, -8], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 7, hole_size: 1x2, xy_mm: [0, -86.5], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}
+      - {hole_index: 8, hole_size: 1x1, xy_mm: [0, -41], yaw_deg: 0, depth_mm: 15, seated_top_mm: 10, camera_side: null}

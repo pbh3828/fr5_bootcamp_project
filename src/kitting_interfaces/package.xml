@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  ==============================================================================
+  package.xml  (kitting_interfaces)
+  셀의 모든 노드가 함께 쓰는 msg·srv·action 정의 패키지이다.
+  msg 14개, srv 11개, action 3개를 담는다 (D07).
+
+  [사용] 다른 패키지에서 쓰려면 그 패키지의 package.xml에
+         <depend>kitting_interfaces</depend> 를 넣는다.
+  [주의] 담당은 C(작성)이고 전원이 검토한다. 인터페이스를 바꾸는 변경은 D07을 먼저
+         고치고 4명 모두에게 알린다 (COMMIT_RULES 2절).
+  [근거] D05 7.1 (11/18 확정), D07
+  ==============================================================================
+-->
+<package format="3">
+  <name>kitting_interfaces</name>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇의 공용 인터페이스 (msg 14, srv 11, action 3). 정의는 D07 통신 인터페이스 명세서를 따른다.</description>
+  <!-- TODO(C): 실제 연락처로 바꾼다 -->
+  <maintainer email="todo@todo.todo">박준영</maintainer>
+  <!-- TODO(팀): 저장소 공개 범위가 정해지면 라이선스를 적는다 (D06 11절 10번, 미정) -->
+  <license>TODO</license>
+
+  <!-- 빌드 도구: ROS 2의 CMake 빌드 -->
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <!-- 빌드 도구: msg·srv·action에서 C++·Python 코드를 만든다 -->
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+
+  <!-- 시각 타입 Time (SlotStock.measured_at, AttemptRecord.stamp, OrderReport 시각) -->
+  <depend>builtin_interfaces</depend>
+  <!-- Header (TaskState, TaskEvent, OperatorPrompt, InventoryState, RobotStatus) -->
+  <depend>std_msgs</depend>
+  <!-- Pose (블록·구멍·상자 자세, 모두 base_link 기준) -->
+  <depend>geometry_msgs</depend>
+  <!-- 액션(GoPose, Pick, Place)의 Goal 상태와 취소에 필요하다 -->
+  <depend>action_msgs</depend>
+
+  <!-- 실행할 때 생성된 메시지 코드를 불러오는 런타임 -->
+  <exec_depend>rosidl_default_runtime</exec_depend>
+
+  <!-- 이 패키지가 인터페이스 패키지임을 알린다 (ros2 interface 명령이 찾는다) -->
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

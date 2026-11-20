@@ -1,0 +1,31 @@
+# ==============================================================================
+# DetectBlock.srv
+# 보관 자리 하나를 가까이서 보고 맨 위 블록을 인식한다 (05 자리 관찰과 근접 보정).
+#
+# [연결] 서비스 /vision/detect_block.
+#        A(kitting_vision) 제공 → C(kitting_task_manager) 사용.
+# [순서] C가 GoPose(SLOT_VIEW_Sn)로 로봇을 보낸 뒤 부른다.
+#        집은 뒤 자리 재관찰과 '보충 완료' 뒤 재관찰에도 같은 서비스를 쓴다.
+# [주의] C는 5초 안에 응답이 없으면 NODE_TIMEOUT(206)으로 본다 (task.yaml timeouts_s.vision).
+# [!] 필드 순서와 타입을 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
+# [근거] D07 6.1 (11/18 확정), FR-301, FR-202, D02 SC-02, D02 7절 P1 ~ P4
+# ==============================================================================
+
+# ---------------- 요청 ----------------
+# 관찰할 자리. 범위 S1 ~ S9. 로봇이 그 자리의 관찰 자세에 있어야 한다
+string slot_id
+
+# 그 자리에 있어야 할 품목 코드 (products.yaml). 예: 1x2_purple
+string expected_item
+---
+# ---------------- 응답 ----------------
+# 결과 코드 (ResultCode.msg). 다음 중 하나이다.
+#   OK(0)                    맨 위 블록을 찾았고 잡을 수 있음
+#   BLOCK_NOT_FOUND(101)     P3 블록을 못 찾음, Depth 비어 있음 (재시도)
+#   BLOCK_NOT_GRASPABLE(102) P4 기울었거나 틈이 없음 (재시도)
+#   SLOT_STOCK_MISMATCH(201) P2 다른 품목이 쌓여 있음 (즉시 정지)
+#   OUT_OF_STOCK(301)        P1 자리가 비어 있음 (보충 대기)
+uint16 code
+
+# 인식 결과. code가 OK일 때 top_pose, grasp_yaw, top_height, count_estimate를 믿는다
+BlockDetection detection

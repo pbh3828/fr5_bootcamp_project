@@ -1,0 +1,494 @@
+"""
+==============================================================================
+scenario.py
+가짜 시나리오 파일을 읽고, 가짜 세계의 상태를 들고 있는 순수 Python 모듈이다.
+
+[하는 일]
+  - kitting_bringup/fake_scenarios/<이름>.yaml을 읽어 Scenario로 만든다.
+  - Scenario와 설정(FakeConfig)으로 가짜 세계(World)를 만든다.
+    World = 자리마다 쌓인 블록, 상자 구멍에 든 블록, 그리퍼가 든 블록, NG 트레이.
+  - 집기·놓기 같은 변화를 World에 적용한다 (take_from_slot, put_in_hole 등).
+  - 변화를 이벤트(dict ↔ JSON 문자열)로 바꿔, 가짜 노드끼리 같은 세계를 보게 한다.
+[사용]
+  scenario = load_scenario(".../fake_scenarios/basic_ok.yaml")
+  world = build_world(scenario, load_fake_config(".../config"))
+  world.take_from_slot("S1"); world.put_in_hole(1)
+[설정] 시나리오 파일 형식은 basic_ok.yaml 머리말에 있다.
+[근거] D06 9.3 (시나리오 파일: 자리별 블록 더미, 상자 구멍 상태, 주입할 사례와 시점)
+[설계서와의 차이] 세계 이벤트(/fake/world_event)는 설계서에 없는 가짜 전용 통신이다 (제안).
+                  fake_motion이 집은 블록을 fake_vision이 다시 보지 않게 하려고 둔다.
+==============================================================================
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from kitting_fake.fake_config import FakeConfig
+
+# ---------------- 이벤트 이름 ----------------
+# 가짜 노드가 세계를 바꿀 때 쓰는 동작 이름이다. apply_event가 같은 이름의 처리를 한다.
+
+#: 자리 맨 위 블록을 집는다. 인자: slot_id
+OP_TAKE_FROM_SLOT = "take_from_slot"
+#: 자리에서 블록 하나가 사라진다 (떨어져 위치를 모름, T2 흉내). 인자: slot_id
+OP_SLOT_LOSE_ONE = "slot_lose_one"
+#: 든 블록을 자리에 되돌려 놓는다 (P6). 인자: slot_id
+OP_PUT_BACK_IN_SLOT = "put_back_in_slot"
+#: 구멍의 블록을 다시 집는다 (I1, Q1~Q3 복구). 인자: hole_index
+OP_TAKE_FROM_HOLE = "take_from_hole"
+#: 든 블록을 구멍에 끼운다. 인자: hole_index, seated
+OP_PUT_IN_HOLE = "put_in_hole"
+#: 든 블록을 NG 트레이에 놓는다. 인자 없음
+OP_PUT_IN_NG_TRAY = "put_in_ng_tray"
+#: 든 블록을 놓친다 (T3, T5). 인자 없음
+OP_DROP_HELD = "drop_held"
+#: 구멍 상태를 직접 정한다 (검사 오류 주입 Q1~Q4, I1). 인자: hole_index, item_code, seated
+OP_SET_HOLE = "set_hole"
+
+#: 시나리오에 timing이 없을 때 쓰는 가짜 동작 시간 (초). 실제 로봇 시간과 무관하다.
+DEFAULT_TIMING_S = {"go_pose_s": 0.5, "pick_s": 1.0, "place_s": 1.0}
+
+
+class ScenarioError(ValueError):
+    """시나리오 파일이 없거나 형식이 틀릴 때 낸다."""
+
+
+class WorldError(RuntimeError):
+    """가짜 세계에서 할 수 없는 동작을 시켰을 때 낸다 (빈 자리에서 집기 등)."""
+
+
+# ---------------- 시나리오 (파일 내용) ----------------
+# @dataclass: 필드만 적으면 __init__ 등을 만들어 주는 문법. frozen=True면 값을 못 바꾼다.
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """시나리오 파일 하나의 내용. 시작 상태만 담고, 실행 중 변화는 World가 가진다."""
+
+    #: 시나리오 이름 (파일 이름과 같게 쓴다)
+    name: str
+    #: 사람이 읽는 설명
+    description: str
+    #: slot_id → 시작 개수. 여기 없는 자리는 가득 찬 것으로 본다
+    slot_counts: dict[str, int]
+    #: slot_id → 맨 위에 잘못 놓인 품목 코드 (P2 흉내). 없으면 빈 사전
+    wrong_top: dict[str, str]
+    #: 전체 관찰(SHELF_VIEW_ALL)에서 가려져 LEVEL_UNKNOWN으로 답할 자리 (PT-10)
+    hidden_in_full_view: frozenset[str]
+    #: 맨 위 블록이 기울어진 자리 (P4 흉내)
+    tilted: frozenset[str]
+    #: 지그에 상자가 있나
+    box_present: bool
+    #: 지그에 놓인 상자 종류 (boxes.yaml의 키)
+    box_type: str
+    #: 상자 윗판 마커 중심의 가짜 위치 (m, base_link). 실제 지그 위치와 무관하다
+    box_origin_xyz_m: tuple[float, float, float]
+    #: 상자가 놓인 방향 (rad)
+    box_yaw_rad: float
+    #: hole_index → 이미 들어 있는 품목 코드 (T6). ""이면 구멍 크기에 맞는 아무 품목
+    occupied_holes: dict[int, str]
+    #: 그리퍼 간격을 믿을 수 있나 (gripper.yaml verified 흉내, D07 5.1 GripState)
+    gripper_verified: bool
+    #: 가짜 동작 시간 (초). 키: go_pose_s, pick_s, place_s
+    timing_s: dict[str, float]
+    #: 기본 오류 주입 사례. launch 인자 inject_case가 비었을 때만 쓴다
+    inject_case: str
+    #: 기본 주입 시점 (대상 호출의 몇 번째인지, 1부터)
+    inject_at_attempt: int
+
+
+def load_scenario(path: str | Path) -> Scenario:
+    """시나리오 파일을 읽는다.
+
+    [호출] 가짜 노드가 시작할 때 한 번 (node_base.FakeNodeBase)
+    [예외] ScenarioError: 파일이 없거나 형식이 틀림
+    """
+    file = Path(path)
+    if not file.is_file():
+        raise ScenarioError(f"시나리오 파일이 없다: {file}")
+    # with: 블록을 나갈 때 파일을 자동으로 닫는 문법
+    with file.open(encoding="utf-8") as stream:
+        data = yaml.safe_load(stream)
+    return parse_scenario(data, default_name=file.stem)
+
+
+def parse_scenario(data: Any, default_name: str = "") -> Scenario:
+    """yaml.safe_load 결과를 Scenario로 바꾼다. 형식만 검사하고, 설정과의 대조는 build_world가 한다.
+
+    [예외] ScenarioError: 최상위가 맵이 아님, 개수가 음수, 형식이 틀림
+    """
+    if not isinstance(data, dict):
+        raise ScenarioError("시나리오 최상위는 맵이어야 한다")
+
+    slot_counts: dict[str, int] = {}
+    wrong_top: dict[str, str] = {}
+    hidden: set[str] = set()
+    tilted: set[str] = set()
+    for slot_id, raw in (data.get("slots") or {}).items():
+        slot = raw if isinstance(raw, dict) else {"count": raw}
+        if "count" in slot and slot["count"] is not None:
+            count = int(slot["count"])
+            if count < 0:
+                raise ScenarioError(f"slots.{slot_id}.count는 0 이상이어야 한다: {count}")
+            slot_counts[str(slot_id)] = count
+        if slot.get("wrong_top_item"):
+            wrong_top[str(slot_id)] = str(slot["wrong_top_item"])
+        if slot.get("hidden_in_full_view"):
+            hidden.add(str(slot_id))
+        if slot.get("tilted"):
+            tilted.add(str(slot_id))
+
+    box = data.get("box") or {}
+    origin = box.get("origin_xyz_m") or [0.0, 0.0, 0.0]
+    if len(origin) != 3:
+        raise ScenarioError("box.origin_xyz_m은 [x, y, z] 세 값이어야 한다")
+    occupied: dict[int, str] = {}
+    for raw in box.get("occupied_holes") or []:
+        if isinstance(raw, dict):
+            occupied[int(raw["hole_index"])] = str(raw.get("item_code") or "")
+        else:
+            occupied[int(raw)] = ""
+
+    timing = dict(DEFAULT_TIMING_S)
+    for key, value in (data.get("timing") or {}).items():
+        timing[str(key)] = float(value)
+
+    inject = data.get("inject") or {}
+    at_attempt = int(inject.get("at_attempt") or 1)
+    if at_attempt < 1:
+        raise ScenarioError(f"inject.at_attempt는 1 이상이어야 한다: {at_attempt}")
+
+    return Scenario(
+        name=str(data.get("name") or default_name),
+        description=str(data.get("description") or ""),
+        slot_counts=slot_counts,
+        wrong_top=wrong_top,
+        hidden_in_full_view=frozenset(hidden),
+        tilted=frozenset(tilted),
+        box_present=bool(box.get("present", True)),
+        box_type=str(box.get("box_type") or ""),
+        box_origin_xyz_m=(float(origin[0]), float(origin[1]), float(origin[2])),
+        box_yaw_rad=math.radians(float(box.get("yaw_deg") or 0.0)),
+        occupied_holes=occupied,
+        gripper_verified=bool((data.get("gripper") or {}).get("verified", True)),
+        timing_s=timing,
+        inject_case=str(inject.get("case") or ""),
+        inject_at_attempt=at_attempt,
+    )
+
+
+# ---------------- 세계 (실행 중 상태) ----------------
+
+
+@dataclass
+class SlotState:
+    """보관 자리 하나의 지금 상태."""
+
+    slot_id: str
+    #: 이 자리에 정해진 품목 (products.yaml)
+    item_code: str
+    #: 최대 개수
+    capacity: int
+    #: 지금 쌓인 개수 (0 ~ capacity)
+    count: int
+    #: 맨 위에 다른 품목이 있으면 그 코드, 아니면 "" (P2)
+    wrong_top_item: str = ""
+    #: 맨 위 블록이 기울었나 (P4)
+    tilted: bool = False
+    #: 전체 관찰에서 가려지나 (PT-10)
+    hidden_in_full_view: bool = False
+
+    # @property: 함수를 변수처럼 읽게 해 주는 문법 (slot.top_item)
+    @property
+    def top_item(self) -> str:
+        """맨 위 블록의 품목 코드. 비어 있으면 ""."""
+        if self.count == 0:
+            return ""
+        return self.wrong_top_item or self.item_code
+
+
+@dataclass
+class HoleState:
+    """상자 구멍 하나의 지금 상태."""
+
+    hole_index: int
+    #: 구멍 크기 "1x1" | "1x2" | "2x2"
+    hole_size: str
+    #: 들어 있는 품목 코드. 비어 있으면 ""
+    item_code: str = ""
+    #: 끝까지 끼워졌나. False면 덜 끼움 (I1, Q3)
+    seated: bool = True
+
+
+@dataclass
+class World:
+    """가짜 세계 전체. 가짜 노드마다 하나씩 들고, 이벤트로 서로 맞춘다."""
+
+    #: slot_id → 자리 상태
+    slots: dict[str, SlotState]
+    #: 지그에 상자가 있나
+    box_present: bool
+    #: 지그에 놓인 상자 종류
+    box_type: str
+    #: hole_index → 구멍 상태
+    holes: dict[int, HoleState]
+    #: 그리퍼가 든 품목 코드. 빈손이면 ""
+    held_item: str = ""
+    #: NG 트레이에 놓인 품목들
+    # field(default_factory=list): 객체마다 새 빈 목록을 만들게 하는 dataclass 문법
+    ng_tray: list[str] = field(default_factory=list)
+    #: 놓쳐서 위치를 모르는 품목들 (T2, T3, T5)
+    lost: list[str] = field(default_factory=list)
+
+    # ---- 자리 ----
+
+    def take_from_slot(self, slot_id: str) -> str:
+        """자리 맨 위 블록을 집어 손에 든다.
+
+        [반환] 집은 품목 코드
+        [예외] WorldError: 없는 자리, 빈 자리, 이미 블록을 들고 있음
+        """
+        slot = self._slot(slot_id)
+        if self.held_item:
+            raise WorldError(f"이미 {self.held_item}를 들고 있어 {slot_id}에서 집을 수 없다")
+        if slot.count == 0:
+            raise WorldError(f"자리 {slot_id}가 비어 있다")
+        item = slot.top_item
+        slot.count -= 1
+        slot.wrong_top_item = ""
+        slot.tilted = False
+        self.held_item = item
+        return item
+
+    def slot_lose_one(self, slot_id: str) -> None:
+        """자리에서 블록 하나가 사라진다 (어디로 갔는지 모름). 빈 자리면 아무 일도 없다."""
+        slot = self._slot(slot_id)
+        if slot.count > 0:
+            self.lost.append(slot.top_item)
+            slot.count -= 1
+            slot.wrong_top_item = ""
+
+    def put_back_in_slot(self, slot_id: str) -> None:
+        """든 블록을 자리에 되돌려 놓는다 (P6).
+
+        [예외] WorldError: 없는 자리, 빈손
+        [주의] capacity를 넘겨도 막지 않는다. 가짜에서는 넘칠 일이 없어 단순하게 둔다.
+        """
+        slot = self._slot(slot_id)
+        item = self._release()
+        if item != slot.item_code:
+            slot.wrong_top_item = item
+        slot.count += 1
+
+    # ---- 상자 구멍 ----
+
+    def take_from_hole(self, hole_index: int) -> str:
+        """구멍에 든 블록을 다시 집는다.
+
+        [예외] WorldError: 없는 구멍, 빈 구멍, 이미 블록을 들고 있음
+        """
+        hole = self._hole(hole_index)
+        if self.held_item:
+            raise WorldError(
+                f"이미 {self.held_item}를 들고 있어 구멍 {hole_index}에서 집을 수 없다"
+            )
+        if not hole.item_code:
+            raise WorldError(f"구멍 {hole_index}가 비어 있다")
+        item = hole.item_code
+        hole.item_code = ""
+        hole.seated = True
+        self.held_item = item
+        return item
+
+    def put_in_hole(self, hole_index: int, seated: bool = True) -> None:
+        """든 블록을 구멍에 끼운다.
+
+        [인자] seated: False면 덜 끼운 상태로 둔다
+        [예외] WorldError: 없는 구멍, 이미 찬 구멍, 빈손
+        """
+        hole = self._hole(hole_index)
+        if hole.item_code:
+            raise WorldError(f"구멍 {hole_index}에 이미 {hole.item_code}가 들어 있다")
+        hole.item_code = self._release()
+        hole.seated = seated
+
+    def set_hole(self, hole_index: int, item_code: str, seated: bool = True) -> None:
+        """구멍 상태를 직접 정한다. 검사 오류 주입(Q1~Q4, I1)에서만 쓴다."""
+        hole = self._hole(hole_index)
+        hole.item_code = item_code
+        hole.seated = seated
+
+    # ---- 손 ----
+
+    def put_in_ng_tray(self) -> None:
+        """든 블록을 NG 트레이에 놓는다. [예외] WorldError: 빈손"""
+        self.ng_tray.append(self._release())
+
+    def drop_held(self) -> None:
+        """든 블록을 놓친다 (위치 모름). 빈손이면 아무 일도 없다."""
+        if self.held_item:
+            self.lost.append(self.held_item)
+            self.held_item = ""
+
+    # ---- 내부 ----
+
+    def _slot(self, slot_id: str) -> SlotState:
+        if slot_id not in self.slots:
+            raise WorldError(f"없는 자리: {slot_id}")
+        return self.slots[slot_id]
+
+    def _hole(self, hole_index: int) -> HoleState:
+        if hole_index not in self.holes:
+            raise WorldError(f"없는 구멍: {hole_index}")
+        return self.holes[hole_index]
+
+    def _release(self) -> str:
+        """손을 비우고 들고 있던 품목 코드를 돌려준다."""
+        if not self.held_item:
+            raise WorldError("빈손이라 놓을 블록이 없다")
+        item = self.held_item
+        self.held_item = ""
+        return item
+
+
+def build_world(scenario: Scenario, cfg: FakeConfig) -> World:
+    """시나리오와 설정으로 시작 상태의 세계를 만든다.
+
+    [호출] 가짜 노드가 시작할 때 한 번
+    [예외] ScenarioError: 설정에 없는 자리·품목·상자·구멍, capacity를 넘는 개수
+    """
+    known_slots = {p.slot_id for p in cfg.products.values()}
+    for slot_id in list(scenario.slot_counts) + list(scenario.wrong_top):
+        if slot_id not in known_slots:
+            raise ScenarioError(f"시나리오의 자리 {slot_id}가 products.yaml에 없다")
+
+    slots: dict[str, SlotState] = {}
+    for product in cfg.products.values():
+        slot_id = product.slot_id
+        # 시나리오에 없는 자리는 가득 찬 것으로 본다.
+        count = scenario.slot_counts.get(slot_id, product.capacity)
+        if count > product.capacity:
+            raise ScenarioError(
+                f"자리 {slot_id}의 개수 {count}가 capacity {product.capacity}를 넘는다"
+            )
+        wrong = scenario.wrong_top.get(slot_id, "")
+        if wrong and wrong not in cfg.products:
+            raise ScenarioError(f"자리 {slot_id}의 wrong_top_item {wrong}이 products.yaml에 없다")
+        slots[slot_id] = SlotState(
+            slot_id=slot_id,
+            item_code=product.item_code,
+            capacity=product.capacity,
+            count=count,
+            wrong_top_item=wrong,
+            tilted=slot_id in scenario.tilted,
+            hidden_in_full_view=slot_id in scenario.hidden_in_full_view,
+        )
+
+    holes: dict[int, HoleState] = {}
+    if scenario.box_present:
+        box = cfg.boxes.get(scenario.box_type)
+        if box is None:
+            raise ScenarioError(f"시나리오의 box_type {scenario.box_type!r}이 boxes.yaml에 없다")
+        for hole in box.holes:
+            holes[hole.hole_index] = HoleState(hole.hole_index, hole.hole_size)
+        for hole_index, item_code in scenario.occupied_holes.items():
+            if hole_index not in holes:
+                raise ScenarioError(f"occupied_holes의 구멍 {hole_index}가 상자에 없다")
+            if not item_code:
+                # 품목을 적지 않으면 구멍 크기에 맞는 첫 품목을 넣는다.
+                same_size = cfg.items_of_size(holes[hole_index].hole_size)
+                if not same_size:
+                    raise ScenarioError(f"구멍 {hole_index} 크기에 맞는 품목이 없다")
+                item_code = same_size[0]
+            elif item_code not in cfg.products:
+                raise ScenarioError(f"occupied_holes의 품목 {item_code}가 products.yaml에 없다")
+            holes[hole_index].item_code = item_code
+
+    return World(
+        slots=slots,
+        box_present=scenario.box_present,
+        box_type=scenario.box_type,
+        holes=holes,
+    )
+
+
+def other_item(cfg: FakeConfig, item_code: str, same_size: bool) -> str:
+    """오류 주입용으로 '다른 품목'을 하나 고른다.
+
+    [인자] same_size: True면 크기는 같고 색만 다른 품목 (Q1, T4, P2),
+                      False면 크기가 다른 품목 (Q2)
+    [반환] 고른 품목 코드. 맞는 품목이 없으면 ""
+    """
+    product = cfg.products.get(item_code)
+    size = product.size if product else item_code.split("_")[0]
+    for other in cfg.products.values():
+        if other.item_code == item_code:
+            continue
+        if (other.size == size) == same_size:
+            return other.item_code
+    return ""
+
+
+# ---------------- 세계 이벤트 ----------------
+
+
+def make_event(op: str, **kwargs: Any) -> dict[str, Any]:
+    """세계 변화 하나를 dict로 만든다. 예: make_event(OP_TAKE_FROM_SLOT, slot_id="S1")"""
+    # **kwargs: 이름 붙은 인자를 몇 개든 받아 dict로 묶는 문법
+    event: dict[str, Any] = {"op": op}
+    event.update(kwargs)
+    return event
+
+
+def encode_event(src: str, event: dict[str, Any]) -> str:
+    """이벤트를 /fake/world_event에 실을 JSON 문자열로 바꾼다.
+
+    [인자] src: 보낸 노드 이름. 받는 쪽이 자기가 보낸 이벤트를 다시 적용하지 않게 한다.
+    """
+    return json.dumps({"src": src, "event": event}, ensure_ascii=False)
+
+
+def decode_event(text: str) -> tuple[str, dict[str, Any]]:
+    """encode_event의 반대. [반환] (보낸 노드 이름, 이벤트) [예외] ValueError: 형식이 틀림"""
+    data = json.loads(text)
+    if not isinstance(data, dict) or "event" not in data:
+        raise ValueError(f"세계 이벤트 형식이 틀리다: {text!r}")
+    return str(data.get("src", "")), dict(data["event"])
+
+
+def apply_event(world: World, event: dict[str, Any]) -> None:
+    """이벤트 하나를 세계에 적용한다.
+
+    [호출] 이벤트를 만든 노드가 자기 세계에, 그리고 받은 노드가 자기 세계에 한 번씩
+    [예외] WorldError: 할 수 없는 동작, 모르는 op
+    """
+    op = event.get("op")
+    if op == OP_TAKE_FROM_SLOT:
+        world.take_from_slot(str(event["slot_id"]))
+    elif op == OP_SLOT_LOSE_ONE:
+        world.slot_lose_one(str(event["slot_id"]))
+    elif op == OP_PUT_BACK_IN_SLOT:
+        world.put_back_in_slot(str(event["slot_id"]))
+    elif op == OP_TAKE_FROM_HOLE:
+        world.take_from_hole(int(event["hole_index"]))
+    elif op == OP_PUT_IN_HOLE:
+        world.put_in_hole(int(event["hole_index"]), bool(event.get("seated", True)))
+    elif op == OP_PUT_IN_NG_TRAY:
+        world.put_in_ng_tray()
+    elif op == OP_DROP_HELD:
+        world.drop_held()
+    elif op == OP_SET_HOLE:
+        world.set_hole(
+            int(event["hole_index"]),
+            str(event.get("item_code", "")),
+            bool(event.get("seated", True)),
+        )
+    else:
+        raise WorldError(f"모르는 세계 이벤트: {op!r}")

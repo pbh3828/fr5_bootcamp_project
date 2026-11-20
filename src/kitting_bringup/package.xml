@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  ==============================================================================
+  package.xml (kitting_bringup)
+  셀 전체를 띄우는 launch 파일과 공용 설정 파일을 담는 패키지다. 관리: 공동
+
+  [하는 일]
+    - launch/kitting.launch.py : mode:=fake | real 로 실물과 가짜를 바꿔 띄운다
+    - config/*.yaml            : 셀마다 달라지는 값. 파일마다 관리 파트가 있다 (D06 6절)
+    - fake_scenarios/*.yaml    : 가짜 노드가 돌려줄 값과 오류 주입 (관리 C)
+  [근거] D05 7절, D06 6절·9절, NFR-08 (설정 분리)
+  [!] 공용 설정 파일을 바꾸는 PR은 4명 모두에게 알린다 (COMMIT_RULES 2절).
+  ==============================================================================
+-->
+<package format="3">
+  <name>kitting_bringup</name>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇: launch 파일과 공용 설정</description>
+  <maintainer email="todo@todo.todo">박준영</maintainer>
+  <license>TODO: License declaration</license>
+
+  <!-- 파일 설치에만 쓰는 빌드 도구 -->
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!-- launch 파일 실행 -->
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <!-- launch 가 띄우는 노드: 작업 흐름(C), 가짜 노드(C) -->
+  <exec_depend>kitting_task_manager</exec_depend>
+  <exec_depend>kitting_fake</exec_depend>
+  <!-- launch 가 띄우는 노드: 비전(A), 모션(B), 웹캠(W), 화면과 기록(D) -->
+  <exec_depend>kitting_vision</exec_depend>
+  <exec_depend>kitting_motion</exec_depend>
+  <exec_depend>kitting_webcam</exec_depend>
+  <exec_depend>kitting_dashboard</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
