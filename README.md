@@ -124,32 +124,11 @@ flowchart TB
 ![패키지 구성도](/docs/visuals/MakingRobot_261119_3_structure.png)
 ![주문 흐름도](/docs/visuals/MakingRobot_261119_3_flowchart.png)
 
-패키지는 `src/` 아래에 둔다. 지금 develop에는 공용 인터페이스만 있다.
-
-| 패키지 | 내용 | 담당 | 상태 |
-|---|---|---|---|
-| `kitting_interfaces` | msg 14 · srv 11 · action 3 (D07) | C 작성, 전원 검토 | 정의 완료 |
-
-나머지 패키지(`kitting_bringup`, `kitting_task_manager`, `kitting_fake`, `kitting_vision`,
-`kitting_motion`, `kitting_webcam`, `kitting_dashboard`)는 각자 작업 브랜치에서 개발해 차례로 병합한다.
-
-명세서 기준으로 생성한 전체 패키지 초안은 `chore/pkg-skeleton` 브랜치에 있다. 자기 패키지 초안을
-가져다 쓰려면 작업 브랜치에서 아래처럼 꺼낸다.
-
-```bash
-git checkout origin/chore/pkg-skeleton -- src/<내 패키지>
-```
+추가 작성 예정
 
 ## 빠른 시작
 
-Ubuntu 22.04 + ROS 2 Humble 기준이다. 저장소 루트에서 실행한다.
-
-```bash
-source /opt/ros/humble/setup.bash
-colcon build --symlink-install
-source install/setup.bash
-ros2 interface list | grep kitting_interfaces
-```
+작성 예정
 
 ## 처음 clone한 뒤
 
