@@ -57,7 +57,7 @@ string current_item
 # 현재 품목의 시도 번호. 1부터 센다
 uint8 attempt
 
-# 품목당 최대 시도 수. task.yaml의 attempts 값 (초기값 3, 세는 법은 미정 D07 9절 2번)
+# 구멍당 최대 시도 수. task.yaml의 attempts 값 (3 = 처음 1번 + 재시도 2번, 11/23 확정)
 uint8 max_attempts
 
 # 끝낸 구멍 수. 범위 0 ~ total_holes
@@ -71,3 +71,21 @@ uint16 last_code
 
 # 화면 표시용 한 줄
 string text
+
+# ---------------- 상수: 구멍 상태 (hole_status 값, 11/23 확정) ----------------
+# 아직 시작하지 않음
+uint8 HOLE_PENDING=0
+# 지금 작업 중
+uint8 HOLE_DOING=1
+# 끼우고 확인까지 끝남
+uint8 HOLE_DONE=2
+# '다음으로 건너뛰기'로 비워 둠 (NEXT)
+uint8 HOLE_SKIPPED=3
+# '확인 후 계속'으로 관리자가 손으로 끼움 (MANUAL_DONE)
+uint8 HOLE_MANUAL=4
+# 주문 중단 등으로 끝내지 못함
+uint8 HOLE_FAILED=5
+
+# 구멍별 상태. 위 상수 중 하나. 배열 순서 = hole_index, 길이 = total_holes.
+# 주문이 없거나 순서 계획(phase 4) 전이면 빈 배열. 화면은 이 값으로 상자 그림을 칠한다 (D11)
+uint8[] hole_status
