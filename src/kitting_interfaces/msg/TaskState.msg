@@ -76,7 +76,7 @@ string text
 # 아직 시작하지 않음
 uint8 HOLE_PENDING=0
 # 지금 작업 중
-uint8 HOLE_DOING=1
+uint8 HOLE_ACTIVE=1
 # 끼우고 확인까지 끝남
 uint8 HOLE_DONE=2
 # '다음으로 건너뛰기'로 비워 둠 (NEXT)
