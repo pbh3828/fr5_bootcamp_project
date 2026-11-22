@@ -121,8 +121,8 @@ flowchart TB
 ```
 
 ## 패키지 구성
-![패키지 구성도](/docs/visuals/MakingRobot_261119_3_structure.png)
-![주문 흐름도](/docs/visuals/MakingRobot_261119_3_flowchart.png)
+![패키지 구성도](/docs/visuals/MakingRobot_261123_structure.png)
+![주문 흐름도](/docs/visuals/MakingRobot_261123_flowchart.png)
 
 추가 작성 예정
 
