@@ -1,7 +1,7 @@
 # 브랜치 · PR 규칙
 
 > 팀 MakingRobot이 합의한 Git 작업 규칙. 이 문서가 원본이며, 바꾸려면 5절 절차를 따른다.
-> 이 규칙은 `.githooks/`가 로컬에서 강제한다 — 클론 후 `bash scripts/setup-git-hooks.sh` 1회 실행.
+> > 이 규칙은 `.githooks/`가 로컬에서 강제한다 — 클론 후 1회 `git config core.hooksPath .githooks` 실행 (Git Bash에서는 `bash scripts/setup-git-hooks.sh`도 된다).
 
 ## 1. 브랜치
 
