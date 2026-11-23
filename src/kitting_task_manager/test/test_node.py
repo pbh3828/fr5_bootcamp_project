@@ -285,6 +285,50 @@ def test_action_stopped_before_goal_accepted_is_cancelled_on_accept(ros):
     assert cancels == [1]
 
 
+def test_action_already_finished_is_not_cancelled_when_tree_stops(ros):
+    """이미 끝난 액션은 트리를 멈출 때 취소를 요청하지 않는다.
+
+    py_trees 는 트리를 멈출 때 끝난 행동에도 terminate(INVALID) 를 부른다.
+    """
+    cancels = []
+    handle = type(
+        "Handle",
+        (),
+        {
+            "accepted": True,
+            "cancel_goal_async": lambda self: cancels.append(1),
+            "get_result_async": lambda self: _done(type("W", (), {"result": _result(0)})()),
+        },
+    )()
+    client = type(
+        "Client",
+        (),
+        {"server_is_ready": lambda self: True, "send_goal_async": lambda s, g: _done(handle)},
+    )()
+    clock = type("Clock", (), {"now": lambda self: type("T", (), {"nanoseconds": 0})()})()
+    node = type("N", (), {"get_clock": lambda self: clock})()
+    call = ActionCall("GoPose(HOME)", node, Blackboard(cfg=None), client, 60.0, lambda: object())
+
+    call.tick_once()  # goal 수락
+    call.tick_once()  # 결과 도착
+    assert call.status == Status.SUCCESS
+    call.stop(Status.INVALID)  # 트리 전체를 멈출 때처럼
+
+    assert cancels == []
+
+
+def _done(value):
+    """이미 끝난 future 를 만든다."""
+    future = Deferred()
+    future.set(value)
+    return future
+
+
+def _result(code):
+    """code 만 가진 액션 결과를 만든다."""
+    return type("Result", (), {"code": code})()
+
+
 # ---------------- 버그 7: 관리자 버튼 기록 ----------------
 def test_button_after_estop_is_recorded_on_the_halted_hole(rig):
     """화면 E-STOP 뒤의 RETRY 는 멈춘 구멍의 기록에 적힌다 (직전 구멍의 성공 기록이 아니다)."""
