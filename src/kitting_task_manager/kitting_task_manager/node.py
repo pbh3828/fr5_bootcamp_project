@@ -1613,8 +1613,10 @@ class KittingTaskManager(Node):
     def _abort_done(self) -> None:
         """ABORT 의 로봇 동작이 끝난 뒤: 보고서를 내고 IDLE 로 (전이 11·18 → 15).
 
-        [주의] 이때 로봇은 HOME 에 있다 (정지 뒤 중단은 SAFE_LIFT → HOME 을 마친 뒤,
-               보충 대기 중 중단은 보충 대기의 HOME 이동이 끝난 뒤에 부른다).
+        [주의] 정지 뒤 중단은 SAFE_LIFT → HOME 을 마친 뒤에, 보충 대기 중 중단은 보충 대기의
+               HOME 이동이 끝난 뒤에 부른다. 그래서 IDLE 로 갈 때 로봇은 HOME 에 있다.
+               예외: 보충 대기의 HOME 이동이 실패했던 경우에는 HOME 이 아닐 수 있다
+               (_on_tree_done 의 STAGE_HOME, TODO).
         """
         self._publish_report()
         self._close_order()
