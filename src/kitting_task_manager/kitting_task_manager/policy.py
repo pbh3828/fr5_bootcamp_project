@@ -9,7 +9,8 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
 
 [순서] 1) judge_*  : 검사 지점의 응답을 결과 코드로 바꾼다 (D10 5.2)
        2) decide    : 결과 코드로 계속·재시도·정지·보충 대기를 가른다 (D10 5.1)
-       3) case_id_for: 기록과 화면에 쓸 예외 사례 번호를 찾는다 (D02 7절)
+       3) resume_point: 관리자 RETRY 뒤 다시 시작할 단계를 정한다
+       4) case_id_for: 기록과 화면에 쓸 예외 사례 번호를 찾는다 (D02 7절)
 [근거] D10 5절, D06 5절, D07 3절, FR-501~505, 시험 PT-3·PT-4
 [설계서와의 차이]
     1) 208 MOTION_FAILED 의 사례를 "X3"으로 돌려준다. D10 5.2는 빈 문자열이지만
@@ -21,6 +22,7 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Sequence
 
 from kitting_task_manager.codes import GripStateValue, ResultCode, Verdict, code_group
 from kitting_task_manager.config import TaskConfig
@@ -50,6 +52,8 @@ PRE_PLACE_SHELF_SLOT = "PLACE_SHELF_SLOT"
 PRE_PLACE_NG_TRAY = "PLACE_NG_TRAY"
 #: Pick(SOURCE_HOLE): 구멍에서 블록을 다시 뺀다
 PRE_PICK_SOURCE_HOLE = "PICK_SOURCE_HOLE"
+#: Pick(SOURCE_POSE): 끼운 뒤 상자 위에 떨어진 블록을 InspectBox 가 준 자세로 집는다 (FR-310)
+PRE_PICK_SOURCE_POSE = "PICK_SOURCE_POSE"
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,24 @@ RETRY_RULES: dict[int, RetryRule] = {
     ResultCode.HOLE_EMPTY: RetryRule((), STEP_OBSERVE_SLOT),  # 109
 }
 
+#: 단계에 따라 재시도 방법이 달라지는 코드. (코드, 단계) → 규칙. 여기에 없으면 RETRY_RULES
+_STEP_RETRY_RULES: dict[tuple[int, str], RetryRule] = {
+    # 끼운 직후 확인에서 구멍이 비었고 떨어진 블록을 집을 수 있을 때: 그 블록을 집어
+    # 같은 구멍에 바로 다시 끼운다. NG 트레이를 거치지 않는다 (D07 6.1, FR-310, 11/23 확정)
+    (ResultCode.HOLE_EMPTY, STEP_POST_INSERT_CHECK): RetryRule(
+        (PRE_PICK_SOURCE_POSE,), STEP_PLACE
+    ),
+}
+
+
+def retry_rule(code: int, step: str = "") -> RetryRule | None:
+    """1xx 코드의 재시도 규칙을 찾는다. 단계별 규칙이 있으면 그것이 먼저다.
+
+    [인자] step: 실패한 단계 (order.STEP_*). 모르면 ""
+    [반환] RetryRule. 표에 없는 코드면 None
+    """
+    return _STEP_RETRY_RULES.get((int(code), step)) or RETRY_RULES.get(int(code))
+
 
 @dataclass(frozen=True)
 class Decision:
@@ -94,13 +116,14 @@ class Decision:
     restart_step: str = ""
 
 
-def decide(code: int, job: HoleJob, cfg: TaskConfig) -> Decision:
+def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision:
     """결과 코드 하나로 다음 동작을 정한다. 상태를 바꾸지 않는다.
 
     [호출] HoleTree 가 FAILURE 를 받았을 때 (D10 3.3)
     [인자] code: ResultCode 숫자
            job: 지금 구멍. attempt 는 지금까지 한 시도 수(첫 시도가 1)
            cfg: task.yaml (max_attempts)
+           step: 실패한 단계 (order.STEP_*). 단계별 재시도 규칙을 고르는 데 쓴다
     [반환] Decision
     [주의] 1) 관리자 RETRY 는 attempt 를 초기화하지 않고 extra_attempts 를 1 늘린다
               (11/18 확정, D06 5.1). 그래서 한도는 max_attempts + extra_attempts 다.
@@ -116,13 +139,37 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig) -> Decision:
     if group == 1:
         if job.attempt >= cfg.max_attempts + job.extra_attempts:
             return Decision(KIND_HALT)  # 재시도 소진 → 전이 7
-        rule = RETRY_RULES.get(code)
+        rule = retry_rule(code, step)
         if rule is None:
             return Decision(KIND_HALT)  # 표에 없는 1xx
         return Decision(KIND_RETRY, rule.pre_actions, rule.restart_step)
     if group == 3:
         return Decision(KIND_RESTOCK)  # 전이 12
     return Decision(KIND_HALT)  # 2xx, 4xx, 모르는 코드
+
+
+def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tuple[str, ...]]:
+    """관리자 RETRY 뒤 구멍 작업을 다시 시작할 단계와 그 전 동작을 정한다 (D10 6.4, 제안).
+
+    [호출] node.py 가 구멍 작업 중 정지 창에서 RETRY 를 받았을 때
+    [인자] halt_code: 정지를 일으킨 결과 코드, halt_step: 멈춘 단계 (order.STEP_*)
+           holding: 그리퍼에 블록이 있다고 보는지
+    [반환] (단계 이름, 재시도 전 동작)
+    [순서] 1) 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우: 끼운 직후 확인부터 다시 한다.
+              정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다.
+           2) 1xx 시도 소진: 그 코드의 재시도 규칙대로
+           3) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
+           4) 들고 있지 않으면: 자리 관찰부터
+    """
+    if halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK:
+        return STEP_POST_INSERT_CHECK, ()
+    rule = retry_rule(halt_code, halt_step)
+    if rule is not None:
+        return rule.restart_step, rule.pre_actions
+    # TODO(C): 204였으면 GoPose(BOX_VIEW)·LocateBox 로 구멍 위치를 다시 구한다.
+    if holding:
+        return STEP_TRANSIT_CHECK, ()
+    return STEP_OBSERVE_SLOT, ()
 
 
 # ---------------- 검사 지점 판정 (D10 5.2) ----------------
@@ -192,14 +239,47 @@ def judge_transit(grip_state: int, verified: bool, held_code: int | None) -> int
     return held_code  # 106 HELD_BLOCK_MISMATCH, 206 NODE_TIMEOUT 등
 
 
-def judge_post_insert(verdict: int) -> int:
+def extra_block_flags(pose_count: int, graspable: Sequence[bool]) -> tuple[bool, ...]:
+    """InspectBox 가 준 '남는 블록'마다 집을 수 있는지를 자세 개수에 맞춰 돌려준다.
+
+    [인자] pose_count: extra_block_poses 의 길이
+           graspable: extra_block_graspable (자세와 같은 순서여야 한다)
+    [반환] 길이가 pose_count 인 튜플. 표시가 모자란 블록은 '집을 수 없음'으로 본다
+           ('모르면 멈춤'). 표시가 더 많으면 남는 것은 버린다
+    """
+    flags = [bool(g) for g in graspable][:pose_count]
+    return tuple(flags + [False] * (pose_count - len(flags)))
+
+
+def first_graspable(flags: Sequence[bool]) -> int | None:
+    """집을 수 있는 남는 블록 가운데 첫 번째의 순번을 돌려준다. 없으면 None."""
+    for index, ok in enumerate(flags):
+        if ok:
+            return index
+    return None
+
+
+def judge_post_insert(verdict: int, extra_graspable: Sequence[bool] = ()) -> int:
     """끼운 직후 확인: InspectBox([그 구멍])의 verdict 를 결과 코드로 바꾼다.
 
-    [반환] 0 / 107 덜 끼움(I1) / 203 구멍이 빔 / 108 다른 색·크기(Q1, Q2 — 제안)
+    [인자] verdict: 그 구멍의 HoleInspection.verdict
+           extra_graspable: 같은 응답의 남는 블록마다 집을 수 있는지 (extra_block_flags).
+                            남는 블록이 없으면 빈 값
+    [반환] 0 / 107 덜 끼움(I1) / 108 다른 색·크기(Q1, Q2 — 제안)
+           구멍이 비었으면(EMPTY) 떨어진 블록을 찾아 가른다 (D07 6.1, FR-310, 11/23 확정):
+             109 집을 수 있는 블록이 있음 → 그 블록을 집어 같은 구멍에 다시 끼운다 (재시도)
+             205 블록은 찾았지만 집을 수 없음 → 정지
+             203 블록을 찾지 못함 → 정지
+    [주의] 109는 재시도 코드라 시도가 남아 있을 때만 다시 끼운다. 시도를 다 썼으면
+           decide() 가 정지로 가른다.
     """
     if verdict == Verdict.NOT_SEATED:
         return ResultCode.INSERT_NOT_SEATED
     if verdict == Verdict.EMPTY:
+        if first_graspable(extra_graspable) is not None:
+            return ResultCode.HOLE_EMPTY
+        if len(extra_graspable) > 0:
+            return ResultCode.EXTRA_BLOCK_ON_BOX
         return ResultCode.DROPPED_UNKNOWN
     if verdict in (Verdict.WRONG_COLOR, Verdict.WRONG_SIZE):
         return ResultCode.WRONG_BLOCK_IN_HOLE
@@ -251,6 +331,8 @@ _FIXED_CASES: dict[int, str] = {
 #: 단계에 따라 사례가 달라지는 코드. (코드, 단계) → 사례
 _STEP_CASES: dict[tuple[int, str], str] = {
     (ResultCode.INSERT_NOT_SEATED, STEP_POST_INSERT_CHECK): "I1",
+    # 끼운 직후 구멍이 비고 떨어진 블록을 찾은 경우는 D02 7절에 번호가 없다 (Q4는 06 검사)
+    (ResultCode.HOLE_EMPTY, STEP_POST_INSERT_CHECK): "",
     (ResultCode.INSERT_NOT_SEATED, STEP_INSPECT): "Q3",
     (ResultCode.PROTECTIVE_STOP, STEP_PICK): "P7",
     (ResultCode.PROTECTIVE_STOP, STEP_PLACE): "I2",

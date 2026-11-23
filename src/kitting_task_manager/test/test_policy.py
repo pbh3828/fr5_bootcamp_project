@@ -58,6 +58,44 @@ def test_pt3_halt_when_attempts_used_up(cfg):
     assert policy.decide(103, _job(attempt=limit + 1, extra=1), cfg.task).kind == policy.KIND_HALT
 
 
+def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
+    """PT-3: 끼운 직후 구멍이 비고 떨어진 블록을 집을 수 있으면(109) 그 블록을 집어 다시 끼운다.
+
+    NG 트레이를 거치지 않고, 시도가 남아 있을 때만 한다 (D07 6.1, FR-310, 11/23 확정).
+    """
+    d = policy.decide(109, _job(attempt=1), cfg.task, "post_insert_check")
+    assert (d.kind, d.pre_actions, d.restart_step) == (
+        policy.KIND_RETRY,
+        ("PICK_SOURCE_POSE",),
+        "place",
+    )
+    assert "PLACE_NG_TRAY" not in d.pre_actions
+    # 시도를 다 썼으면 다시 끼우지 않고 정지한다
+    limit = cfg.task.max_attempts
+    assert policy.decide(109, _job(attempt=limit), cfg.task, "post_insert_check").kind == (
+        policy.KIND_HALT
+    )
+    # 06 검사에서 본 빈 구멍(109)은 자리에서 새로 집는다 (단계가 다르면 규칙도 다르다)
+    d = policy.decide(109, _job(attempt=1), cfg.task, "inspect")
+    assert (d.pre_actions, d.restart_step) == ((), "observe_slot")
+
+
+@pytest.mark.parametrize(
+    "halt_code, halt_step, holding, expected",
+    [
+        (109, "post_insert_check", False, ("post_insert_check", ())),  # 다시 검사부터
+        (107, "post_insert_check", False, ("place", ("PICK_SOURCE_HOLE",))),  # 1xx 규칙대로
+        (103, "pick", False, ("observe_slot", ())),
+        (203, "transit_check", False, ("observe_slot", ())),  # 손에 없음 → 자리부터
+        (207, "transit_check", True, ("transit_check", ())),  # 들고 있음 → 다시 확인
+        (205, "post_insert_check", False, ("observe_slot", ())),
+    ],
+)
+def test_pt3_resume_point_after_operator_retry(halt_code, halt_step, holding, expected):
+    """PT-3: 관리자 RETRY 뒤 다시 시작할 단계와 그 전 동작 (D10 6.4)."""
+    assert policy.resume_point(halt_code, halt_step, holding) == expected
+
+
 @pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 999])
 def test_pt3_2xx_and_unknown_halt(cfg, code):
     """PT-3: 2xx와 모르는 코드는 추가 시도 없이 HALT ('모르면 멈춤')."""
@@ -119,11 +157,40 @@ def test_pt4_post_insert_and_final_inspect():
     assert policy.judge_post_insert(V.NOT_SEATED) == 107
     assert policy.judge_post_insert(V.EMPTY) == 203
     assert policy.judge_post_insert(V.WRONG_COLOR) == 108
+    # 남는 블록이 있어도 구멍 판정이 EMPTY 가 아니면 그 판정대로다
+    assert policy.judge_post_insert(V.OK, (True,)) == RC.OK
+    assert policy.judge_post_insert(V.NOT_SEATED, (True,)) == 107
     assert policy.judge_final_inspect(V.WRONG_SIZE, HOLE_DONE) == 108
     assert policy.judge_final_inspect(V.NOT_SEATED, HOLE_DONE) == 107
     assert policy.judge_final_inspect(V.EMPTY, HOLE_MANUAL) == 109  # 빈 이유를 아는 구멍
     assert policy.judge_final_inspect(V.EMPTY, HOLE_DONE) == 203  # 로봇이 끼운 구멍이 빔
     assert policy.judge_final_inspect(V.SKIPPED, HOLE_SKIPPED) == RC.OK
+
+
+@pytest.mark.parametrize(
+    "graspable, expected",
+    [
+        ((), 203),  # 떨어진 블록을 찾지 못함 → 정지
+        ((True,), 109),  # 집을 수 있음 → 다시 끼움
+        ((False,), 205),  # 찾았지만 집을 수 없음 → 정지
+        ((False, True), 109),  # 여럿이면 집을 수 있는 것이 하나라도 있으면 다시 끼움
+        ((False, False), 205),
+    ],
+)
+def test_pt4_post_insert_empty_hole_looks_for_dropped_block(graspable, expected):
+    """PT-4: 끼운 직후 구멍이 비었으면 extra_block 정보로 109·205·203을 가른다 (FR-310)."""
+    assert policy.judge_post_insert(V.EMPTY, graspable) == expected
+
+
+def test_pt4_extra_block_flags_and_first_graspable():
+    """PT-4: 남는 블록 표시는 자세 개수에 맞추고, 표시가 모자라면 집을 수 없는 것으로 본다."""
+    assert policy.extra_block_flags(0, []) == ()
+    assert policy.extra_block_flags(2, [False, True]) == (False, True)
+    assert policy.extra_block_flags(2, [True]) == (True, False)  # 표시가 모자람
+    assert policy.extra_block_flags(1, [True, True]) == (True,)  # 표시가 남음
+    assert policy.first_graspable((False, True, True)) == 1
+    assert policy.first_graspable((False,)) is None
+    assert policy.first_graspable(()) is None
 
 
 @pytest.mark.parametrize(
@@ -146,6 +213,9 @@ def test_pt4_post_insert_and_final_inspect():
         (108, "inspect", V.WRONG_SIZE, "Q2"),
         (203, "inspect", None, "Q4"),
         (203, "post_insert_check", None, ""),
+        (109, "post_insert_check", None, ""),  # 떨어진 블록을 찾은 빈 구멍: D02에 번호 없음
+        (109, "inspect", None, "Q4"),
+        (205, "post_insert_check", None, "Q5"),
         (204, "", None, "T6"),
         (204, "inspect", None, "Q6"),
         (206, "pick", None, "X1"),

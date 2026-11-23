@@ -1,0 +1,239 @@
+"""
+==============================================================================
+test_trees.py
+tree/trees.py 가 만든 트리를 가짜 서비스·액션으로 돌려 보는 시험이다.
+
+판단은 policy.py 의 시험(test_policy.py)이 맡고, 여기서는 '응답을 읽어 다음 요청을
+제대로 만드는지'를 본다. 예: 끼운 직후 확인에서 받은 남는 블록 자세가 Pick(SOURCE_POSE)
+의 top_pose 로 넘어가는지.
+
+[사용] ROS 환경에서만 돌아간다 (kitting_interfaces 를 빌드하고 source 한 뒤, py_trees 필요):
+         colcon test --packages-select kitting_task_manager
+       ROS나 py_trees 가 없으면 이 파일의 시험은 건너뛴다(skip).
+[주의] 노드와 통신은 띄우지 않는다. 아래 가짜 클라이언트가 요청을 적어 두고 정해 둔
+       응답을 바로 돌려준다.
+[근거] D06 4.2·4.3, D07 6.1 (InspectBox)·7절 (Pick, Place), FR-310
+==============================================================================
+"""
+
+from types import SimpleNamespace
+
+import pytest
+
+# importorskip: 그 모듈을 import 할 수 없으면 이 파일의 시험을 모두 건너뛴다.
+py_trees = pytest.importorskip("py_trees")
+pytest.importorskip("rclpy")
+action = pytest.importorskip("kitting_interfaces.action")
+msg = pytest.importorskip("kitting_interfaces.msg")
+srv = pytest.importorskip("kitting_interfaces.srv")
+
+from geometry_msgs.msg import Pose  # noqa: E402  (importorskip 뒤에 불러야 한다)
+from py_trees.common import Status  # noqa: E402
+
+from kitting_task_manager import policy  # noqa: E402
+from kitting_task_manager.codes import PickSource, PlaceTarget, Verdict  # noqa: E402
+from kitting_task_manager.order import (  # noqa: E402
+    STEP_PLACE,
+    STEP_POST_INSERT_CHECK,
+    HoleJob,
+    OrderContext,
+)
+from kitting_task_manager.tree import trees  # noqa: E402
+from kitting_task_manager.tree.behaviours import Blackboard  # noqa: E402
+
+
+# ---------------- 가짜 통신 ----------------
+class _Future:
+    """이미 끝난 호출을 흉내 낸다. done() 은 항상 True 다."""
+
+    def __init__(self, value):
+        self._value = value
+
+    def done(self):
+        return True
+
+    def result(self):
+        return self._value
+
+    def cancel(self):
+        pass
+
+
+class _Service:
+    """서비스 클라이언트 흉내: 받은 요청을 적어 두고 responder(요청) 의 답을 돌려준다."""
+
+    def __init__(self, responder):
+        self._responder = responder
+        #: 지금까지 받은 요청 (순서대로)
+        self.requests = []
+
+    def service_is_ready(self):
+        return True
+
+    def call_async(self, request):
+        self.requests.append(request)
+        return _Future(self._responder(request))
+
+
+class _Action:
+    """액션 클라이언트 흉내: 받은 goal 을 적어 두고 responder(goal) 의 결과를 돌려준다."""
+
+    def __init__(self, responder):
+        self._responder = responder
+        #: 지금까지 받은 goal (순서대로)
+        self.goals = []
+
+    def server_is_ready(self):
+        return True
+
+    def send_goal_async(self, goal):
+        self.goals.append(goal)
+        result = self._responder(goal)
+        handle = SimpleNamespace(
+            accepted=True,
+            get_result_async=lambda: _Future(SimpleNamespace(result=result)),
+            cancel_goal_async=lambda: None,
+        )
+        return _Future(handle)
+
+
+class _Node:
+    """trees.py 가 쓰는 노드의 일부만 가진 가짜 노드."""
+
+    def __init__(self, cfg, order, inspect_responses):
+        """
+        [인자] inspect_responses: InspectBox 가 부를 때마다 차례로 돌려줄 응답 목록
+        """
+        self.cfg = cfg
+        self.bb = Blackboard(cfg=cfg, order=order)
+        self.robot = None
+        #: 트리가 낸 INFO 이벤트 문장
+        self.infos = []
+        responses = list(inspect_responses)
+        self.cl_inspect_box = _Service(lambda req: responses.pop(0))
+        self.ac_go_pose = _Action(lambda goal: action.GoPose.Result(code=0))
+        self.ac_pick = _Action(lambda goal: action.Pick.Result(code=0))
+        self.ac_place = _Action(lambda goal: action.Place.Result(code=0))
+
+    def get_clock(self):
+        return SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
+
+    def get_logger(self):
+        quiet = lambda text: None  # noqa: E731  (로그는 버린다)
+        return SimpleNamespace(info=quiet, warn=quiet, error=quiet)
+
+    def emit_info(self, text):
+        self.infos.append(text)
+
+
+# ---------------- 준비물 ----------------
+def _pose(x, y, z):
+    pose = Pose()
+    pose.position.x, pose.position.y, pose.position.z = x, y, z
+    return pose
+
+
+def _inspect(verdicts, extra=()):
+    """InspectBox 응답을 만든다.
+
+    [인자] verdicts: {구멍 번호: Verdict}
+           extra: 남는 블록의 (자세, 집을 수 있는지) 목록
+    """
+    res = srv.InspectBox.Response()
+    for hole_index, verdict in verdicts.items():
+        res.holes.append(msg.HoleInspection(hole_index=hole_index, verdict=int(verdict)))
+    for pose, graspable in extra:
+        res.extra_block_poses.append(pose)
+        res.extra_block_graspable.append(graspable)
+    return res
+
+
+def _order(count=3):
+    """구멍 count 개짜리 주문을 만든다. 구멍마다 LocateBox 가 준 위치(target)를 채워 둔다."""
+    holes = []
+    for i in range(count):
+        target = msg.HoleTarget(hole_index=i, pose=_pose(0.4 + 0.05 * i, 0.0, 0.05), yaw=0.0)
+        holes.append(HoleJob(i, "1x1", "1x1_yellow", "S1", target=target, attempt=1))
+    order = OrderContext(order_id="ORD-0001", box_type="BASIC", holes=holes, started_at=0.0)
+    order.phase = 5
+    return order
+
+
+def _run(root):
+    """트리를 끝날 때까지 tick 한다. [반환] 마지막 상태 (SUCCESS 또는 FAILURE)"""
+    tree = py_trees.trees.BehaviourTree(root)
+    for _ in range(200):
+        tree.tick()
+        if root.status != Status.RUNNING:
+            break
+    return root.status
+
+
+# ---------------- 끼운 뒤 구멍이 비었을 때 (D07 6.1, FR-310) ----------------
+def test_post_insert_empty_hole_keeps_pose_of_graspable_block(cfg):
+    """끼운 직후 확인: 구멍이 비고 집을 수 있는 블록이 있으면 109로 끝나고 그 자세를 적어 둔다."""
+    order = _order()
+    job = order.holes[1]
+    lying, standing = _pose(0.41, 0.02, 0.07), _pose(0.43, -0.03, 0.06)
+    node = _Node(
+        cfg, order, [_inspect({1: Verdict.EMPTY}, extra=[(lying, False), (standing, True)])]
+    )
+    node.bb.job = job
+
+    status = _run(trees.build_hole_tree(node, job, STEP_POST_INSERT_CHECK))
+
+    assert status == Status.FAILURE
+    assert node.bb.last_code == 109
+    assert node.bb.data["extra_block_pose"] == standing  # 집을 수 있는 쪽을 고른다
+    # 검사는 그 구멍 하나만 요청한다
+    request = node.cl_inspect_box.requests[0]
+    assert [item.hole_index for item in request.expected] == [1]
+
+
+@pytest.mark.parametrize(
+    "extra, expected_code",
+    [
+        ([], 203),  # 떨어진 블록을 찾지 못함
+        ([(_pose(0.41, 0.02, 0.07), False)], 205),  # 찾았지만 집을 수 없음
+    ],
+)
+def test_post_insert_empty_hole_halts_when_block_cannot_be_picked(cfg, extra, expected_code):
+    """끼운 직후 확인: 구멍이 비었는데 집을 블록이 없으면 203 또는 205로 끝난다."""
+    order = _order()
+    job = order.holes[0]
+    node = _Node(cfg, order, [_inspect({0: Verdict.EMPTY}, extra=extra)])
+    node.bb.job = job
+
+    assert _run(trees.build_hole_tree(node, job, STEP_POST_INSERT_CHECK)) == Status.FAILURE
+    assert node.bb.last_code == expected_code
+    assert "extra_block_pose" not in node.bb.data
+
+
+def test_reinsert_picks_dropped_block_by_pose_and_places_in_same_hole(cfg):
+    """다시 끼우기: Pick(SOURCE_POSE, 그 자세) → Place(같은 구멍) → 끼운 직후 확인.
+
+    NG 트레이를 거치지 않는다 (FR-310).
+    """
+    order = _order()
+    job = order.holes[2]
+    dropped = _pose(0.43, -0.03, 0.06)
+    node = _Node(cfg, order, [_inspect({2: Verdict.OK})])
+    node.bb.job = job
+    node.bb.data["extra_block_pose"] = dropped  # 앞선 끼운 직후 확인이 적어 둔 값
+    rule = policy.retry_rule(109, STEP_POST_INSERT_CHECK)
+
+    status = _run(trees.build_hole_tree(node, job, rule.restart_step, rule.pre_actions))
+
+    assert status == Status.SUCCESS
+    # 집기: 구멍·자리 밖의 블록을 자세로 집는다
+    (pick,) = node.ac_pick.goals
+    assert pick.source_type == PickSource.POSE
+    assert pick.top_pose == dropped
+    assert pick.item_code == job.item_code
+    assert (pick.slot_id, pick.hole_index) == ("", -1)
+    # 놓기: 같은 구멍 하나뿐이고 NG 트레이로는 가지 않는다
+    (place,) = node.ac_place.goals
+    assert place.target_type == PlaceTarget.HOLE
+    assert place.hole_index == 2
+    assert place.target_pose == job.target.pose
+    assert rule.restart_step == STEP_PLACE

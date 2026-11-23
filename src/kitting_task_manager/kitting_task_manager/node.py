@@ -100,7 +100,6 @@ from kitting_task_manager.order import (
     HOLE_SKIPPED,
     STEP_INSPECT,
     STEP_OBSERVE_SLOT,
-    STEP_TRANSIT_CHECK,
     HoleJob,
     OrderContext,
 )
@@ -172,6 +171,8 @@ class KittingTaskManager(Node):
         self._halt_stage: str = STAGE_NONE
         #: 정지를 일으킨 결과 코드
         self._halt_code: int = 0
+        #: 정지했을 때의 단계 이름 (order.STEP_*). RETRY 뒤 다시 시작할 곳을 고르는 데 쓴다
+        self._halt_step: str = ""
         #: STAGE_RESUME 트리가 성공한 뒤 이어서 할 일
         self._then: Callable[[], None] | None = None
         #: STAGE_HOME 트리가 끝난 뒤 이어서 할 일 (보충 대기 중 누른 버튼). 없으면 None
@@ -843,7 +844,7 @@ class KittingTaskManager(Node):
         self._record_attempt(job, step, code, case_id)
         # 재시도 전 동작 안에서 생긴 실패는 다시 재시도하지 않고 정지한다 (D10 5.3, 제안)
         failed_in_pre = 0 <= self._failed_index < self._pre_count
-        decision = policy.decide(code, job, self.cfg.task)
+        decision = policy.decide(code, job, self.cfg.task, step)
         if failed_in_pre or decision.kind == policy.KIND_HALT:
             self._halt(code, STAGE_HOLE)
         elif decision.kind == policy.KIND_RESTOCK:
@@ -982,6 +983,7 @@ class KittingTaskManager(Node):
         if stage not in (STAGE_RESUME, STAGE_HOME):
             self._halt_stage = stage
         self._halt_code = int(code)
+        self._halt_step = self.bb.step
 
         # 2) 상태 전이. 이미 WAITING_OPERATOR 면(재개 동작이 실패한 경우) 그대로 둔다.
         if self.machine.state != S.WAITING_OPERATOR:
@@ -1155,7 +1157,7 @@ class KittingTaskManager(Node):
         # --- 05 구멍 작업 중 정지 ---
         if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
             job.extra_attempts += 1  # 시도 수는 초기화하지 않고 한 번만 더 준다
-            step, pre = self._resume_point(job, holding)
+            step, pre = policy.resume_point(self._halt_code, self._halt_step, holding)
             self._resume_then(lambda: self._start_hole(job, step, pre))
         elif command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9 (범위 미정)
             job.status = HOLE_SKIPPED
@@ -1165,19 +1167,6 @@ class KittingTaskManager(Node):
             # TODO(C): GoPose(BOX_VIEW) 뒤 InspectBox([그 구멍]) 으로 확인하고,
             #          불합격이면 다시 버튼 창을 연다 (D10 6.3). 지금은 확인 없이 넘어간다.
             self._resume_then(self._next_hole, to_ng_tray=holding)
-
-    def _resume_point(self, job: HoleJob, holding: bool) -> tuple[str, tuple[str, ...]]:
-        """RETRY 뒤 구멍 작업을 다시 시작할 단계와 그 전 동작을 정한다 (D10 6.4, 제안).
-
-        [반환] (단계 이름, 재시도 전 동작)
-        """
-        rule = policy.RETRY_RULES.get(self._halt_code)
-        if rule is not None:
-            return rule.restart_step, rule.pre_actions  # 1) 1xx 시도 소진 뒤
-        # TODO(C): 2) 204였으면 GoPose(BOX_VIEW)·LocateBox 로 job.target 을 다시 구한다.
-        if holding:
-            return STEP_TRANSIT_CHECK, ()  # 3) 무엇을 들었는지 다시 확인한 뒤 끼운다
-        return STEP_OBSERVE_SLOT, ()  # 4) 들고 있지 않으면 자리 관찰부터
 
     def _abort_done(self) -> None:
         """ABORT 의 로봇 동작이 끝난 뒤: 보고서를 내고 IDLE 로 (전이 11 → 15)."""

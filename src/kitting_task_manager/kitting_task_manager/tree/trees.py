@@ -478,7 +478,12 @@ def _place_in_hole(node: Any, job: HoleJob) -> list[Any]:
 
 
 def _post_insert_check(node: Any, job: HoleJob) -> list[Any]:
-    """7 끼운 직후 확인: GoPose(BOX_VIEW) → InspectBox([그 구멍])."""
+    """7 끼운 직후 확인: GoPose(BOX_VIEW) → InspectBox([그 구멍]).
+
+    [반환] 행동 목록. 실패 코드는 policy.judge_post_insert 가 정한다:
+           107 덜 끼움 / 108 다른 블록 / 구멍이 비었으면 109(떨어진 블록을 집을 수 있음),
+           205(집을 수 없음), 203(블록을 찾지 못함)
+    """
     bb = node.bb
 
     def make_request() -> Any:
@@ -490,13 +495,21 @@ def _post_insert_check(node: Any, job: HoleJob) -> list[Any]:
         return req
 
     def on_response(res: Any) -> int:
+        # 1) 검사 자체가 실패했으면 그 코드로 끝낸다
         if res.code != OK:
             return res.code  # 204: 상자가 어긋남 → 정지
         if not res.holes:
             return ResultCode.NODE_TIMEOUT  # 응답이 비어 있으면 판정할 수 없다 ('모르면 멈춤')
+        # 2) 그 구멍의 판정과, 같은 응답에 실린 '상자 위 남는 블록'으로 결과 코드를 정한다
         job.verdict = res.holes[0].verdict
         bb.last_verdict = job.verdict
-        return policy.judge_post_insert(job.verdict)
+        flags = policy.extra_block_flags(len(res.extra_block_poses), res.extra_block_graspable)
+        code = policy.judge_post_insert(job.verdict, flags)
+        # 3) 구멍이 비었고 집을 수 있는 블록이 있으면(109) 그 자세를 적어 둔다.
+        #    재시도 전 동작 Pick(SOURCE_POSE) 가 이 자세로 집는다 (FR-310).
+        if code == ResultCode.HOLE_EMPTY:
+            bb.data["extra_block_pose"] = res.extra_block_poses[policy.first_graspable(flags)]
+        return code
 
     timeout = node.cfg.task.timeouts.vision_s
     return [
@@ -536,6 +549,16 @@ def _pre_action(node: Any, job: HoleJob, action: str) -> Any:
             goal.grasp_yaw = job.target.yaw
 
         return _pick(node, "Pick(SOURCE_HOLE)", fill_hole)
+    if action == policy.PRE_PICK_SOURCE_POSE:
+
+        def fill_pose(goal: Any) -> None:
+            # 끼운 직후 확인이 적어 둔, 상자 위에 떨어진 블록의 윗면 중심 자세로 집는다.
+            # SOURCE_POSE 는 top_pose 만 쓴다 (Pick.action). 자리·구멍 번호는 채우지 않는다.
+            goal.source_type = int(PickSource.POSE)
+            goal.item_code = job.item_code
+            goal.top_pose = bb.data["extra_block_pose"]
+
+        return _pick(node, "Pick(SOURCE_POSE)", fill_pose)
     raise ValueError(f"모르는 재시도 전 동작: {action}")
 
 
