@@ -191,6 +191,7 @@ def test_pt7_restock_prompt_has_restock_done_and_abort():
         (prompt.SIT_SCAN_HALT, ("RETRY", "ABORT")),
         (prompt.SIT_SELF_CHECK_FAILED, ("RETRY",)),
         (prompt.SIT_ABORT_FAILED, ("ABORT",)),
+        (prompt.SIT_FINISH_HALT, ("RETRY",)),
     ],
 )
 def test_pt7_after_reset_shows_only_buttons_the_stage_can_handle(normal_situation, expected):
@@ -221,6 +222,16 @@ def test_pt7_abort_failed_prompt_has_abort_only():
     assert prompt.ALLOWED[prompt.SIT_ABORT_FAILED] == ("ABORT",)
     text = prompt.build_text(situation=prompt.SIT_ABORT_FAILED, code=208, case_id="X3")
     assert "[주문 중단]" in text.todo and "[재시도]" not in text.todo
+
+
+def test_pt7_finish_halt_prompt_has_retry_only():
+    """PT-7: 보고서 뒤 HOME 복귀가 실패했을 때의 창은 재시도 하나다 (제안)."""
+    assert prompt.ALLOWED[prompt.SIT_FINISH_HALT] == ("RETRY",)
+    text = prompt.build_text(
+        situation=prompt.SIT_FINISH_HALT, code=208, case_id="X3", step="finish"
+    )
+    assert "HOME 복귀" in text.where
+    assert "[재시도]" in text.todo and "[주문 중단]" not in text.todo
 
 
 def test_pt7_every_prompt_has_at_most_four_buttons():

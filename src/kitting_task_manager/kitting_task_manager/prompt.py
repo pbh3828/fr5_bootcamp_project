@@ -14,6 +14,8 @@ C가 멈추면 /task/prompt 로 버튼 창을 발행하고, 관리자의 버튼�
        D11 6절, FR-502·503, NFR-10, 시험 PT-7
 [설계서와의 차이] 창 문장(build_text)의 세 줄 틀은 D11 6.3을 따르지만, 원인 문장은
     ResultCode.msg 의 코드 설명을 옮긴 것이고 '할 일' 문장은 이 파일이 정했다 (제안).
+    보고서를 낸 뒤 HOME 복귀가 실패했을 때의 창(SIT_FINISH_HALT)은 재시도 하나다 (제안.
+    D06 전이표와 D07 6.5에 이 경우의 버튼이 없다).
 ==============================================================================
 """
 
@@ -52,6 +54,9 @@ SIT_SELF_CHECK_FAILED = "SELF_CHECK_FAILED"
 SIT_SCAN_HALT = "SCAN_HALT"
 #: 주문 중단을 눌렀는데 그 뒤 동작(SAFE_LIFT, NG 트레이, HOME)이 실패함. ABORT 하나만 (제안)
 SIT_ABORT_FAILED = "ABORT_FAILED"
+#: 08 기록에서 보고서를 낸 뒤 HOME 복귀가 실패함. RETRY 하나만 (제안).
+#: 보고서가 이미 나갔으므로 주문 중단·건너뛰기는 뜻이 없다
+SIT_FINISH_HALT = "FINISH_HALT"
 
 #: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, D07 6.5, 11/23 확정)
 #:   실패 창        RETRY, NEXT, MANUAL_DONE, ABORT
@@ -68,6 +73,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_SELF_CHECK_FAILED: (CMD_RETRY,),
     SIT_SCAN_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_ABORT_FAILED: (CMD_ABORT,),
+    SIT_FINISH_HALT: (CMD_RETRY,),
 }
 
 #: 화면 E-STOP 을 해제한 뒤 다시 여는 창에 보일 수 있는 버튼 (D07 6.5)
@@ -80,7 +86,7 @@ def after_reset_allowed(normal_situation: str) -> tuple[str, ...]:
     [인자] normal_situation: 멈춘 단계의 일반 창 상황 (SIT_HOLE_HALT, SIT_INSPECT_FAILED 등)
     [반환] (그 단계의 일반 버튼) 가운데 RETRY, NEXT, ABORT 인 것. 순서는 일반 창과 같다.
            구멍 작업 중이면 RETRY, NEXT, ABORT (D07 6.5), 06 검사·04 계획·재고 스캔이면
-           RETRY, ABORT, 자가 점검이면 RETRY
+           RETRY, ABORT, 자가 점검과 보고서 뒤 HOME 복귀면 RETRY
     [주의] 멈춘 단계가 처리할 수 없는 버튼을 보이지 않기 위해서다. 구멍 작업이 아닌
            단계의 버튼 구성은 제안이다 (D07 6.5는 구멍 작업 중만 정했다).
     """
@@ -117,6 +123,7 @@ _SITUATION_HINTS: dict[tuple[str, str], str] = {
     (SIT_INSPECT_FAILED, CMD_RETRY): "한 번 더 고치고 검사",
     (SIT_INSPECT_FAILED, CMD_MANUAL_DONE): "손으로 고친 뒤 로봇이 다시 검사",
     (SIT_ABORT_FAILED, CMD_ABORT): "주문 중단 동작(안전 높이로 올리기, HOME 복귀)을 다시 함",
+    (SIT_FINISH_HALT, CMD_RETRY): "안전 높이로 올린 뒤 HOME 으로 다시 이동",
 }
 
 #: 셋째 줄의 첫 문장. 상황 → 관리자가 버튼을 누르기 전에 할 일. 없으면 _TODO_DEFAULT
@@ -127,6 +134,10 @@ _TODO_LEAD: dict[str, str] = {
     ),
     SIT_RESTOCK: "자리를 채운 뒤 누르세요. 채울 수 없으면 주문을 끝냅니다.",
     SIT_ABORT_FAILED: "주문 중단 동작이 끝나지 못했습니다. 로봇 주변을 확인한 뒤 누르세요.",
+    SIT_FINISH_HALT: (
+        "보고서는 이미 나갔습니다. 로봇이 HOME 에 닿아야 다음 주문을 받습니다. "
+        "로봇 주변을 확인한 뒤 누르세요."
+    ),
 }
 _TODO_DEFAULT = "셀을 확인한 뒤 버튼을 고르세요."
 
@@ -145,6 +156,7 @@ STEP_LABELS: dict[str, str] = {
     "scan_slots": "재고파악",
     "plan": "순서 계획",
     "home": "HOME 복귀",
+    "finish": "HOME 복귀",
 }
 
 #: 결과 코드 → 원인 한 문장. 뜻은 ResultCode.msg 의 코드 설명과 같다 (D07 3절)

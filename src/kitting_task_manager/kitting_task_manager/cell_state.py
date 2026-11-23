@@ -46,8 +46,8 @@ class Event(Enum):
     OP_ABORT = auto()  # 11, 18 관리자 '주문 중단' (정지 뒤, 보충 대기 중)
     OUT_OF_STOCK = auto()  # 12 3xx 자리가 빔
     OP_RESTOCK_DONE = auto()  # 13 관리자 '보충 완료'
-    ORDER_FINISHED = auto()  # 14 모든 구멍 처리와 최종 검사 끝
-    REPORT_PUBLISHED = auto()  # 15 보고서 발행 뒤 (HOME 확인)
+    ORDER_FINISHED = auto()  # 14 모든 구멍 처리와 최종 검사, 08 기록(보고서, HOME 복귀) 끝
+    REPORT_PUBLISHED = auto()  # 15 보고서 발행 뒤. 이때 로봇은 HOME 에 있다
     SOFT_ESTOP = auto()  # 16 화면 E-STOP (RobotStatus.soft_estop = true)
     OP_RESET = auto()  # 17 관리자 '정지 해제'
     # --- 아래는 D06 표에 없는 제안 전이에만 쓰는 사건 (D10 6.1) ---

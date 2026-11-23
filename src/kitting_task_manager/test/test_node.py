@@ -172,36 +172,99 @@ def test_unhandled_button_reopens_prompt(rig):
     assert rig.state == S.WAITING_OPERATOR
 
 
-# ---------------- 버그 3: HOME 복귀 중에 온 새 주문 ----------------
-def test_new_order_during_home_return_waits_for_home(rig):
-    """주문이 끝난 뒤 HOME 으로 가는 동안 새 주문이 와도 Goal 이 거부되지 않는다."""
+# ---------------- 08 기록: 보고서 뒤 HOME 복귀와 IDLE (D06 전이 14·15) ----------------
+def _scan_request(rig):
+    """/inventory/request_scan 을 부른다. [반환] 응답 코드"""
+    request = srv.RequestInventoryScan.Request(area_clear_confirmed=True)
+    return rig.node._on_request_scan(request, srv.RequestInventoryScan.Response()).code
+
+
+def test_idle_only_after_home_arrival(rig):
+    """보고서를 낸 뒤에도 HOME 에 닿기 전에는 IDLE 이 아니다. 닿으면 DONE 을 거쳐 IDLE 이 된다.
+
+    IDLE 은 '주문 대기. 로봇은 HOME' 이다 (D06 3.1). HOME 이동은 RUNNING(phase 8) 안에서 한다.
+    """
     rig.cell.action_ticks = 4  # HOME 이동이 한참 걸리게 한다
     rig.submit()
     rig.wait_report()
     rig.tick()  # 보고서를 낸 다음 tick 에 HOME 이동이 시작된다
-    assert rig.state == S.IDLE and rig.cell.busy is not None  # HOME 으로 가는 중
+
+    # 1) HOME 으로 가는 동안: RUNNING, phase 8. 새 주문과 재고파악은 받지 않는다 (403)
+    assert rig.state == S.RUNNING and rig.cell.busy["goal"].pose_name == "HOME"
+    assert rig.states.messages[-1].phase == 8
+    assert rig.submit().code == 403
+    assert _scan_request(rig) == 403
+    # 2) HOME 에 닿으면 DONE → IDLE
+    assert rig.run_until(lambda: rig.state == S.IDLE)
+    assert rig.cell.busy is None and rig.node._tree is None  # 더 움직이지 않는다
+    assert [m.state for m in rig.states.messages][-2:] == [S.DONE, S.IDLE]
+    assert rig.cell.goal_names()[-1] == "go_pose:HOME"
+    assert len(rig.reports.messages) == 1
+
+
+def test_next_order_right_after_idle_is_not_rejected_by_robot(rig):
+    """IDLE 이 되자마자 넣은 다음 주문도 Goal 이 거부되지 않고 끝난다 (HOME 이동이 이미 끝났다)."""
+    rig.cell.action_ticks = 4
+    rig.submit()
+    rig.wait_report()
+    assert rig.run_until(lambda: rig.state == S.IDLE)
 
     assert rig.submit().code == 0
     second = rig.wait_report()
 
     assert second.result == msg.OrderReport.COMPLETE
     assert all(accepted for _, _, accepted in rig.cell.goals)  # 거부(→ 208)가 없다
-    assert rig.cell.cancels == 0  # HOME 이동을 취소하지 않고 도착을 기다린다
+    assert rig.cell.cancels == 0
 
 
-def test_scan_request_during_home_return_waits_for_home(rig):
-    """HOME 으로 가는 동안 재고 파악을 눌러도 Goal 이 거부되지 않는다."""
+def test_home_failure_after_report_opens_retry_prompt(rig):
+    """보고서 뒤 HOME 이동이 실패하면 RETRY 하나인 창이 열린다.
+
+    누르면 SAFE_LIFT 뒤 HOME 으로 다시 가서 IDLE 이 된다.
+    """
+    rig.submit()
+    rig.wait_report()
+    rig.cell.fail["go_pose"] = [208]  # 이어지는 HOME 이동이 실패한다
+    prompt = rig.wait_prompt(max_ticks=200)
+
+    assert (prompt.code, prompt.case_id, prompt.allowed) == (208, "X3", ("RETRY",))
+    assert rig.state == S.WAITING_OPERATOR  # IDLE 로 넘어가지 않았다
+    assert rig.press("ABORT") == 404  # 보고서가 이미 나간 주문은 중단할 수 없다
+    rig.press("RETRY")
+    assert rig.run_until(lambda: rig.state == S.IDLE)
+
+    assert rig.cell.goal_names()[-2:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
+    assert len(rig.reports.messages) == 1  # 보고서를 다시 내지 않는다
+
+
+def test_estop_during_home_return_offers_reset_then_retry(rig):
+    """HOME 복귀 중 화면 E-STOP: RESET 창 → 해제 뒤 RETRY 하나 → HOME 에 닿아 IDLE."""
     rig.cell.action_ticks = 4
     rig.submit()
     rig.wait_report()
-    rig.tick()  # 보고서를 낸 다음 tick 에 HOME 이동이 시작된다
-    assert rig.cell.busy is not None
-    request = srv.RequestInventoryScan.Request(area_clear_confirmed=True)
-    response = rig.node._on_request_scan(request, srv.RequestInventoryScan.Response())
+    rig.tick()
+    rig.cell.soft_estop()
+    assert rig.wait_prompt().allowed == ("RESET",)
 
-    assert response.code == 0
-    assert rig.run_until(lambda: rig.state == S.IDLE and rig.node._tree is None)
-    assert all(accepted for _, _, accepted in rig.cell.goals)
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY",)
+    rig.press("RETRY")
+    assert rig.run_until(lambda: rig.state == S.IDLE)
+    assert rig.cell.busy is None
+
+
+def test_abort_goes_home_once_and_reports_there(rig):
+    """주문 중단은 SAFE_LIFT → HOME 뒤에 보고서를 내고 IDLE 로 간다. HOME 으로 또 가지 않는다."""
+    rig.cell.fail["pick"] = [208]
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.press("ABORT")
+    report = rig.wait_report()
+    rig.settle()
+
+    assert report.result == msg.OrderReport.ABORTED and rig.state == S.IDLE
+    assert rig.cell.goal_names()[before:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
 
 
 # ---------------- 버그 4: 블록을 든 채 하는 자리 재관찰 ----------------
