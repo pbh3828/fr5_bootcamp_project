@@ -4,7 +4,7 @@ test_cell_state.py
 셀 상태 전이(PT-5)의 단위 시험이다. ROS 없이 돌아간다.
 
 [사용] cd src/kitting_task_manager && python3 -m pytest test/test_cell_state.py -q
-[근거] D10 10절 PT-5 / D06 3.2 전이 1~17
+[근거] D10 10절 PT-5 / D06 3.2 전이 1~18
 ==============================================================================
 """
 
@@ -29,8 +29,15 @@ def _machine_at(state, allow_extra=True):
 
 
 def test_pt5_table_has_all_d06_transitions():
-    """PT-5: 전이표가 D06 3.2의 17개 전이(15번·16번은 두 줄씩)를 담고 있다."""
-    assert len(TRANSITIONS) == 19
+    """PT-5: 전이표가 D06 3.2의 18개 전이(15번·16번은 두 줄씩)를 담고 있다."""
+    assert len(TRANSITIONS) == 20
+
+
+def test_pt5_abort_while_waiting_restock_is_in_d06_table():
+    """PT-5: 보충 대기 중 주문 중단(전이 18)은 제안 전이 없이도 받는다 (11/23 확정)."""
+    machine = _machine_at(S.WAITING_RESTOCK, allow_extra=False)
+    assert machine.go(Event.OP_ABORT) == S.ABORTED
+    assert machine.go(Event.REPORT_PUBLISHED) == S.IDLE  # 전이 15: 보고서 뒤 대기로
 
 
 # TRANSITIONS.items() 의 한 줄씩 시험을 만든다.

@@ -4,14 +4,16 @@ prompt.py
 관리자 버튼 창(OperatorPrompt)을 만들고, 들어온 버튼 응답을 검사한다.
 
 C가 멈추면 /task/prompt 로 버튼 창을 발행하고, 관리자의 버튼은
-/operator/command 로 받는다. 이 파일은 '어떤 상황에 어떤 버튼을 보일지'와
-'지금 이 버튼을 받아도 되는지'만 정한다. 버튼을 받은 뒤의 로봇 동작은 트리가 한다.
+/operator/command 로 받는다. 이 파일은 '어떤 상황에 어떤 버튼을 보일지',
+'창에 어떤 문장을 보일지', '지금 이 버튼을 받아도 되는지'를 정한다.
+버튼을 받은 뒤의 로봇 동작은 트리가 한다.
 
-[호출] node.py — 정지·보충 대기에 들어갈 때 open(), /operator/command 콜백에서
-       check_command(), 버튼을 처리한 뒤 close()
-[근거] D10 6절, D06 3.2, D07 5.2(OperatorPrompt)·6.4(OperatorCommand), D11 6절,
-       FR-502·503, NFR-10, 시험 PT-7
-[설계서와의 차이] 없음
+[호출] node.py — 정지·보충 대기에 들어갈 때 build_text() 와 open(),
+       /operator/command 콜백에서 check_command(), 버튼을 처리한 뒤 close()
+[근거] D10 6절, D06 3.2, D07 5.2(OperatorPrompt)·6.4(OperatorCommand)·6.5(버튼 창),
+       D11 6절, FR-502·503, NFR-10, 시험 PT-7
+[설계서와의 차이] 창 문장(build_text)의 세 줄 틀은 D11 6.3을 따르지만, 원인 문장은
+    ResultCode.msg 의 코드 설명을 옮긴 것이고 '할 일' 문장은 이 파일이 정했다 (제안).
 ==============================================================================
 """
 
@@ -49,9 +51,10 @@ SIT_SELF_CHECK_FAILED = "SELF_CHECK_FAILED"
 #: 재고 스캔 중 정지 (제안)
 SIT_SCAN_HALT = "SCAN_HALT"
 
-#: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, 11/23 확정)
-#: [주의] 보충 창의 버튼은 RESTOCK_DONE, ABORT 로 11/23 확정됐다 (D07 6.5).
-#:        TODO(C): SIT_RESTOCK 에 CMD_ABORT 를 더한다. 지금은 RESTOCK_DONE 하나만 둔다.
+#: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, D07 6.5, 11/23 확정)
+#:   실패 창        RETRY, NEXT, MANUAL_DONE, ABORT
+#:   보충 창        RESTOCK_DONE, ABORT (재고를 끝내 채울 수 없으면 주문을 끝낸다, D06 전이 18)
+#:   화면 E-STOP 창 RESET 하나. 해제한 뒤에는 RETRY, NEXT, ABORT 창을 새로 연다
 ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_HOLE_HALT: (CMD_RETRY, CMD_NEXT, CMD_MANUAL_DONE, CMD_ABORT),
     SIT_SOFT_ESTOP: (CMD_RESET,),
@@ -59,10 +62,174 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_ROBOT_FAULT: (),
     SIT_PLAN_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_INSPECT_FAILED: (CMD_RETRY, CMD_MANUAL_DONE, CMD_ABORT),
-    SIT_RESTOCK: (CMD_RESTOCK_DONE,),
+    SIT_RESTOCK: (CMD_RESTOCK_DONE, CMD_ABORT),
     SIT_SELF_CHECK_FAILED: (CMD_RETRY,),
     SIT_SCAN_HALT: (CMD_RETRY, CMD_ABORT),
 }
+
+# ---------------- 창 문장 (D11 6.3 세 줄 틀, OperatorPrompt.text) ----------------
+#: 버튼 이름(command 값) → 화면 이름 (D07 6.5, 11/23 확정). 문장에서는 [재시도] 처럼 쓴다.
+BUTTON_LABELS: dict[str, str] = {
+    CMD_RETRY: "재시도",
+    CMD_NEXT: "다음으로 건너뛰기",
+    CMD_MANUAL_DONE: "확인 후 계속",
+    CMD_ABORT: "주문 중단",
+    CMD_RESTOCK_DONE: "보충 완료",
+    CMD_RESET: "정지 해제",
+}
+
+#: 버튼을 누르면 일어나는 일 (셋째 줄에 버튼 이름 뒤에 붙인다)
+BUTTON_HINTS: dict[str, str] = {
+    CMD_RETRY: "한 번 더 시도",
+    CMD_NEXT: "이 구멍을 비워 두고 다음 구멍으로",
+    CMD_MANUAL_DONE: "손으로 끼운 뒤 로봇이 확인",
+    CMD_ABORT: "주문을 끝냄",
+    CMD_RESTOCK_DONE: "그 자리를 다시 보고 이어 감",
+    CMD_RESET: "잠금을 풂 (로봇은 움직이지 않음)",
+}
+
+#: 상황에 따라 뜻이 달라지는 버튼의 설명. (상황, 버튼) → 설명. 없으면 BUTTON_HINTS 를 쓴다
+_SITUATION_HINTS: dict[tuple[str, str], str] = {
+    (SIT_SELF_CHECK_FAILED, CMD_RETRY): "자가 점검을 처음부터 다시",
+    (SIT_SCAN_HALT, CMD_RETRY): "아직 보지 못한 자리만 다시 봄",
+    (SIT_SCAN_HALT, CMD_ABORT): "재고파악을 그만두고 대기로",
+    (SIT_PLAN_HALT, CMD_RETRY): "상자를 다시 확인",
+    (SIT_INSPECT_FAILED, CMD_RETRY): "한 번 더 고치고 검사",
+    (SIT_INSPECT_FAILED, CMD_MANUAL_DONE): "손으로 고친 뒤 로봇이 다시 검사",
+}
+
+#: 셋째 줄의 첫 문장. 상황 → 관리자가 버튼을 누르기 전에 할 일. 없으면 _TODO_DEFAULT
+_TODO_LEAD: dict[str, str] = {
+    SIT_SOFT_ESTOP: "작업 영역을 확인한 뒤 누르세요.",
+    SIT_ROBOT_FAULT: (
+        "티칭 펜던트에서 로봇 오류나 비상정지를 해제하세요. 해제되면 버튼이 나타납니다."
+    ),
+    SIT_RESTOCK: "자리를 채운 뒤 누르세요. 채울 수 없으면 주문을 끝냅니다.",
+}
+_TODO_DEFAULT = "셀을 확인한 뒤 버튼을 고르세요."
+
+#: 단계 이름(TaskState.step, node.py 의 STAGE_*) → 화면에 보일 이름
+STEP_LABELS: dict[str, str] = {
+    "observe_slot": "자리 관찰",
+    "pick": "집기",
+    "reobserve": "자리 재관찰",
+    "transit_check": "이송 확인",
+    "place": "끼우기",
+    "post_insert_check": "끼운 직후 확인",
+    "inspect": "품질검사",
+    "self_check": "자가 점검",
+    "scan_overview": "재고파악",
+    "scan_slots": "재고파악",
+    "plan": "순서 계획",
+    "home": "HOME 복귀",
+}
+
+#: 결과 코드 → 원인 한 문장. 뜻은 ResultCode.msg 의 코드 설명과 같다 (D07 3절)
+CODE_TEXT: dict[int, str] = {
+    ResultCode.BLOCK_NOT_FOUND: "자리에서 블록을 찾지 못했습니다",
+    ResultCode.BLOCK_NOT_GRASPABLE: "블록이 기울었거나 손가락이 들어갈 틈이 없습니다",
+    ResultCode.EMPTY_GRASP: "집었는데 빈손입니다",
+    ResultCode.GRASP_WIDTH_ABNORMAL: "그리퍼 폭이 이상합니다 (비스듬히 잡음, 두 개를 잡음)",
+    ResultCode.DROPPED_BACK_IN_SLOT: "들다가 놓쳐 블록이 자리에 그대로 있습니다",
+    ResultCode.HELD_BLOCK_MISMATCH: "든 블록의 색·크기가 주문과 다릅니다",
+    ResultCode.INSERT_NOT_SEATED: "블록이 덜 끼워졌습니다",
+    ResultCode.WRONG_BLOCK_IN_HOLE: "구멍에 다른 색·크기의 블록이 들어 있습니다",
+    ResultCode.HOLE_EMPTY: "구멍이 비어 있습니다",
+    ResultCode.SLOT_STOCK_MISMATCH: "자리에 다른 품목이 쌓여 있습니다",
+    ResultCode.PROTECTIVE_STOP: "충돌을 감지해 로봇이 보호 정지했습니다",
+    ResultCode.DROPPED_UNKNOWN: "블록이 어디에 있는지 모릅니다 (낙하, 놓았는데 구멍이 빔)",
+    ResultCode.BOX_PROBLEM: "상자가 없거나 어긋났거나 종류가 다릅니다",
+    ResultCode.EXTRA_BLOCK_ON_BOX: "포장 위에 집을 수 없는 블록이 남아 있습니다",
+    ResultCode.NODE_TIMEOUT: "노드 응답이 없거나 통신이 끊겼습니다",
+    ResultCode.ROBOT_FAULT: "로봇 오류 또는 비상정지입니다",
+    ResultCode.MOTION_FAILED: "이동 명령이 실패했습니다 (도달 불가 포함)",
+    ResultCode.CANCELED: "동작이 취소됐습니다",
+    ResultCode.SOFT_ESTOP: "화면 E-STOP으로 로봇을 멈췄습니다",
+    ResultCode.CALIBRATION_ERROR: "보정 점검에 실패했습니다 (기준 마커 없음, Hand-Eye 오차 초과)",
+    ResultCode.OUT_OF_STOCK: "자리가 비었습니다",
+}
+
+
+@dataclass(frozen=True)
+class PromptText:
+    """버튼 창 문장 세 줄 (D11 6.3)."""
+
+    #: 첫째 줄: 어디서 멈췄는지 (구멍·품목·단계·시도 수)
+    where: str
+    #: 둘째 줄: 원인과 사례·코드
+    cause: str
+    #: 셋째 줄: 관리자가 할 일과 버튼의 뜻
+    todo: str
+
+    @property  # @property: 괄호 없이 text.window 처럼 읽게 해 준다.
+    def window(self) -> str:
+        """OperatorPrompt.text 에 넣을 세 줄 (줄바꿈으로 나눈다)."""
+        return f"{self.where}\n{self.cause}\n{self.todo}"
+
+    @property
+    def line(self) -> str:
+        """TaskState.text 와 TaskEvent.text 에 넣을 한 줄 (첫째·둘째 줄)."""
+        return f"{self.where} — {self.cause}"
+
+
+def build_text(
+    *,
+    situation: str,
+    code: int,
+    case_id: str = "",
+    step: str = "",
+    hole_index: int | None = None,
+    item_name: str = "",
+    attempt: int = 0,
+    attempt_limit: int = 0,
+    detail: str = "",
+) -> PromptText:
+    """버튼 창에 보일 문장 세 줄을 만든다. 상태를 바꾸지 않는다.
+
+    [호출] node.py 가 버튼 창을 열 때 (정지, 보충 대기, 화면 E-STOP 해제 뒤 다시 열 때)
+    [인자] situation: SIT_* (셋째 줄의 버튼 설명을 고른다)
+           code: 멈춘 원인 (ResultCode), case_id: 사례 번호. 없으면 ""
+           step: 멈춘 단계 이름 (order.STEP_* 또는 node.py 의 STAGE_*). 모르면 ""
+           hole_index: 구멍 작업 중이면 구멍 번호, 아니면 None
+           item_name: 그 구멍의 상품 이름 (products.yaml name)
+           attempt, attempt_limit: 지금 시도 번호와 그 구멍의 시도 한도. 0 이면 적지 않는다
+           detail: 원인 뒤에 덧붙일 말. 예: 닿지 않는 목표 목록, 빈 자리 번호
+    [반환] PromptText
+    [순서] 1) 어디서 2) 원인과 사례·코드 3) 할 일
+    """
+    # 1) 어디서: 구멍 작업 중이면 구멍·품목부터, 아니면 단계만 적는다
+    parts: list[str] = []
+    if hole_index is not None:
+        parts.append(f"구멍 {hole_index}")
+        if item_name:
+            parts.append(item_name)
+    if step:
+        label = STEP_LABELS.get(step)
+        parts.append(f"단계 {label}({step})" if label else f"단계 {step}")
+    if attempt > 0:
+        parts.append(f"시도 {attempt}/{attempt_limit}" if attempt_limit > 0 else f"시도 {attempt}")
+    where = " · ".join(parts) if parts else "셀"
+
+    # 2) 원인: 문장 + (사례, 코드 숫자와 이름). 표에 없는 코드는 '모르는 코드'로 적는다
+    try:
+        name = ResultCode(code).name
+    except ValueError:
+        name = "UNKNOWN"
+    reason = CODE_TEXT.get(int(code), "모르는 결과 코드입니다")
+    tag = f"{case_id}, {int(code)} {name}" if case_id else f"{int(code)} {name}"
+    cause = f"원인: {reason} ({tag})"
+    if detail:
+        cause += f" — {detail}"
+
+    # 3) 할 일: 누르기 전에 할 일 + 버튼마다 [화면 이름] 뜻
+    todo = "할 일: " + _TODO_LEAD.get(situation, _TODO_DEFAULT)
+    hints = [
+        f"[{BUTTON_LABELS[cmd]}] {_SITUATION_HINTS.get((situation, cmd), BUTTON_HINTS[cmd])}"
+        for cmd in ALLOWED[situation]
+    ]
+    if hints:
+        todo += " " + " · ".join(hints)
+    return PromptText(where=where, cause=cause, todo=todo)
 
 
 @dataclass(frozen=True)

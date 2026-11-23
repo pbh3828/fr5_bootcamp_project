@@ -165,6 +165,88 @@ def test_pt7_soft_estop_prompt_has_reset_only():
     assert prompt.ALLOWED[prompt.SIT_AFTER_RESET] == ("RETRY", "NEXT", "ABORT")
 
 
+def test_pt7_restock_prompt_has_restock_done_and_abort():
+    """PT-7: 보충 창은 보충 완료와 주문 중단 두 개이고 사람 확인 체크가 필요하다 (11/23 확정)."""
+    book = prompt.PromptBook()
+    spec = book.open(
+        situation=prompt.SIT_RESTOCK,
+        code=301,
+        case_id="P1",
+        text="",
+        order_id="ORD-0007",
+        order_prompt_no=1,
+    )
+    assert spec.allowed == ("RESTOCK_DONE", "ABORT")
+    assert spec.need_area_clear_check
+    assert _press(book, prompt_id="ORD-0007-P1", command="ABORT") == ResultCode.OK
+    assert _press(book, prompt_id="ORD-0007-P1", command="RETRY") == ResultCode.NOT_ALLOWED_NOW
+
+
+def test_pt7_every_prompt_has_at_most_four_buttons():
+    """PT-7: 어느 상황이든 한 창의 버튼은 4개 이하다 (D07 6.5, 11/23 확정)."""
+    for situation, allowed in prompt.ALLOWED.items():
+        assert len(allowed) <= 4, situation
+        assert len(set(allowed)) == len(allowed), situation
+
+
+# ---------------- 창 문장 세 줄 (D11 6.3) ----------------
+def test_prompt_text_has_three_lines_for_hole_halt():
+    """창 문장은 1) 구멍·품목·단계·시도 2) 원인과 사례·코드 3) 할 일 세 줄이다."""
+    text = prompt.build_text(
+        situation=prompt.SIT_HOLE_HALT,
+        code=203,
+        case_id="T3",
+        step="transit_check",
+        hole_index=4,
+        item_name="1x1 주황",
+        attempt=2,
+        attempt_limit=3,
+    )
+    lines = text.window.split("\n")
+    assert len(lines) == 3
+    assert lines[0] == "구멍 4 · 1x1 주황 · 단계 이송 확인(transit_check) · 시도 2/3"
+    assert lines[1].startswith("원인: ") and "(T3, 203 DROPPED_UNKNOWN)" in lines[1]
+    # 셋째 줄에는 그 창의 버튼이 모두 화면 이름으로 나온다
+    for label in ("재시도", "다음으로 건너뛰기", "확인 후 계속", "주문 중단"):
+        assert f"[{label}]" in lines[2]
+    assert text.line == f"{lines[0]} — {lines[1]}"
+
+
+def test_prompt_text_names_only_buttons_of_that_prompt():
+    """셋째 줄은 그 상황의 버튼만 말한다. 버튼이 없는 창은 해제 방법만 말한다."""
+    restock = prompt.build_text(
+        situation=prompt.SIT_RESTOCK, code=301, case_id="P1", step="observe_slot", detail="자리 S7"
+    )
+    assert "[보충 완료]" in restock.todo and "[주문 중단]" in restock.todo
+    assert "[재시도]" not in restock.todo
+    assert restock.cause.endswith("— 자리 S7")
+
+    fault = prompt.build_text(situation=prompt.SIT_ROBOT_FAULT, code=207, case_id="X2")
+    assert "[" not in fault.todo and "티칭 펜던트" in fault.todo
+
+    estop = prompt.build_text(situation=prompt.SIT_SOFT_ESTOP, code=210, case_id="X4")
+    assert "[정지 해제]" in estop.todo and "[재시도]" not in estop.todo
+
+
+def test_prompt_text_without_hole_and_with_unknown_code():
+    """구멍이 없는 정지는 단계만 적고, 표에 없는 코드도 문장이 만들어진다."""
+    text = prompt.build_text(situation=prompt.SIT_SELF_CHECK_FAILED, code=211, step="self_check")
+    assert text.where == "단계 자가 점검(self_check)"
+    assert "(211 CALIBRATION_ERROR)" in text.cause
+    unknown = prompt.build_text(situation=prompt.SIT_HOLE_HALT, code=999)
+    assert unknown.where == "셀" and "999 UNKNOWN" in unknown.cause
+
+
+def test_prompt_text_covers_every_halt_code():
+    """정지·보충을 일으킬 수 있는 1xx·2xx·3xx 코드마다 원인 문장이 있다."""
+    for code in ResultCode:
+        if 100 <= code < 400:
+            assert int(code) in prompt.CODE_TEXT, code.name
+    for situation in prompt.ALLOWED:
+        for command in prompt.ALLOWED[situation]:
+            assert command in prompt.BUTTON_LABELS and command in prompt.BUTTON_HINTS
+
+
 # ---------------- 보고서 결과 (D10 8.1) ----------------
 def test_report_result_priority():
     """D10 8.1: ABORTED > FAILED > PARTIAL > COMPLETE 순서로 처음 맞는 것을 고른다."""

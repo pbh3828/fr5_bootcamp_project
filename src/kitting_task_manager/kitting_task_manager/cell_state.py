@@ -9,12 +9,12 @@ cell_state.py
 
 [호출] node.py 가 CellStateMachine 하나를 갖고, 전이가 일어날 때마다
        /task/state 를 발행하고 info 로그를 남긴다 (CONVENTIONS 3절).
-[근거] D06 3.1(상태), 3.2(전이 1~17), D10 3.4, 시험 PT-5
+[근거] D06 3.1(상태), 3.2(전이 1~18), D10 3.4, 시험 PT-5
 [설계서와의 차이]
     1) D06 전이 1의 '시작'을 BOOT 라는 내부 상태로 둔다. TaskState 에 없는 값이라
        /task/state 로는 발행하지 않는다.
     2) D06 표에 없는 전이 세 개를 EXTRA_TRANSITIONS 에 따로 둔다 (모두 제안):
-       재고 스캔 중 정지(D10 6.1), 그 뒤 RETRY·ABORT, 보충 대기 중 ABORT(D06 11절 4번).
+       재고 스캔 중 정지(D10 6.1), 그 뒤 RETRY, 그 뒤 ABORT.
 ==============================================================================
 """
 
@@ -42,7 +42,7 @@ class Event(Enum):
     OP_RETRY = auto()  # 8  관리자 '재시도'
     OP_NEXT = auto()  # 9  관리자 '다음으로 건너뛰기' (구멍을 비우고 다음으로, PARTIAL)
     OP_MANUAL_DONE = auto()  # 10 관리자 '확인 후 계속' (손으로 끼운 뒤 로봇이 확인)
-    OP_ABORT = auto()  # 11 관리자 '주문 중단'
+    OP_ABORT = auto()  # 11, 18 관리자 '주문 중단' (정지 뒤, 보충 대기 중)
     OUT_OF_STOCK = auto()  # 12 3xx 자리가 빔
     OP_RESTOCK_DONE = auto()  # 13 관리자 '보충 완료'
     ORDER_FINISHED = auto()  # 14 모든 구멍 처리와 최종 검사 끝
@@ -56,7 +56,7 @@ class Event(Enum):
 
 S = TaskStateValue  # 아래 표를 짧게 쓰기 위한 별명
 
-#: D06 3.2 전이 1~17. (지금 상태, 사건) → 다음 상태
+#: D06 3.2 전이 1~18. (지금 상태, 사건) → 다음 상태
 TRANSITIONS: dict[tuple[int, Event], int] = {
     (BOOT, Event.STARTUP_READY): S.RUNNING,  # 1  (phase 0)
     (S.RUNNING, Event.SELF_CHECK_PASSED): S.SCANNING_INVENTORY,  # 2
@@ -77,6 +77,8 @@ TRANSITIONS: dict[tuple[int, Event], int] = {
     (S.RUNNING, Event.SOFT_ESTOP): S.WAITING_OPERATOR,  # 16
     (S.SCANNING_INVENTORY, Event.SOFT_ESTOP): S.WAITING_OPERATOR,  # 16 (스캔 중 적용은 제안)
     (S.WAITING_OPERATOR, Event.OP_RESET): S.WAITING_OPERATOR,  # 17
+    # 18: 보충 대기 중 주문 중단. 재고를 끝내 채울 수 없을 때 주문을 끝낸다 (11/23 확정)
+    (S.WAITING_RESTOCK, Event.OP_ABORT): S.ABORTED,
 }
 
 #: D06 표에 없는 전이 (모두 제안). 팀이 정하면 D06 3.2에 번호를 받아 위 표로 옮긴다.
@@ -87,8 +89,6 @@ EXTRA_TRANSITIONS: dict[tuple[int, Event], int] = {
     (S.WAITING_OPERATOR, Event.SCAN_RETRY): S.SCANNING_INVENTORY,
     # 주문이 없는 상황의 ABORT는 IDLE로 돌아간다는 뜻이다 (D10 6.1)
     (S.WAITING_OPERATOR, Event.SCAN_ABORT): S.IDLE,
-    # 보충 대기 중 주문 중단: 재고가 끝내 없을 때 주문을 끝낼 방법 (D06 11절 4번 미정)
-    (S.WAITING_RESTOCK, Event.OP_ABORT): S.ABORTED,
 }
 
 
@@ -110,7 +110,7 @@ class CellStateMachine:
     def __init__(self, allow_extra: bool = True) -> None:
         """
         [인자] allow_extra: 제안 전이(EXTRA_TRANSITIONS)를 받을지. 기본 True.
-               False 로 두면 D06 표의 17개만 받는다 (시험 PT-5 에서 쓴다).
+               False 로 두면 D06 표의 18개만 받는다 (시험 PT-5 에서 쓴다).
         """
         #: 지금 상태. BOOT 또는 TaskStateValue
         self._state: int = BOOT

@@ -39,6 +39,9 @@ HOLE_MANUAL = HoleStatus.MANUAL
 #: 끝내지 못함 (주문 중단, 검사 불합격인 채 종료) (5)
 HOLE_FAILED = HoleStatus.FAILED
 
+#: '처리가 끝난' 구멍의 상태. 이 상태의 구멍은 다시 작업하지 않는다
+HOLE_FINISHED = (HOLE_DONE, HOLE_SKIPPED, HOLE_MANUAL)
+
 # ---------------- HoleTree 단계 이름 (D10 3.3) ----------------
 #: TaskState.step 에 그대로 쓰는 이름이다. AttemptRecord.stage 로는 report.py 가 바꾼다.
 STEP_OBSERVE_SLOT = "observe_slot"  # GoPose(SLOT_VIEW_Sn) → DetectBlock
@@ -141,5 +144,18 @@ class OrderContext:
     @property
     def done_holes(self) -> int:
         """처리가 끝난 구멍 수 (TaskState.done_holes). 건너뜀과 수동도 '끝난 것'으로 센다."""
-        finished = (HOLE_DONE, HOLE_SKIPPED, HOLE_MANUAL)
-        return sum(1 for j in self.holes if j.status in finished)
+        return sum(1 for j in self.holes if j.status in HOLE_FINISHED)
+
+    def fail_unfinished(self) -> list[int]:
+        """끝내지 못한 구멍을 모두 FAILED 로 바꾼다.
+
+        [호출] 주문 중단(ABORT)을 받았을 때 (D06 전이 11·18)
+        [반환] FAILED 로 바꾼 구멍 번호 목록 (hole_index 순서)
+        [주의] DONE·SKIPPED·MANUAL 인 구멍은 그대로 둔다.
+        """
+        failed: list[int] = []
+        for job in self.holes:
+            if job.status not in HOLE_FINISHED and job.status != HOLE_FAILED:
+                job.status = HOLE_FAILED
+                failed.append(job.hole_index)
+        return sorted(failed)
