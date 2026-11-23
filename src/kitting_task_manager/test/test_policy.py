@@ -101,7 +101,7 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
         (101, "reobserve", True, ("reobserve", ())),
         (206, "reobserve", True, ("reobserve", ())),
         (203, "reobserve", False, ("observe_slot", ())),  # 손에 없으면 자리부터
-        # 재관찰이 203인데 블록을 들고 있으면: NG 트레이에 놓고 자리부터 (재관찰을 되풀이하지 않는다)
+        # 재관찰이 203인데 블록을 들고 있으면: NG 트레이에 놓고 자리부터 (재관찰은 되풀이하지 않음)
         (203, "reobserve", True, ("observe_slot", ("PLACE_NG_TRAY",))),
         # '확인 후 계속' 뒤 확인이 불합격이었던 경우
         (107, "manual_check", False, ("place", ("PICK_SOURCE_HOLE",))),  # 빼서 다시 끼움

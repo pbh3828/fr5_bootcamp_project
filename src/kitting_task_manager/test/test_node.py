@@ -277,7 +277,10 @@ def test_unknown_drop_at_reobserve_keeps_holding_and_next_puts_block_in_ng_tray(
 
 
 def test_unknown_drop_at_reobserve_retry_puts_block_in_ng_tray_then_observes_slot(rig):
-    """그때의 RETRY 는 든 블록을 NG 트레이에 놓고 자리 관찰부터 다시 한다 (재관찰을 되풀이하지 않는다)."""
+    """그때의 RETRY 는 든 블록을 NG 트레이에 놓고 자리 관찰부터 다시 한다.
+
+    재관찰을 되풀이하지 않는다 (높이가 그대로라 같은 203이 다시 나온다).
+    """
     _halt_with_two_blocks_gone(rig)
 
     rig.press("RETRY")
