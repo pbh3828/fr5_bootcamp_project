@@ -35,6 +35,8 @@ mode:=fake motion:=fake 에서, B의 진짜 노드가 완성되기 전까지 쓴
   - 관절은 이동 중간을 그리지 않고 도착 자세만 낸다. 티칭 전(null) 자세는 0으로 낸다.
   - CheckReach는 항상 도달 가능으로 답한다 (MoveIt 없음).
   - 실물은 오류 해제를 티칭 펜던트에서 한다. 가짜는 /fake/clear_fault로 흉내 낸다.
+  - Pick(SOURCE_POSE)는 top_pose 의 x, y 로 '상자 위 블록'의 자리 번호를 되찾아 집는다
+    (scenario.box_block_spot_at). 그 위치에 블록이 없거나 누워 있으면 빈손(103)이다 (제안).
 [!] 진짜 kitting_motion, fake_cmd_server와 함께 띄우지 않는다 (D06 9.3).
 ==============================================================================
 """
@@ -72,9 +74,11 @@ from kitting_fake.scenario import (
     OP_PUT_IN_HOLE,
     OP_PUT_IN_NG_TRAY,
     OP_SLOT_LOSE_ONE,
+    OP_TAKE_FROM_BOX,
     OP_TAKE_FROM_HOLE,
     OP_TAKE_FROM_SLOT,
     WorldError,
+    box_block_spot_at,
 )
 from kitting_interfaces.action import GoPose, Pick, Place
 from kitting_interfaces.msg import GripState, ResultCode, RobotStatus
@@ -258,22 +262,41 @@ class FakeMotion(FakeNodeBase):
                     code, force_unverified = self._pick_injected(injection, goal)
             result.code = code
             result.grip = self._grip_msg(force_unverified)
-            where = goal.slot_id if goal.source_type == Pick.Goal.SOURCE_SLOT else goal.hole_index
+            # 로그에 남길 '집은 곳': 자리 번호, 구멍 번호, 또는 자세(SOURCE_POSE)
+            if goal.source_type == Pick.Goal.SOURCE_SLOT:
+                where = goal.slot_id
+            elif goal.source_type == Pick.Goal.SOURCE_POSE:
+                where = f"pose x={goal.top_pose.position.x:.3f} y={goal.top_pose.position.y:.3f}"
+            else:
+                where = goal.hole_index
             self._finish(goal_handle, code, f"Pick({goal.item_code}, {where})")
             return result
         finally:
             self._release_busy()
 
     def _take_block(self, goal: Any) -> int:
-        """자리나 구멍에서 블록을 집어 세계에 반영한다. [반환] 결과 코드"""
+        """자리, 구멍, 또는 상자 위에서 블록을 집어 세계에 반영한다.
+
+        [인자] goal: Pick.Goal. source_type 에 따라 집는 곳이 다르다
+                 SOURCE_SLOT: slot_id 자리의 맨 위 블록
+                 SOURCE_HOLE: hole_index 구멍에 든 블록
+                 SOURCE_POSE: top_pose 위치에 있는 상자 위 블록 (11/23 확정)
+        [반환] OK / 103 EMPTY_GRASP (그곳에 집을 블록이 없음, 누워 있어 집지 못함)
+        """
         try:
             if goal.source_type == Pick.Goal.SOURCE_SLOT:
                 self.change_world(OP_TAKE_FROM_SLOT, slot_id=goal.slot_id)
+            elif goal.source_type == Pick.Goal.SOURCE_POSE:
+                # top_pose 의 x, y 로 상자 위 어느 블록인지 찾는다 (fake_vision 이 낸 가짜 위치).
+                position = goal.top_pose.position
+                spot = box_block_spot_at(self.scenario.box_origin_xyz_m, position.x, position.y)
+                if spot is None:
+                    raise WorldError(f"({position.x:.3f}, {position.y:.3f})에 블록이 없다")
+                self.change_world(OP_TAKE_FROM_BOX, spot=spot)
             else:
-                # TODO(B, C): 구멍이 아닌 위치의 블록(Q5)을 집는 방법은 미정 (D10 11절 3번).
                 self.change_world(OP_TAKE_FROM_HOLE, hole_index=int(goal.hole_index))
         except WorldError as exc:
-            # 빈 자리·빈 구멍에서 집으면 손에 아무것도 없으므로 빈손으로 답한다.
+            # 빈 자리·빈 구멍·빈 위치에서 집으면 손에 아무것도 없으므로 빈손으로 답한다.
             self.get_logger().warn(f"집을 블록이 없음 (103): {exc}")
             return ResultCode.EMPTY_GRASP
         return ResultCode.OK

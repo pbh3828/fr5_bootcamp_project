@@ -20,6 +20,8 @@ A 파트 비전 노드(kitting_vision)를 대신하는 가짜 노드다. mode:=f
 [설계서와의 차이]
   - /vision/debug_image와 Hand-Eye 정적 TF는 내지 않는다 (C가 쓰지 않음).
   - Pose의 방향(orientation)은 단위 쿼터니언으로 둔다. 가짜 모션이 쓰지 않기 때문이다.
+  - InspectBox 의 extra_block_poses 는 가짜 세계의 '상자 위 블록'을 가짜 위치로 낸다
+    (scenario.box_block_xyz). fake_motion 은 그 위치로 어느 블록인지 되찾는다 (제안).
 [!] 진짜 kitting_vision과 함께 띄우지 않는다 (같은 서비스 이름, D06 9.3).
 ==============================================================================
 """
@@ -33,18 +35,29 @@ from geometry_msgs.msg import Pose
 
 from kitting_fake.injector import (
     EFFECT_EXTRA_BLOCK,
+    EFFECT_EXTRA_BLOCK_LYING,
+    EFFECT_HOLE_DROP_GRASPABLE,
+    EFFECT_HOLE_DROP_LYING,
     EFFECT_HOLE_EMPTY,
     EFFECT_HOLE_NOT_SEATED,
     EFFECT_HOLE_WRONG_COLOR,
     EFFECT_HOLE_WRONG_SIZE,
     EFFECT_MISMATCH,
+    TARGET_CHECK_CALIBRATION,
     TARGET_DETECT_BLOCK,
     TARGET_INSPECT_BOX_FULL,
     TARGET_INSPECT_BOX_SINGLE,
     TARGET_LOCATE_BOX,
 )
 from kitting_fake.node_base import FakeNodeBase
-from kitting_fake.scenario import OP_SET_HOLE, WorldError, other_item
+from kitting_fake.scenario import (
+    OP_DROP_FROM_HOLE,
+    OP_PUT_ON_BOX,
+    OP_SET_HOLE,
+    WorldError,
+    box_block_xyz,
+    other_item,
+)
 from kitting_interfaces.msg import HoleInspection, HoleTarget, ResultCode, SlotStock
 from kitting_interfaces.srv import (
     CheckCalibration,
@@ -59,6 +72,9 @@ VIEW_ALL = "SHELF_VIEW_ALL"
 #: CheckCalibration이 돌려주는 가짜 오차. 합격 기준은 3 mm, 2도 (D08 5.1)
 FAKE_POSITION_ERROR_MM = 0.5
 FAKE_ANGLE_ERROR_DEG = 0.2
+#: 보정 점검 실패(주입 CAL)일 때 돌려주는 Hand-Eye 오차 (mm, deg). 가짜 값
+FAKE_BAD_POSITION_ERROR_MM = 9.9
+FAKE_BAD_ANGLE_ERROR_DEG = 3.0
 #: 덜 끼운 블록이 제자리보다 더 솟은 높이 (m). 가짜 값
 NOT_SEATED_EXTRA_M = 0.005
 
@@ -82,12 +98,18 @@ class FakeVision(FakeNodeBase):
     def _on_check_calibration(
         self, request: CheckCalibration.Request, response: CheckCalibration.Response
     ) -> CheckCalibration.Response:
-        """Hand-Eye 오차 확인. 항상 합격 값을 돌려준다.
+        """Hand-Eye 오차 확인. 주입이 없으면 합격 값을 돌려준다.
 
-        [호출] C가 00 자가 점검에서 한 번 (D06 4.1 phase 0)
+        [호출] C가 00 자가 점검에서 한 번 (D06 4.1 phase 0). 점검 실패 뒤 RETRY 때 다시
+        [반환] code: OK / 211 CALIBRATION_ERROR (주입 CAL, SC-08). 실패면 오차도 크게 낸다
         """
-        # TODO(C): 점검 실패(SC-08)를 흉내 내려면 시나리오에 오차 값을 두고 여기서 읽는다.
-        #          실패 코드는 211 CALIBRATION_ERROR 다 (11/23 확정).
+        injection = self.injector.check(TARGET_CHECK_CALIBRATION)
+        if injection is not None:
+            self.get_logger().warn(f"보정 점검: 오류 주입 {injection.case_id} ({injection.code})")
+            response.code = injection.code
+            response.position_error_mm = FAKE_BAD_POSITION_ERROR_MM
+            response.angle_error_deg = FAKE_BAD_ANGLE_ERROR_DEG
+            return response
         response.code = ResultCode.OK
         response.position_error_mm = FAKE_POSITION_ERROR_MM
         response.angle_error_deg = FAKE_ANGLE_ERROR_DEG
@@ -255,7 +277,11 @@ class FakeVision(FakeNodeBase):
         """구멍마다 검사 결과(verdict)를 돌려준다. 판정 순서는 D08 5.5를 따른다.
 
         [호출] C가 끼운 직후 확인(구멍 하나)과 06 품질검사(전체)에서 (D06 4.2, 4.3)
-        [반환] code: OK / 204 BOX_PROBLEM. 구멍별 결과는 holes
+        [반환] code: OK / 204 BOX_PROBLEM. 구멍별 결과는 holes.
+               상자 위에 떨어져 있는 블록은 extra_block_poses 와 extra_block_graspable 로 낸다
+        [순서] 1) 주입이 걸렸으면 세계를 먼저 바꾼다 (구멍을 망가뜨리거나 블록을 상자 위에 둠)
+               2) 구멍마다 세계를 보고 verdict 를 정한다
+               3) 상자 위 블록을 자리 번호 순서로 응답에 싣는다
         """
         skipped = set(request.skipped_holes)
         to_check = [item for item in request.expected if item.hole_index not in skipped]
@@ -275,11 +301,21 @@ class FakeVision(FakeNodeBase):
 
         if injection is not None:
             self.get_logger().warn(f"검사: 오류 주입 {injection.case_id} ({injection.effect})")
-            if injection.effect == EFFECT_EXTRA_BLOCK:
-                # Q5: 포장 위 남는 블록 하나를 상자 원점 위에 둔다 (가짜 위치).
-                origin_x, origin_y, origin_z = self.scenario.box_origin_xyz_m
-                response.extra_block_poses.append(_pose(origin_x, origin_y, origin_z))
-                response.extra_block_graspable.append(True)
+            if injection.effect in (EFFECT_EXTRA_BLOCK, EFFECT_EXTRA_BLOCK_LYING):
+                # Q5: 포장 위에 남는 블록 하나를 둔다. 품목은 아무것이나 (설정의 첫 품목).
+                self._change(
+                    OP_PUT_ON_BOX,
+                    item_code=next(iter(self.cfg.products)),
+                    graspable=injection.effect == EFFECT_EXTRA_BLOCK,
+                )
+            elif injection.effect in (EFFECT_HOLE_DROP_GRASPABLE, EFFECT_HOLE_DROP_LYING):
+                # 끼운 블록이 빠져 상자 위에 떨어져 있다. 구멍은 빈다 (FR-310).
+                if to_check:
+                    self._change(
+                        OP_DROP_FROM_HOLE,
+                        hole_index=to_check[0].hole_index,
+                        graspable=injection.effect == EFFECT_HOLE_DROP_GRASPABLE,
+                    )
             elif to_check:
                 self._spoil_hole(injection.effect, to_check[0].hole_index, to_check[0].item_code)
 
@@ -309,8 +345,25 @@ class FakeVision(FakeNodeBase):
                     else:
                         result.verdict = HoleInspection.VERDICT_OK
                 response.holes.append(result)
+            # 상자 위에 떨어져 있는 블록 (구멍 밖). 위치는 자리 번호로 정한 가짜 값이다.
+            # sorted(..., key=...): 자리 번호가 작은 것부터 싣는다
+            for block in sorted(self.world.on_box, key=lambda b: b.spot):
+                x, y, z = box_block_xyz(self.scenario.box_origin_xyz_m, block.spot)
+                response.extra_block_poses.append(_pose(x, y, z))
+                response.extra_block_graspable.append(block.graspable)
         response.code = ResultCode.OK
         return response
+
+    def _change(self, op: str, **kwargs: object) -> None:
+        """세계를 바꾸되, 할 수 없는 동작이면 오류 로그만 남긴다 (검사 오류 주입용).
+
+        [인자] op: scenario.OP_*, kwargs: 그 동작의 인자
+        """
+        # **kwargs: 이름 붙은 인자를 몇 개든 받아 그대로 넘기는 문법
+        try:
+            self.change_world(op, **kwargs)
+        except WorldError as exc:
+            self.get_logger().error(f"검사 주입 실패 ({op}): {exc}")
 
     def _spoil_hole(self, effect: str, hole_index: int, expected_item: str) -> None:
         """검사 오류 주입: 구멍 하나를 불량 상태로 바꾸고 다른 가짜 노드에 알린다.
