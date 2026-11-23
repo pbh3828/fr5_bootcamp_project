@@ -1,0 +1,356 @@
+"""
+==============================================================================
+test_node.py
+node.py 의 흐름(주문 → 정지 → 버튼 → 보고서)을 가짜 셀에 물려 돌려 보는 시험이다.
+
+판단 함수는 test_policy.py 가, 트리 배선은 test_trees.py 가 맡는다. 여기서는 그 둘을
+잇는 node.py 가 상태 전이, 버튼 처리, 기록을 제대로 하는지 본다.
+
+[사용] ROS 환경에서만 돌아간다 (kitting_interfaces 를 빌드하고 source 한 뒤, py_trees 필요):
+         colcon test --packages-select kitting_task_manager
+       ROS나 py_trees 가 없으면 이 파일의 시험은 건너뛴다(skip).
+[주의] 진짜 노드를 하나 만들지만 다른 노드는 띄우지 않는다. 통신은 ros_fakes.py 의 가짜로
+       바꿔 끼우고 tick 을 직접 부른다. 실제 셀과 섞이지 않게 ROS_DOMAIN_ID 를 따로 쓰고
+       이 PC 안에서만 통신하게 한다 (ROS_LOCALHOST_ONLY).
+[!] 건너뛸 때 pytest.importorskip 을 쓰지 않는다 (test_trees.py 머리말 참고).
+[근거] D06 3.2 (전이), 4절 (호출 순서), D07 5.2 (AttemptRecord), 6.5 (버튼 창)
+==============================================================================
+"""
+
+import os
+import shutil
+
+import pytest
+import yaml
+
+from kitting_task_manager.codes import TaskStateValue as S
+
+try:
+    import py_trees  # noqa: F401  (노드를 만들 수 있는지 확인만 한다)
+    import rclpy
+    from py_trees.common import Status
+    from ros_fakes import Deferred, NodeRig
+
+    from kitting_interfaces import msg, srv
+    from kitting_task_manager.tree.behaviours import ActionCall, Blackboard
+
+    MISSING = ""
+except ImportError as exc:  # ROS 없이 돌릴 때
+    MISSING = str(exc)
+
+# pytestmark: 이 파일의 모든 시험에 붙는 표시. 조건이 참이면 시험을 건너뛴다.
+pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"ROS·py_trees 가 필요하다: {MISSING}")
+
+#: 이 시험만 쓰는 ROS 도메인 번호 (실제 셀과 섞이지 않게 한다)
+TEST_DOMAIN_ID = "231"
+
+
+# scope="module": 이 파일의 시험 전체에서 한 번만 준비한다.
+@pytest.fixture(scope="module")
+def ros(tmp_path_factory, config_dir):
+    """rclpy 를 켜고, 저장소 설정의 사본을 노드의 config_dir 파라미터로 넘긴다."""
+    # 1) 설정 사본: 주문 번호 파일(state_file)을 임시 폴더에 두어 홈 폴더를 건드리지 않는다
+    folder = tmp_path_factory.mktemp("config")
+    for name in os.listdir(config_dir):
+        shutil.copy(os.path.join(config_dir, name), folder / name)
+    with open(folder / "task.yaml", encoding="utf-8") as f:
+        task = yaml.safe_load(f)
+    task["state_file"] = str(folder / "state.json")
+    with open(folder / "task.yaml", "w", encoding="utf-8") as f:
+        yaml.safe_dump(task, f, allow_unicode=True)
+    # 2) 다른 ROS 프로그램과 섞이지 않게 한 뒤 rclpy 를 켠다
+    saved = {key: os.environ.get(key) for key in ("ROS_DOMAIN_ID", "ROS_LOCALHOST_ONLY")}
+    os.environ.update(ROS_DOMAIN_ID=TEST_DOMAIN_ID, ROS_LOCALHOST_ONLY="1")
+    rclpy.init(args=["--ros-args", "-p", f"config_dir:={folder}"])
+    yield
+    rclpy.shutdown()
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+
+@pytest.fixture
+def rig(ros):
+    """IDLE 까지 올라온 노드 + 가짜 셀."""
+    rig = NodeRig()
+    rig.boot()
+    yield rig
+    rig.node.destroy_node()
+
+
+def _actions(report):
+    """보고서에서 관리자 버튼이 적힌 기록만 (구멍, 단계, 코드, 버튼) 으로 뽑는다."""
+    return [
+        (a.hole_index, a.stage, a.code, a.operator_action)
+        for a in report.attempts
+        if a.operator_action
+    ]
+
+
+def _estop_when(rig, condition):
+    """condition() 이 참이 되는 순간 화면 E-STOP 을 누르고, RESET 창이 열릴 때까지 돌린다."""
+    assert rig.run_until(condition)
+    rig.cell.soft_estop()
+    assert rig.wait_prompt().allowed == ("RESET",)
+
+
+# ---------------- 도구 확인 ----------------
+def test_normal_order_completes(rig):
+    """정상 주문: 구멍 9개를 끼우고 06 검사를 지나 COMPLETE 보고서를 낸 뒤 IDLE 로 돌아온다."""
+    assert rig.submit().code == 0
+    report = rig.wait_report()
+    rig.settle()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.state == S.IDLE
+    assert len(rig.cell.holes) == 9
+    assert all(accepted for _, _, accepted in rig.cell.goals)  # 거부된 Goal 이 없다
+
+
+# ---------------- 버그 1·2: 정지 해제 뒤 창의 버튼 ----------------
+def test_after_reset_in_inspect_offers_only_retry_and_abort(rig):
+    """06 검사 중 화면 E-STOP → 정지 해제: 그 단계가 처리할 수 있는 RETRY, ABORT 만 보인다."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "inspect" and rig.cell.busy is not None)
+
+    assert rig.press("RESET") == 0
+    assert rig.wait_prompt().allowed == ("RETRY", "ABORT")
+    # NEXT 는 06 정지에서 뜻이 없다. 받지 않고 창을 그대로 둔다 (갇히지 않는다)
+    assert rig.press("NEXT") == 404
+    assert rig.prompt is not None and rig.state == S.WAITING_OPERATOR
+    # RETRY 로 이어 가면 주문이 끝난다
+    assert rig.press("RETRY") == 0
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_after_reset_in_plan_offers_only_retry_and_abort(rig):
+    """04 순서 계획 중 화면 E-STOP → 정지 해제: RETRY, ABORT 만 보인다 (NEXT 없음)."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "plan" and rig.cell.busy is not None)
+
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY", "ABORT")
+    rig.press("RETRY")
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_after_reset_in_hole_offers_retry_next_abort(rig):
+    """05 구멍 작업 중 화면 E-STOP → 정지 해제: RETRY, NEXT, ABORT (D07 6.5)."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "hole" and rig.cell.busy is not None)
+
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY", "NEXT", "ABORT")
+
+
+def test_after_reset_in_self_check_offers_only_retry(ros):
+    """00 자가 점검 중 화면 E-STOP → 정지 해제: RETRY 하나만 보인다."""
+    rig = NodeRig()
+    try:
+        _estop_when(rig, lambda: rig.node._stage == "self_check" and rig.cell.busy is not None)
+        rig.press("RESET")
+        assert rig.wait_prompt().allowed == ("RETRY",)
+        rig.press("RETRY")
+        assert rig.run_until(lambda: rig.state == S.IDLE)
+    finally:
+        rig.node.destroy_node()
+
+
+def test_unhandled_button_reopens_prompt(rig):
+    """멈춘 단계가 처리하지 못하는 버튼이 들어와도 창을 다시 열어 갇히지 않는다."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "inspect" and rig.cell.busy is not None)
+    rig.press("RESET")
+    rig.wait_prompt()
+    # 창 검사를 건너뛰고 버튼 처리에 NEXT 를 직접 넣는다 (창은 닫힌 상태)
+    rig.node._publish_prompt(rig.node.prompts.close())
+    rig.node._apply_command("NEXT")
+
+    assert rig.prompt is not None and rig.prompt.allowed
+    assert rig.state == S.WAITING_OPERATOR
+
+
+# ---------------- 버그 3: HOME 복귀 중에 온 새 주문 ----------------
+def test_new_order_during_home_return_waits_for_home(rig):
+    """주문이 끝난 뒤 HOME 으로 가는 동안 새 주문이 와도 Goal 이 거부되지 않는다."""
+    rig.cell.action_ticks = 4  # HOME 이동이 한참 걸리게 한다
+    rig.submit()
+    rig.wait_report()
+    rig.tick()  # 보고서를 낸 다음 tick 에 HOME 이동이 시작된다
+    assert rig.state == S.IDLE and rig.cell.busy is not None  # HOME 으로 가는 중
+
+    assert rig.submit().code == 0
+    second = rig.wait_report()
+
+    assert second.result == msg.OrderReport.COMPLETE
+    assert all(accepted for _, _, accepted in rig.cell.goals)  # 거부(→ 208)가 없다
+    assert rig.cell.cancels == 0  # HOME 이동을 취소하지 않고 도착을 기다린다
+
+
+def test_scan_request_during_home_return_waits_for_home(rig):
+    """HOME 으로 가는 동안 재고 파악을 눌러도 Goal 이 거부되지 않는다."""
+    rig.cell.action_ticks = 4
+    rig.submit()
+    rig.wait_report()
+    rig.tick()  # 보고서를 낸 다음 tick 에 HOME 이동이 시작된다
+    assert rig.cell.busy is not None
+    request = srv.RequestInventoryScan.Request(area_clear_confirmed=True)
+    response = rig.node._on_request_scan(request, srv.RequestInventoryScan.Response())
+
+    assert response.code == 0
+    assert rig.run_until(lambda: rig.state == S.IDLE and rig.node._tree is None)
+    assert all(accepted for _, _, accepted in rig.cell.goals)
+
+
+# ---------------- 버그 4: 블록을 든 채 하는 자리 재관찰 ----------------
+def test_reobserve_ignores_code_about_next_block(rig):
+    """재관찰에서 '다음 블록이 기울었다'(102)가 와도 높이만 쓰고 이어 간다.
+
+    블록을 든 채 자리 관찰부터 다시 하지 않는다 (다시 하면 든 블록을 떨어뜨린다).
+    """
+    rig.cell.fail["detect_block"] = [0, 102]  # 구멍 0: 자리 관찰은 정상, 재관찰은 102
+    rig.submit()
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    picks = [goal for name, goal, _ in rig.cell.goals if name == "pick"]
+    assert len(picks) == 9  # 구멍마다 한 번씩만 집었다
+    blue = rig.cell._product("S5")  # 구멍 0의 품목 2x2_blue 의 자리
+    assert rig.cell.counts["S5"] == blue.capacity - 1
+    assert rig.node.inventory.record("S5").count == blue.capacity - 1  # 재고도 한 개만 줄었다
+
+
+def test_reobserve_without_height_halts_and_retry_reobserves_again(rig):
+    """재관찰에서 높이를 얻지 못하면(101) 재시도 없이 정지한다. RETRY 는 재관찰부터 다시 한다."""
+    rig.cell.fail["detect_block"] = [0, 101]  # 구멍 0의 재관찰이 '블록을 못 찾음'
+    rig.submit()
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.allowed) == (101, ("RETRY", "NEXT", "MANUAL_DONE", "ABORT"))
+    assert rig.node.bb.order.holding  # 블록은 손에 있다
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    picks = [goal for name, goal, _ in rig.cell.goals if name == "pick"]
+    assert len(picks) == 9  # 다시 집지 않았다
+
+
+# ---------------- 버그 5: 일부 자리만 본 재고파악 ----------------
+def test_partial_scan_does_not_publish_full_scan(rig):
+    """자리 하나만 다시 본 재고파악은 full_scan 을 true 로 발행하지 않는다."""
+    full_before = sum(1 for m in rig.inventories.messages if m.full_scan)
+    assert full_before == 1  # 시작 재고파악(전체)에서 한 번
+    request = srv.RequestInventoryScan.Request(slot_ids=["S1"], area_clear_confirmed=True)
+    response = rig.node._on_request_scan(request, srv.RequestInventoryScan.Response())
+    assert response.code == 0
+    assert rig.run_until(lambda: rig.state == S.IDLE and rig.node._tree is None)
+
+    assert sum(1 for m in rig.inventories.messages if m.full_scan) == full_before
+
+
+def test_full_scan_request_publishes_full_scan_once(rig):
+    """자리를 고르지 않은 재고파악(전체)은 끝날 때 full_scan 을 true 로 한 번 발행한다."""
+    request = srv.RequestInventoryScan.Request(area_clear_confirmed=True)
+    rig.node._on_request_scan(request, srv.RequestInventoryScan.Response())
+    assert rig.run_until(lambda: rig.state == S.IDLE and rig.node._tree is None)
+
+    assert sum(1 for m in rig.inventories.messages if m.full_scan) == 2
+
+
+# ---------------- 버그 6: Goal 수락 전에 멈춘 액션 ----------------
+def test_action_stopped_before_goal_accepted_is_cancelled_on_accept(ros):
+    """Goal 수락을 기다리는 중에 멈춘 액션은, 수락되는 대로 취소를 요청한다."""
+    cancels = []
+    pending = Deferred()  # 아직 수락 응답이 오지 않은 Goal
+    client = type(
+        "Client",
+        (),
+        {"server_is_ready": lambda self: True, "send_goal_async": lambda s, g: pending},
+    )()
+    clock = type("Clock", (), {"now": lambda self: type("T", (), {"nanoseconds": 0})()})()
+    node = type("N", (), {"get_clock": lambda self: clock})()
+    call = ActionCall("GoPose(HOME)", node, Blackboard(cfg=None), client, 60.0, lambda: object())
+
+    call.tick_once()
+    assert call.status == Status.RUNNING
+    call.stop(Status.INVALID)  # 정지: 아직 goal 손잡이가 없다
+    handle = type(
+        "Handle", (), {"accepted": True, "cancel_goal_async": lambda self: cancels.append(1)}
+    )()
+    pending.set(handle)  # 뒤늦게 수락됨
+
+    assert cancels == [1]
+
+
+# ---------------- 버그 7: 관리자 버튼 기록 ----------------
+def test_button_after_estop_is_recorded_on_the_halted_hole(rig):
+    """화면 E-STOP 뒤의 RETRY 는 멈춘 구멍의 기록에 적힌다 (직전 구멍의 성공 기록이 아니다)."""
+    rig.submit()
+    _estop_when(
+        rig,
+        lambda: (
+            rig.node.bb.job is not None
+            and rig.node.bb.job.hole_index == 1
+            and rig.node.bb.step == "pick"
+            and rig.cell.busy is not None
+        ),
+    )
+    rig.press("RESET")
+    rig.wait_prompt()
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert _actions(report) == [(1, "pick", 210, "RETRY")]  # RESET 은 적지 않는다
+
+
+def test_restock_done_is_not_recorded_as_operator_action(rig):
+    """보충 완료는 기록의 operator_action 에 적지 않는다 (D07 5.2).
+
+    적는 버튼은 RETRY, NEXT, ABORT, MANUAL_DONE 넷이다.
+    """
+    rig.cell.counts["S1"] = 0  # 구멍 1의 품목 1x1_yellow 자리가 비어 있다
+    rig.submit()
+    assert rig.wait_prompt().allowed == ("RESTOCK_DONE", "ABORT")
+    rig.cell.counts["S1"] = 4  # 관리자가 채웠다
+    rig.press("RESTOCK_DONE")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert _actions(report) == []
+
+
+def test_button_in_inspect_halt_is_recorded_on_the_failed_hole(rig):
+    """06 정지 창의 버튼은 정지를 일으킨 구멍의 검사 기록에 적힌다."""
+    ok, empty = msg.HoleInspection.VERDICT_OK, msg.HoleInspection.VERDICT_EMPTY
+    rig.cell.verdicts[2] = [ok, empty]  # 구멍 2: 끼운 직후는 합격, 06 검사에서는 비어 있음 (203)
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert (prompt.code, prompt.allowed) == (203, ("RETRY", "MANUAL_DONE", "ABORT"))
+    rig.press("ABORT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert _actions(report) == [(2, "inspect", 203, "ABORT")]
+
+
+# ---------------- 주문 중단 동작이 실패했을 때 ----------------
+def test_abort_motion_failure_reopens_prompt_instead_of_hanging(rig):
+    """주문 중단 뒤 SAFE_LIFT 가 실패해도 창이 다시 열리고, 다시 누르면 보고서가 나온다."""
+    rig.cell.fail["pick"] = [208]  # 구멍 0의 집기가 이동 실패 → 정지
+    rig.submit()
+    assert rig.wait_prompt().code == 208
+    rig.cell.fail["go_pose"] = [208]  # 주문 중단의 첫 동작(SAFE_LIFT)도 실패한다
+    rig.press("ABORT")
+
+    prompt = rig.wait_prompt(max_ticks=200)  # 갇히지 않고 창이 다시 열린다
+    assert prompt.allowed == ("ABORT",)
+    assert rig.state == S.WAITING_OPERATOR
+    rig.press("ABORT")  # 이번에는 SAFE_LIFT 가 된다
+    report = rig.wait_report()
+    rig.settle()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert rig.state == S.IDLE
