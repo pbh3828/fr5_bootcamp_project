@@ -11,6 +11,9 @@ order.py
     1) started_at 은 ROS Time 대신 초(float, ROS 시간)로 둔다. 이 파일이 ROS 없이
        시험되도록 하기 위해서다. 메시지로 바꾸는 일은 node.py 가 한다.
     2) target 은 HoleTarget 메시지를 그대로 담으므로 형식을 Any 로 적었다.
+    3) 단계 이름 "manual_check"(STEP_MANUAL_CHECK)를 더했다. '확인 후 계속' 뒤 로봇의 구멍
+       확인이며 TaskState.step 에 그대로 나간다 (제안).
+    4) HoleJob 에 07 복구용 필드 recovery_base, repair_code 를 더했다 (제안).
 ==============================================================================
 """
 
@@ -53,7 +56,7 @@ STEP_POST_INSERT_CHECK = "post_insert_check"  # GoPose(BOX_VIEW) → InspectBox(
 #: 06 품질검사 (구멍 트리 밖, OrderTree의 Inspect 단계)
 STEP_INSPECT = "inspect"
 #: '확인 후 계속' 뒤 손으로 끼운 구멍을 로봇이 확인하는 단계 (구멍 트리 밖, D06 전이 10)
-#: GoPose(BOX_VIEW) → InspectBox([그 구멍])
+#: GoPose(BOX_VIEW) → InspectBox([그 구멍]). 단계 이름은 제안이다
 STEP_MANUAL_CHECK = "manual_check"
 
 #: HoleTree 의 단계 순서. 재시도는 이 가운데 한 단계부터 다시 시작한다 (D10 5.3)
@@ -151,20 +154,13 @@ class OrderContext:
         """관리자가 손으로 끼운 구멍 번호 목록 (OrderReport.manual_holes)."""
         return [j.hole_index for j in self.holes if j.status == HOLE_MANUAL]
 
-    @property
-    def planned(self) -> bool:
-        """순서 계획(phase 4)을 통과했는지. 통과한 뒤부터 구멍 수와 구멍 상태를 알린다."""
-        return self.phase >= 5
-
     def hole_status_list(self) -> list[int]:
         """TaskState.hole_status 에 넣을 구멍별 상태를 만든다 (D07 5.2, 11/23 확정).
 
         [호출] node.py 가 /task/state 를 발행할 때
-        [반환] hole_index 순서의 HoleStatus 숫자. 길이는 구멍 수와 같다.
-               순서 계획(phase 4)을 통과하기 전이면 빈 리스트
+        [반환] hole_index 순서의 HoleStatus 숫자. 길이는 구멍 수(total_holes)와 같다.
+               주문을 수락한 때부터 채운다 (그때는 모두 PENDING)
         """
-        if not self.planned:
-            return []
         return [int(job.status) for job in sorted(self.holes, key=lambda j: j.hole_index)]
 
     @property
