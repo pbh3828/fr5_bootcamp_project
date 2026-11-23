@@ -202,9 +202,9 @@ INJECTION_TABLE: dict[str, Injection] = {
     "Q6": Injection(
         "Q6", TARGET_INSPECT_BOX_FULL, 204, "", 204, "검사 중 상자 문제"
     ),  # BOX_PROBLEM
-    # ---- 전체 (S1~S4) ----
-    "S1": Injection(
-        "S1",
+    # ---- 전체 (X1~X4) ----
+    "X1": Injection(
+        "X1",
         TARGET_DETECT_BLOCK,
         206,  # NODE_TIMEOUT
         "",
@@ -212,10 +212,10 @@ INJECTION_TABLE: dict[str, Injection] = {
         "노드 무응답 흉내: 실제로 응답을 늦추지 않고 206을 바로 돌려줌",
         assumed=True,
     ),
-    "S2": Injection("S2", TARGET_GO_POSE, 207, EFFECT_FAULT, 207, "로봇 오류"),  # ROBOT_FAULT
-    "S3": Injection("S3", TARGET_GO_POSE, 208, "", 208, "이동 명령 실패"),  # MOTION_FAILED
-    "S4": Injection(
-        "S4",
+    "X2": Injection("X2", TARGET_GO_POSE, 207, EFFECT_FAULT, 207, "로봇 오류"),  # ROBOT_FAULT
+    "X3": Injection("X3", TARGET_GO_POSE, 208, "", 208, "이동 명령 실패"),  # MOTION_FAILED
+    "X4": Injection(
+        "X4",
         TARGET_GO_POSE,
         210,  # SOFT_ESTOP
         EFFECT_SOFT_ESTOP,

@@ -213,7 +213,7 @@ class FakeMotion(FakeNodeBase):
             code = self._precheck()
             injection = self.injector.check(TARGET_GO_POSE) if code == ResultCode.OK else None
             if injection is not None:
-                # S2(207), S3(208), S4(210): 이동을 시작하자마자 실패한 것으로 본다.
+                # X2(207), X3(208), X4(210): 이동을 시작하자마자 실패한 것으로 본다.
                 self._apply_flag_effect(injection)
                 code = injection.code
             if code == ResultCode.OK:

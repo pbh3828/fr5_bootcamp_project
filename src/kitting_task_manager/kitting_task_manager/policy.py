@@ -12,9 +12,9 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
        3) case_id_for: 기록과 화면에 쓸 예외 사례 번호를 찾는다 (D02 7절)
 [근거] D10 5절, D06 5절, D07 3절, FR-501~505, 시험 PT-3·PT-4
 [설계서와의 차이]
-    1) 208 MOTION_FAILED 의 사례를 "S3"으로 돌려준다. D10 5.2는 빈 문자열이지만
-       D02 7절과 D07 8절 5번이 S3을 준다. D10 5.2를 고치는 쪽을 제안한다.
-    2) 210 SOFT_ESTOP 의 사례 "S4"를 더했다 (D02 7절, 11/19 확정. D10 5.2에 없음).
+    1) 208 MOTION_FAILED 의 사례를 "X3"으로 돌려준다. D10 5.2는 빈 문자열이지만
+       D02 7절과 D07 8절 5번이 X3을 준다. D10 5.2를 고치는 쪽을 제안한다.
+    2) 210 SOFT_ESTOP 의 사례 "X4"를 더했다 (D02 7절, 11/19 확정. D10 5.2에 없음).
 ==============================================================================
 """
 
@@ -229,6 +229,7 @@ def judge_final_inspect(verdict: int, hole_status: int) -> int:
 
 
 # ---------------- 예외 사례 번호 (D02 7절, D10 5.2) ----------------
+# 셀 전체에 걸친 사례는 X1~X4 다 (D02 7절, 11/23 확정).
 #: 단계와 관계없이 사례가 하나로 정해진 코드
 _FIXED_CASES: dict[int, str] = {
     ResultCode.BLOCK_NOT_FOUND: "P3",
@@ -240,10 +241,10 @@ _FIXED_CASES: dict[int, str] = {
     ResultCode.HOLE_EMPTY: "Q4",
     ResultCode.SLOT_STOCK_MISMATCH: "P2",
     ResultCode.EXTRA_BLOCK_ON_BOX: "Q5",
-    ResultCode.NODE_TIMEOUT: "S1",
-    ResultCode.ROBOT_FAULT: "S2",
-    ResultCode.MOTION_FAILED: "S3",  # [설계서와의 차이] 1번
-    ResultCode.SOFT_ESTOP: "S4",  # [설계서와의 차이] 2번
+    ResultCode.NODE_TIMEOUT: "X1",
+    ResultCode.ROBOT_FAULT: "X2",
+    ResultCode.MOTION_FAILED: "X3",  # [설계서와의 차이] 1번
+    ResultCode.SOFT_ESTOP: "X4",  # [설계서와의 차이] 2번
     ResultCode.OUT_OF_STOCK: "P1",
 }
 

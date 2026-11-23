@@ -672,14 +672,14 @@ class KittingTaskManager(Node):
 
         if self.machine.state in (S.RUNNING, S.SCANNING_INVENTORY):
             if robot.soft_estop:
-                self._halt(ResultCode.SOFT_ESTOP)  # 전이 16 (S4)
+                self._halt(ResultCode.SOFT_ESTOP)  # 전이 16 (X4)
                 return True
             if robot.estop or robot.fault:
-                self._halt(ResultCode.ROBOT_FAULT)  # 전이 7 (S2)
+                self._halt(ResultCode.ROBOT_FAULT)  # 전이 7 (X2)
                 return True
             lost_for = 0.0 if self._disconnected_since is None else now - self._disconnected_since
             if lost_for > self.cfg.task.robot_disconnect_timeout_s:
-                self._halt(ResultCode.NODE_TIMEOUT)  # 전이 7 (S1)
+                self._halt(ResultCode.NODE_TIMEOUT)  # 전이 7 (X1)
                 return True
 
         # 202·207 뒤 로봇 오류가 풀리면 버튼이 있는 일반 창을 다시 연다 (D10 6.1)
@@ -1133,10 +1133,10 @@ class KittingTaskManager(Node):
         text = "화면에서 E-STOP을 눌러 로봇을 멈췄습니다."
         if result is not None and result.success and self._go(Event.OP_RESET):
             # 성공: 새 창 번호로 일반 버튼 창(재시도, 다음으로 건너뛰기, 주문 중단)을 연다
-            self._open_prompt(prompt.SIT_AFTER_RESET, ResultCode.SOFT_ESTOP, "S4", text)
+            self._open_prompt(prompt.SIT_AFTER_RESET, ResultCode.SOFT_ESTOP, "X4", text)
         else:
             # 실패(로봇 오류·물리 비상정지가 남음): RESET 창을 다시 연다
-            self._open_prompt(prompt.SIT_SOFT_ESTOP, ResultCode.SOFT_ESTOP, "S4", text)
+            self._open_prompt(prompt.SIT_SOFT_ESTOP, ResultCode.SOFT_ESTOP, "X4", text)
 
 
 def main(args: list[str] | None = None) -> None:

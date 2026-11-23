@@ -158,7 +158,7 @@ def test_pt7_second_click_is_rejected_after_close():
 def test_pt7_soft_estop_prompt_has_reset_only():
     """PT-7: 화면 E-STOP 창은 RESET 하나이고 사람 확인 체크가 필요 없다 (11/19 확정)."""
     book = prompt.PromptBook()
-    spec = book.open(situation=prompt.SIT_SOFT_ESTOP, code=210, case_id="S4", text="E-STOP")
+    spec = book.open(situation=prompt.SIT_SOFT_ESTOP, code=210, case_id="X4", text="E-STOP")
     assert spec.prompt_id == "SYS-0001"
     assert spec.allowed == ("RESET",)
     assert not spec.need_area_clear_check

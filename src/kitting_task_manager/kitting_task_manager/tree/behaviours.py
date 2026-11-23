@@ -124,7 +124,7 @@ class ServiceCall(_CallBase):
     def initialise(self) -> None:
         """[호출] 이 행동이 처음 tick 될 때 py_trees 가 한 번 부른다."""
         self._begin()
-        # 서버가 떠 있지 않으면 보내지 않는다. update() 가 206 으로 끝낸다 (S1).
+        # 서버가 떠 있지 않으면 보내지 않는다. update() 가 206 으로 끝낸다 (X1).
         self._future = None
         if self._client.service_is_ready():
             self._future = self._client.call_async(self._make_request())

@@ -33,7 +33,7 @@ ALL_CASES = (
     + ["T1", "T2", "T3", "T4", "T5", "T6"]
     + ["I1", "I2"]
     + ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
-    + ["S1", "S2", "S3", "S4"]
+    + ["X1", "X2", "X3", "X4"]
 )
 
 
@@ -62,9 +62,9 @@ def test_table_covers_all_cases():
         ("T5", TARGET_PLACE, 203),  # DROPPED_UNKNOWN
         ("I2", TARGET_PLACE, 202),  # PROTECTIVE_STOP
         ("Q6", TARGET_INSPECT_BOX_FULL, 204),  # BOX_PROBLEM
-        ("S2", TARGET_GO_POSE, 207),  # ROBOT_FAULT
-        ("S3", TARGET_GO_POSE, 208),  # MOTION_FAILED
-        ("S4", TARGET_GO_POSE, 210),  # SOFT_ESTOP
+        ("X2", TARGET_GO_POSE, 207),  # ROBOT_FAULT
+        ("X3", TARGET_GO_POSE, 208),  # MOTION_FAILED
+        ("X4", TARGET_GO_POSE, 210),  # SOFT_ESTOP
     ],
 )
 def test_direct_codes_match_d07(case_id, target, code):

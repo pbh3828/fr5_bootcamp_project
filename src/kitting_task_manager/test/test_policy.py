@@ -148,10 +148,12 @@ def test_pt4_post_insert_and_final_inspect():
         (203, "post_insert_check", None, ""),
         (204, "", None, "T6"),
         (204, "inspect", None, "Q6"),
-        (206, "pick", None, "S1"),
-        (208, "", None, "S3"),
+        (206, "pick", None, "X1"),
+        (208, "", None, "X3"),
+        (207, "", None, "X2"),
         (209, "", None, ""),
-        (210, "", None, "S4"),
+        (211, "", None, ""),
+        (210, "", None, "X4"),
     ],
 )
 def test_pt4_case_ids(code, step, verdict, case_id):

@@ -44,11 +44,11 @@ class ResultCode(IntEnum):
     DROPPED_UNKNOWN = 203  # T2, T3, T5 위치 모를 낙하
     BOX_PROBLEM = 204  # T6, Q6 상자 없음·어긋남·종류 틀림
     EXTRA_BLOCK_ON_BOX = 205  # Q5 포장 위 남는 블록
-    NODE_TIMEOUT = 206  # S1 노드 무응답, 통신 오류
-    ROBOT_FAULT = 207  # S2 비상정지, 로봇 오류
-    MOTION_FAILED = 208  # S3 이동 실패, 도달 불가
+    NODE_TIMEOUT = 206  # X1 노드 무응답, 통신 오류
+    ROBOT_FAULT = 207  # X2 비상정지, 로봇 오류
+    MOTION_FAILED = 208  # X3 이동 실패, 도달 불가
     CANCELED = 209  # 액션 취소
-    SOFT_ESTOP = 210  # S4 화면 E-STOP (11/19 확정)
+    SOFT_ESTOP = 210  # X4 화면 E-STOP (11/19 확정)
     CALIBRATION_ERROR = 211  # 00 자가 점검: 기준 마커 없음, Hand-Eye 오차 초과 (11/23 확정)
 
     # 3xx 보충 대기: 시도 횟수에 넣지 않음
