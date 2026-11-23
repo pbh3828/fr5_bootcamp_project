@@ -262,6 +262,7 @@ def test_report_stage_mapping():
     assert stage_for("observe_slot") == "detect"
     assert stage_for("reobserve") == "pick"
     assert stage_for("post_insert_check") == "inspect"
+    assert stage_for("manual_check") == "inspect"
 
 
 # ---------------- 설정 읽기 (D10 9.3) ----------------

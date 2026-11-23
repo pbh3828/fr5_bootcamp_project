@@ -29,6 +29,7 @@ from kitting_task_manager.config import TaskConfig
 from kitting_task_manager.order import (
     HOLE_MANUAL,
     STEP_INSPECT,
+    STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
     STEP_PICK,
     STEP_PLACE,
@@ -286,6 +287,26 @@ def judge_post_insert(verdict: int, extra_graspable: Sequence[bool] = ()) -> int
     return ResultCode.OK
 
 
+def judge_manual_check(verdict: int) -> int:
+    """'확인 후 계속' 뒤 확인: 손으로 끼운 구멍의 verdict 를 결과 코드로 바꾼다.
+
+    [호출] MANUAL_DONE 을 받은 뒤 InspectBox([그 구멍]) 의 응답으로 (D06 전이 10, 11/23 확정)
+    [반환] 0 합격 → 그 구멍을 MANUAL 로 두고 다음 구멍으로
+           107 덜 끼움 / 108 다른 색·크기 / 109 비어 있음 → 불합격, 버튼 창을 다시 연다
+    [주의] 불합격이면 자동으로 재시도하지 않는다. 사람이 손댄 구멍이므로 관리자가 고른다.
+           빈 구멍은 109로 본다. 관리자가 끼우지 않고 눌렀다는 것을 알기 때문이다.
+    """
+    if verdict == Verdict.OK:
+        return ResultCode.OK
+    if verdict == Verdict.NOT_SEATED:
+        return ResultCode.INSERT_NOT_SEATED
+    if verdict in (Verdict.WRONG_COLOR, Verdict.WRONG_SIZE):
+        return ResultCode.WRONG_BLOCK_IN_HOLE
+    if verdict == Verdict.EMPTY:
+        return ResultCode.HOLE_EMPTY
+    return ResultCode.DROPPED_UNKNOWN  # 모르는 verdict 는 정지 ('모르면 멈춤')
+
+
 def judge_final_inspect(verdict: int, hole_status: int) -> int:
     """06 품질검사: 구멍 하나의 verdict 를 결과 코드로 바꾼다.
 
@@ -333,6 +354,8 @@ _STEP_CASES: dict[tuple[int, str], str] = {
     (ResultCode.INSERT_NOT_SEATED, STEP_POST_INSERT_CHECK): "I1",
     # 끼운 직후 구멍이 비고 떨어진 블록을 찾은 경우는 D02 7절에 번호가 없다 (Q4는 06 검사)
     (ResultCode.HOLE_EMPTY, STEP_POST_INSERT_CHECK): "",
+    # '확인 후 계속' 뒤 확인에서 빈 구멍: 06 검사의 Q4가 아니다
+    (ResultCode.HOLE_EMPTY, STEP_MANUAL_CHECK): "",
     (ResultCode.INSERT_NOT_SEATED, STEP_INSPECT): "Q3",
     (ResultCode.PROTECTIVE_STOP, STEP_PICK): "P7",
     (ResultCode.PROTECTIVE_STOP, STEP_PLACE): "I2",

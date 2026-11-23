@@ -52,6 +52,9 @@ STEP_PLACE = "place"  # Place(TARGET_HOLE) → 검사 지점 ③
 STEP_POST_INSERT_CHECK = "post_insert_check"  # GoPose(BOX_VIEW) → InspectBox([그 구멍])
 #: 06 품질검사 (구멍 트리 밖, OrderTree의 Inspect 단계)
 STEP_INSPECT = "inspect"
+#: '확인 후 계속' 뒤 손으로 끼운 구멍을 로봇이 확인하는 단계 (구멍 트리 밖, D06 전이 10)
+#: GoPose(BOX_VIEW) → InspectBox([그 구멍])
+STEP_MANUAL_CHECK = "manual_check"
 
 #: HoleTree 의 단계 순서. 재시도는 이 가운데 한 단계부터 다시 시작한다 (D10 5.3)
 HOLE_STEPS = (

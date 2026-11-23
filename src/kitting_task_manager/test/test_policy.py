@@ -89,6 +89,10 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
         (203, "transit_check", False, ("observe_slot", ())),  # 손에 없음 → 자리부터
         (207, "transit_check", True, ("transit_check", ())),  # 들고 있음 → 다시 확인
         (205, "post_insert_check", False, ("observe_slot", ())),
+        # '확인 후 계속' 뒤 확인이 불합격이었던 경우
+        (107, "manual_check", False, ("place", ("PICK_SOURCE_HOLE",))),  # 빼서 다시 끼움
+        (108, "manual_check", False, ("observe_slot", ("PICK_SOURCE_HOLE", "PLACE_NG_TRAY"))),
+        (109, "manual_check", False, ("observe_slot", ())),  # 비어 있음 → 자리에서 새로
     ],
 )
 def test_pt3_resume_point_after_operator_retry(halt_code, halt_step, holding, expected):
@@ -167,6 +171,17 @@ def test_pt4_post_insert_and_final_inspect():
     assert policy.judge_final_inspect(V.SKIPPED, HOLE_SKIPPED) == RC.OK
 
 
+def test_pt4_manual_check_after_manual_done():
+    """PT-4: '확인 후 계속' 뒤 확인은 합격(0)이 아니면 107·108·109로 불합격이다 (D06 전이 10)."""
+    assert policy.judge_manual_check(V.OK) == RC.OK
+    assert policy.judge_manual_check(V.NOT_SEATED) == 107
+    assert policy.judge_manual_check(V.WRONG_COLOR) == 108
+    assert policy.judge_manual_check(V.WRONG_SIZE) == 108
+    assert policy.judge_manual_check(V.EMPTY) == 109
+    assert policy.judge_manual_check(V.SKIPPED) == 203  # 올 수 없는 값은 정지
+    assert policy.judge_manual_check(99) == 203
+
+
 @pytest.mark.parametrize(
     "graspable, expected",
     [
@@ -215,6 +230,8 @@ def test_pt4_extra_block_flags_and_first_graspable():
         (203, "post_insert_check", None, ""),
         (109, "post_insert_check", None, ""),  # 떨어진 블록을 찾은 빈 구멍: D02에 번호 없음
         (109, "inspect", None, "Q4"),
+        (109, "manual_check", None, ""),  # '확인 후 계속' 뒤 확인: D02에 번호 없음
+        (107, "manual_check", None, ""),
         (205, "post_insert_check", None, "Q5"),
         (204, "", None, "T6"),
         (204, "inspect", None, "Q6"),

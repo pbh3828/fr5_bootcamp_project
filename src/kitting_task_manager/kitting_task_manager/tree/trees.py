@@ -7,6 +7,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
     build_scan_*_tree       재고파악 (전체 관찰 → UNKNOWN 자리만 다시 관찰)
     build_plan_tree         04 순서 계획
     build_hole_tree         05 구멍 하나 (자리 관찰 ~ 끼운 직후 확인)
+    build_manual_check_tree '확인 후 계속' 뒤 손으로 끼운 구멍 확인
     build_inspect_tree      06 품질검사
     build_resume_tree       정지 뒤 다시 움직일 때 (SAFE_LIFT 먼저)
     build_home_tree         HOME 복귀
@@ -30,7 +31,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import py_trees
 
@@ -63,6 +64,7 @@ from kitting_task_manager.order import (
     HOLE_SKIPPED,
     HOLE_STEPS,
     STEP_INSPECT,
+    STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
     STEP_PICK,
     STEP_PLACE,
@@ -477,12 +479,16 @@ def _place_in_hole(node: Any, job: HoleJob) -> list[Any]:
     return [_place(node, "Place(TARGET_HOLE)", fill, step=STEP_PLACE)]
 
 
-def _post_insert_check(node: Any, job: HoleJob) -> list[Any]:
-    """7 끼운 직후 확인: GoPose(BOX_VIEW) → InspectBox([그 구멍]).
+def _inspect_one_hole(
+    node: Any, job: HoleJob, step: str, judge: Callable[[Any], int]
+) -> list[Any]:
+    """구멍 하나를 검사하는 행동 묶음: GoPose(BOX_VIEW) → InspectBox([그 구멍]).
 
-    [반환] 행동 목록. 실패 코드는 policy.judge_post_insert 가 정한다:
-           107 덜 끼움 / 108 다른 블록 / 구멍이 비었으면 109(떨어진 블록을 집을 수 있음),
-           205(집을 수 없음), 203(블록을 찾지 못함)
+    [호출] 끼운 직후 확인(_post_insert_check)과 '확인 후 계속' 뒤 확인(build_manual_check_tree)
+    [인자] step: 이 묶음이 도는 동안의 단계 이름 (TaskState.step)
+           judge: 검사 응답을 받아 결과 코드를 돌려주는 함수. 그 구멍의 verdict 는
+                  job.verdict 와 블랙보드 last_verdict 에 먼저 적어 둔 뒤에 부른다
+    [반환] 행동 목록
     """
     bb = node.bb
 
@@ -500,24 +506,53 @@ def _post_insert_check(node: Any, job: HoleJob) -> list[Any]:
             return res.code  # 204: 상자가 어긋남 → 정지
         if not res.holes:
             return ResultCode.NODE_TIMEOUT  # 응답이 비어 있으면 판정할 수 없다 ('모르면 멈춤')
-        # 2) 그 구멍의 판정과, 같은 응답에 실린 '상자 위 남는 블록'으로 결과 코드를 정한다
+        # 2) 그 구멍의 판정을 적어 두고, 결과 코드는 judge 가 정한다
         job.verdict = res.holes[0].verdict
         bb.last_verdict = job.verdict
+        return judge(res)
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return [
+        go_pose(node, POSE_BOX_VIEW, step=step),
+        ServiceCall(
+            "InspectBox(구멍)", node, bb, node.cl_inspect_box, timeout, make_request, on_response
+        ),
+    ]
+
+
+def _post_insert_check(node: Any, job: HoleJob) -> list[Any]:
+    """7 끼운 직후 확인: GoPose(BOX_VIEW) → InspectBox([그 구멍]).
+
+    [반환] 행동 목록. 실패 코드는 policy.judge_post_insert 가 정한다:
+           107 덜 끼움 / 108 다른 블록 / 구멍이 비었으면 109(떨어진 블록을 집을 수 있음),
+           205(집을 수 없음), 203(블록을 찾지 못함)
+    """
+    bb = node.bb
+
+    def judge(res: Any) -> int:
+        # 1) 그 구멍의 판정과, 같은 응답에 실린 '상자 위 남는 블록'으로 결과 코드를 정한다
         flags = policy.extra_block_flags(len(res.extra_block_poses), res.extra_block_graspable)
         code = policy.judge_post_insert(job.verdict, flags)
-        # 3) 구멍이 비었고 집을 수 있는 블록이 있으면(109) 그 자세를 적어 둔다.
+        # 2) 구멍이 비었고 집을 수 있는 블록이 있으면(109) 그 자세를 적어 둔다.
         #    재시도 전 동작 Pick(SOURCE_POSE) 가 이 자세로 집는다 (FR-310).
         if code == ResultCode.HOLE_EMPTY:
             bb.data["extra_block_pose"] = res.extra_block_poses[policy.first_graspable(flags)]
         return code
 
-    timeout = node.cfg.task.timeouts.vision_s
-    return [
-        go_pose(node, POSE_BOX_VIEW, step=STEP_POST_INSERT_CHECK),
-        ServiceCall(
-            "InspectBox(구멍)", node, bb, node.cl_inspect_box, timeout, make_request, on_response
-        ),
-    ]
+    return _inspect_one_hole(node, job, STEP_POST_INSERT_CHECK, judge)
+
+
+def build_manual_check_tree(node: Any, job: HoleJob) -> py_trees.composites.Sequence:
+    """'확인 후 계속' 뒤 확인 트리: GoPose(BOX_VIEW) → InspectBox([그 구멍]).
+
+    [호출] node.py 가 MANUAL_DONE 을 받고 SAFE_LIFT(와 NG 트레이 놓기)를 마친 뒤 (D06 전이 10)
+    [반환] 합격이면 SUCCESS. 불합격이면 FAILURE 이고 코드는 policy.judge_manual_check 가 정한다
+           (107 덜 끼움 / 108 다른 블록 / 109 비어 있음)
+    """
+    children = _inspect_one_hole(
+        node, job, STEP_MANUAL_CHECK, lambda res: policy.judge_manual_check(job.verdict)
+    )
+    return _seq(f"ManualCheck({job.hole_index})", children)
 
 
 def _pre_action(node: Any, job: HoleJob, action: str) -> Any:

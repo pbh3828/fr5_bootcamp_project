@@ -116,6 +116,7 @@ STEP_LABELS: dict[str, str] = {
     "transit_check": "이송 확인",
     "place": "끼우기",
     "post_insert_check": "끼운 직후 확인",
+    "manual_check": "손으로 끼운 뒤 확인",
     "inspect": "품질검사",
     "self_check": "자가 점검",
     "scan_overview": "재고파악",

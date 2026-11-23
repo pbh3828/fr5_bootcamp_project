@@ -35,8 +35,8 @@ node.py
 [!] C는 로봇을 직접 움직이지 않는다. B의 액션과 서비스만 부른다 (D05 3절).
 [설계서와의 차이]
     1) 주문 트리를 Plan·Hole·Inspect 토막으로 나눠 이 파일이 차례로 돌린다 (trees.py 참고).
-    2) 뼈대 단계라 아직 없는 것: 07 복구 순서(D10 5.4의 3·4번), MANUAL_DONE 뒤 그 구멍
-       확인(D10 6.3), 204 뒤 LocateBox 다시 하기(D10 6.4의 2번). TODO(C)로 표시했다.
+    2) 뼈대 단계라 아직 없는 것: 07 복구 순서(D10 5.4의 3·4번), 204 뒤 LocateBox 다시
+       하기(D10 6.4의 2번). TODO(C)로 표시했다.
 ==============================================================================
 """
 
@@ -117,6 +117,7 @@ STAGE_SCAN_OVERVIEW = "scan_overview"  # 재고파악 1단계: 전체 관찰
 STAGE_SCAN_SLOTS = "scan_slots"  # 재고파악 2단계: 자리별 관찰
 STAGE_PLAN = "plan"  # 04 순서 계획
 STAGE_HOLE = "hole"  # 05 구멍 하나
+STAGE_MANUAL_CHECK = "manual_check"  # '확인 후 계속' 뒤 손으로 끼운 구멍 확인
 STAGE_INSPECT = "inspect"  # 06 품질검사
 STAGE_RESUME = "resume"  # 정지 뒤 SAFE_LIFT 등
 STAGE_HOME = "home"  # HOME 복귀 (결과에 따라 할 일이 없음)
@@ -767,6 +768,8 @@ class KittingTaskManager(Node):
                 self._halt(code, stage)  # 204 상자 문제, 208 도달 불가
         elif stage == STAGE_HOLE:
             self._on_hole_done(ok, code)
+        elif stage == STAGE_MANUAL_CHECK:
+            self._on_manual_check_done(ok, code)
         elif stage == STAGE_INSPECT:
             self._on_inspect_done(ok, code)
         elif stage == STAGE_RESUME:
@@ -858,6 +861,35 @@ class KittingTaskManager(Node):
                 case_id=case_id,
             )
             self._start_hole(job, decision.restart_step, decision.pre_actions)
+
+    def _start_manual_check(self, job: HoleJob) -> None:
+        """'확인 후 계속' 뒤 손으로 끼운 구멍을 로봇이 확인하기 시작한다 (D06 전이 10).
+
+        [호출] MANUAL_DONE 을 받고 SAFE_LIFT(와 든 블록을 NG 트레이에 놓기)를 마친 뒤
+        [주의] 확인이 끝날 때까지 구멍 상태는 ACTIVE 로 둔다. 합격해야 MANUAL 이 된다.
+        """
+        self.bb.job = job
+        self.bb.last_verdict = None
+        self._pre_count = 0
+        self._state_text = f"구멍 {job.hole_index}: 손으로 끼운 블록 확인 중"
+        self._start(STAGE_MANUAL_CHECK, trees.build_manual_check_tree(self, job))
+
+    def _on_manual_check_done(self, ok: bool, code: int) -> None:
+        """'확인 후 계속' 뒤 확인이 끝났을 때.
+
+        [순서] 합격: 기록을 남기고 그 구멍을 MANUAL 로 둔 뒤 다음 구멍으로 간다.
+               불합격: 기록을 남기고 버튼 창을 다시 연다 (자동 재시도 없음).
+        """
+        job, step = self.bb.job, self.bb.step
+        if ok:
+            self._record_attempt(job, step, ResultCode.OK, "")
+            job.status = HOLE_MANUAL
+            self.emit_info(f"구멍 {job.hole_index}: 손으로 끼운 블록 확인됨")
+            self._next_hole()
+            return
+        case_id = policy.case_id_for(code, step, self.bb.last_verdict)
+        self._record_attempt(job, step, code, case_id)
+        self._halt(code, STAGE_HOLE)
 
     # @staticmethod: self 를 쓰지 않는 함수. 객체 없이도 부를 수 있다.
     @staticmethod
@@ -1163,10 +1195,9 @@ class KittingTaskManager(Node):
             job.status = HOLE_SKIPPED
             self._resume_then(self._next_hole, to_ng_tray=holding)
         elif command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):  # 전이 10
-            job.status = HOLE_MANUAL
-            # TODO(C): GoPose(BOX_VIEW) 뒤 InspectBox([그 구멍]) 으로 확인하고,
-            #          불합격이면 다시 버튼 창을 연다 (D10 6.3). 지금은 확인 없이 넘어간다.
-            self._resume_then(self._next_hole, to_ng_tray=holding)
+            # SAFE_LIFT → (든 블록은 NG 트레이) → BOX_VIEW 에서 그 구멍을 확인한다.
+            # 합격이면 MANUAL 로 두고 다음 구멍, 불합격이면 버튼 창을 다시 연다.
+            self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
 
     def _abort_done(self) -> None:
         """ABORT 의 로봇 동작이 끝난 뒤: 보고서를 내고 IDLE 로 (전이 11 → 15)."""

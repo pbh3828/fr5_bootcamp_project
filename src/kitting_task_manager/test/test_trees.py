@@ -25,7 +25,13 @@ import pytest
 
 from kitting_task_manager import policy
 from kitting_task_manager.codes import PickSource, PlaceTarget, Verdict
-from kitting_task_manager.order import STEP_PLACE, STEP_POST_INSERT_CHECK, HoleJob, OrderContext
+from kitting_task_manager.order import (
+    STEP_MANUAL_CHECK,
+    STEP_PLACE,
+    STEP_POST_INSERT_CHECK,
+    HoleJob,
+    OrderContext,
+)
 
 # ROS, py_trees, 빌드된 kitting_interfaces 가 모두 있어야 트리를 만들 수 있다.
 try:
@@ -241,3 +247,33 @@ def test_reinsert_picks_dropped_block_by_pose_and_places_in_same_hole(cfg):
     assert place.hole_index == 2
     assert place.target_pose == job.target.pose
     assert rule.restart_step == STEP_PLACE
+
+
+# ---------------- '확인 후 계속' 뒤 확인 (D06 전이 10) ----------------
+@pytest.mark.parametrize(
+    "verdict, expected_status, expected_code",
+    [
+        (Verdict.OK, "SUCCESS", 0),
+        (Verdict.NOT_SEATED, "FAILURE", 107),
+        (Verdict.WRONG_COLOR, "FAILURE", 108),
+        (Verdict.EMPTY, "FAILURE", 109),
+    ],
+)
+def test_manual_check_inspects_only_that_hole(cfg, verdict, expected_status, expected_code):
+    """'확인 후 계속' 뒤: BOX_VIEW 로 가서 그 구멍 하나만 검사하고 합격·불합격을 가른다."""
+    order = _order()
+    job = order.holes[1]
+    # 남는 블록이 보여도 이 확인에서는 집으러 가지 않는다
+    node = _Node(cfg, order, [_inspect({1: verdict}, extra=[(_pose(0.4, 0.0, 0.06), True)])])
+    node.bb.job = job
+
+    status = _run(trees.build_manual_check_tree(node, job))
+
+    assert status.name == expected_status
+    assert node.bb.last_code == expected_code
+    assert node.bb.step == STEP_MANUAL_CHECK
+    assert [goal.pose_name for goal in node.ac_go_pose.goals] == ["BOX_VIEW"]
+    (request,) = node.cl_inspect_box.requests
+    assert [(item.hole_index, item.item_code) for item in request.expected] == [(1, job.item_code)]
+    assert not node.ac_pick.goals and not node.ac_place.goals
+    assert "extra_block_pose" not in node.bb.data
