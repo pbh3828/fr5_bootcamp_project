@@ -6,7 +6,8 @@ scenario.py
 [하는 일]
   - kitting_bringup/fake_scenarios/<이름>.yaml을 읽어 Scenario로 만든다.
   - Scenario와 설정(FakeConfig)으로 가짜 세계(World)를 만든다.
-    World = 자리마다 쌓인 블록, 상자 구멍에 든 블록, 그리퍼가 든 블록, NG 트레이.
+    World = 자리마다 쌓인 블록, 상자 구멍에 든 블록, 상자 위에 떨어진 블록,
+            그리퍼가 든 블록, NG 트레이.
   - 집기·놓기 같은 변화를 World에 적용한다 (take_from_slot, put_in_hole 등).
   - 변화를 이벤트(dict ↔ JSON 문자열)로 바꿔, 가짜 노드끼리 같은 세계를 보게 한다.
 [사용]
@@ -17,6 +18,7 @@ scenario.py
 [근거] D06 9.3 (시나리오 파일: 자리별 블록 더미, 상자 구멍 상태, 주입할 사례와 시점)
 [설계서와의 차이] 세계 이벤트(/fake/world_event)는 설계서에 없는 가짜 전용 통신이다 (제안).
                   fake_motion이 집은 블록을 fake_vision이 다시 보지 않게 하려고 둔다.
+                  상자 위 블록의 가짜 위치(box_block_xyz)는 이 파일이 정한 값이다 (제안).
 ==============================================================================
 """
 
@@ -51,6 +53,19 @@ OP_PUT_IN_NG_TRAY = "put_in_ng_tray"
 OP_DROP_HELD = "drop_held"
 #: 구멍 상태를 직접 정한다 (검사 오류 주입 Q1~Q4, I1). 인자: hole_index, item_code, seated
 OP_SET_HOLE = "set_hole"
+#: 구멍의 블록이 빠져 상자 위에 떨어진다 (끼운 뒤 빈 구멍). 인자: hole_index, graspable
+OP_DROP_FROM_HOLE = "drop_from_hole"
+#: 상자 위에 남는 블록 하나를 둔다 (Q5). 인자: item_code, graspable
+OP_PUT_ON_BOX = "put_on_box"
+#: 상자 위 블록을 집는다 (Pick SOURCE_POSE). 인자: spot
+OP_TAKE_FROM_BOX = "take_from_box"
+
+#: 상자 위 블록을 늘어놓는 가짜 간격 (m). 블록마다 자리 번호(spot)를 받아 이 간격으로 놓인다
+BOX_BLOCK_PITCH_M = 0.03
+#: 상자 위 블록의 윗면이 상자 원점(윗판 마커)보다 높은 정도 (m). 가짜 값
+BOX_BLOCK_TOP_M = 0.02
+#: Pick(SOURCE_POSE)의 top_pose 가 블록 위치와 이 거리 안이면 그 블록으로 본다 (m)
+BOX_BLOCK_MATCH_TOL_M = 0.01
 
 #: 시나리오에 timing이 없을 때 쓰는 가짜 동작 시간 (초). 실제 로봇 시간과 무관하다.
 DEFAULT_TIMING_S = {"go_pose_s": 0.5, "pick_s": 1.0, "place_s": 1.0}
@@ -228,6 +243,19 @@ class HoleState:
 
 
 @dataclass
+class BoxBlock:
+    """상자 위에 떨어져 있는 블록 하나 (구멍에도 자리에도 없는 블록)."""
+
+    #: 품목 코드
+    item_code: str
+    #: 위에서 집을 수 있나. False면 기울었거나 누운 블록이다 (InspectBox 의 extra_block_graspable)
+    graspable: bool
+    #: 상자 위 자리 번호 (0부터). 가짜 위치를 정한다 (box_block_xyz). 블록이 치워져도
+    #: 다른 블록의 번호는 바뀌지 않는다
+    spot: int
+
+
+@dataclass
 class World:
     """가짜 세계 전체. 가짜 노드마다 하나씩 들고, 이벤트로 서로 맞춘다."""
 
@@ -246,6 +274,8 @@ class World:
     ng_tray: list[str] = field(default_factory=list)
     #: 놓쳐서 위치를 모르는 품목들 (T2, T3, T5)
     lost: list[str] = field(default_factory=list)
+    #: 상자 위에 떨어져 있는 블록들 (끼운 뒤 빠진 블록, 06의 남는 블록 Q5)
+    on_box: list[BoxBlock] = field(default_factory=list)
 
     # ---- 자리 ----
 
@@ -324,6 +354,53 @@ class World:
         hole = self._hole(hole_index)
         hole.item_code = item_code
         hole.seated = seated
+
+    # ---- 상자 위 (구멍 밖) ----
+
+    def put_on_box(self, item_code: str, graspable: bool = True) -> int:
+        """상자 위에 블록 하나를 둔다.
+
+        [인자] graspable: 위에서 집을 수 있나
+        [반환] 그 블록이 받은 자리 번호(spot). 비어 있는 가장 작은 번호다
+        """
+        used = {block.spot for block in self.on_box}
+        spot = 0
+        while spot in used:
+            spot += 1
+        self.on_box.append(BoxBlock(item_code, graspable, spot))
+        return spot
+
+    def drop_from_hole(self, hole_index: int, graspable: bool = True) -> int:
+        """구멍에 든 블록이 빠져 상자 위에 떨어진다 (구멍은 빈다).
+
+        [반환] 떨어진 블록의 자리 번호(spot)
+        [예외] WorldError: 없는 구멍, 빈 구멍
+        """
+        hole = self._hole(hole_index)
+        if not hole.item_code:
+            raise WorldError(f"구멍 {hole_index}가 비어 있어 떨어질 블록이 없다")
+        item = hole.item_code
+        hole.item_code = ""
+        hole.seated = True
+        return self.put_on_box(item, graspable)
+
+    def take_from_box(self, spot: int) -> str:
+        """상자 위 블록을 집어 손에 든다 (Pick SOURCE_POSE).
+
+        [인자] spot: 집을 블록의 자리 번호
+        [반환] 집은 품목 코드
+        [예외] WorldError: 그 자리에 블록이 없음, 집을 수 없는 블록, 이미 블록을 들고 있음
+        """
+        if self.held_item:
+            raise WorldError(f"이미 {self.held_item}를 들고 있어 상자 위 블록을 집을 수 없다")
+        for block in self.on_box:
+            if block.spot == spot:
+                if not block.graspable:
+                    raise WorldError(f"상자 위 블록(자리 {spot})은 집을 수 없는 자세다")
+                self.on_box.remove(block)
+                self.held_item = block.item_code
+                return block.item_code
+        raise WorldError(f"상자 위 자리 {spot}에 블록이 없다")
 
     # ---- 손 ----
 
@@ -436,6 +513,37 @@ def other_item(cfg: FakeConfig, item_code: str, same_size: bool) -> str:
     return ""
 
 
+# ---------------- 상자 위 블록의 가짜 위치 ----------------
+
+
+def box_block_xyz(
+    origin_xyz_m: tuple[float, float, float], spot: int
+) -> tuple[float, float, float]:
+    """상자 위 블록의 윗면 중심 위치를 돌려준다 (m, base_link). 가짜 값이다.
+
+    [호출] fake_vision 이 InspectBox 의 extra_block_poses 를 채울 때
+    [인자] origin_xyz_m: 상자 원점(윗판 마커 중심), spot: 블록의 자리 번호 (0부터)
+    [반환] (x, y, z). 원점에서 x 방향으로 BOX_BLOCK_PITCH_M 간격으로 늘어놓는다
+    """
+    x, y, z = origin_xyz_m
+    return (x + BOX_BLOCK_PITCH_M * spot, y, z + BOX_BLOCK_TOP_M)
+
+
+def box_block_spot_at(origin_xyz_m: tuple[float, float, float], x: float, y: float) -> int | None:
+    """위치 (x, y) 가 가리키는 상자 위 자리 번호를 찾는다. box_block_xyz 의 반대다.
+
+    [호출] fake_motion 이 Pick(SOURCE_POSE)의 top_pose 로 어느 블록을 집을지 정할 때
+    [반환] 자리 번호. 어느 자리와도 BOX_BLOCK_MATCH_TOL_M 안에 들지 않으면 None
+    """
+    spot = round((x - origin_xyz_m[0]) / BOX_BLOCK_PITCH_M)
+    if spot < 0:
+        return None
+    want_x, want_y, _ = box_block_xyz(origin_xyz_m, spot)
+    if math.hypot(x - want_x, y - want_y) > BOX_BLOCK_MATCH_TOL_M:
+        return None
+    return spot
+
+
 # ---------------- 세계 이벤트 ----------------
 
 
@@ -490,5 +598,11 @@ def apply_event(world: World, event: dict[str, Any]) -> None:
             str(event.get("item_code", "")),
             bool(event.get("seated", True)),
         )
+    elif op == OP_DROP_FROM_HOLE:
+        world.drop_from_hole(int(event["hole_index"]), bool(event.get("graspable", True)))
+    elif op == OP_PUT_ON_BOX:
+        world.put_on_box(str(event["item_code"]), bool(event.get("graspable", True)))
+    elif op == OP_TAKE_FROM_BOX:
+        world.take_from_box(int(event["spot"]))
     else:
         raise WorldError(f"모르는 세계 이벤트: {op!r}")

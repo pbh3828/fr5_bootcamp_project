@@ -14,13 +14,19 @@ import pytest
 from conftest import SCENARIO_DIR
 
 from kitting_fake.scenario import (
+    BOX_BLOCK_PITCH_M,
+    OP_DROP_FROM_HOLE,
     OP_DROP_HELD,
     OP_PUT_IN_HOLE,
+    OP_PUT_ON_BOX,
     OP_SET_HOLE,
+    OP_TAKE_FROM_BOX,
     OP_TAKE_FROM_SLOT,
     ScenarioError,
     WorldError,
     apply_event,
+    box_block_spot_at,
+    box_block_xyz,
     build_world,
     decode_event,
     encode_event,
@@ -232,7 +238,98 @@ def test_other_item(cfg):
     assert not other.startswith("1x1_")
 
 
+# ---------------- 상자 위에 떨어진 블록 ----------------
+
+
+def test_block_drops_from_hole_onto_box_and_can_be_picked(cfg):
+    """끼운 블록이 빠지면 구멍이 비고 상자 위에 놓인다. 집을 수 있으면 다시 집어 끼운다."""
+    world = build_world(parse_scenario(_basic()), cfg)
+    world.take_from_slot("S1")
+    world.put_in_hole(1)
+
+    spot = world.drop_from_hole(1, graspable=True)
+
+    assert world.holes[1].item_code == ""
+    assert [(b.item_code, b.graspable, b.spot) for b in world.on_box] == [("1x1_yellow", True, 0)]
+    # 상자 위 블록을 집어(SOURCE_POSE) 같은 구멍에 다시 끼운다
+    assert world.take_from_box(spot) == "1x1_yellow"
+    assert world.on_box == [] and world.held_item == "1x1_yellow"
+    world.put_in_hole(1)
+    assert world.holes[1].item_code == "1x1_yellow"
+
+
+def test_block_on_box_that_cannot_be_grasped_stays(cfg):
+    """집을 수 없는 자세의 블록은 집기가 오류이고 상자 위에 그대로 남는다."""
+    world = build_world(parse_scenario(_basic()), cfg)
+    spot = world.put_on_box("1x2_purple", graspable=False)
+    with pytest.raises(WorldError, match="집을 수 없는"):
+        world.take_from_box(spot)
+    assert len(world.on_box) == 1 and world.held_item == ""
+
+
+def test_take_from_box_errors(cfg):
+    """상자 위 블록 집기: 빈 자리, 이미 든 손은 오류다. 빈 구멍에서는 떨어질 블록이 없다."""
+    world = build_world(parse_scenario(_basic()), cfg)
+    with pytest.raises(WorldError, match="블록이 없다"):
+        world.take_from_box(0)
+    with pytest.raises(WorldError, match="떨어질 블록이 없다"):
+        world.drop_from_hole(1)
+    world.put_on_box("1x1_yellow")
+    world.take_from_slot("S2")
+    with pytest.raises(WorldError, match="이미"):
+        world.take_from_box(0)
+
+
+def test_box_block_spots_do_not_shift_when_one_is_removed(cfg):
+    """블록을 하나 치워도 남은 블록의 자리 번호(가짜 위치)는 바뀌지 않는다."""
+    world = build_world(parse_scenario(_basic()), cfg)
+    assert [world.put_on_box("1x1_yellow"), world.put_on_box("1x1_purple")] == [0, 1]
+    world.take_from_box(0)
+    assert [b.spot for b in world.on_box] == [1]
+    # 새 블록은 비어 있는 가장 작은 번호를 받는다
+    world.put_in_ng_tray()
+    assert world.put_on_box("1x1_orange") == 0
+
+
+def test_box_block_pose_and_spot_round_trip():
+    """상자 위 블록의 가짜 위치에서 자리 번호를 되찾는다. 벗어난 위치는 None 이다."""
+    origin = (0.40, 0.00, 0.05)
+    for spot in range(4):
+        x, y, z = box_block_xyz(origin, spot)
+        assert z > origin[2]
+        assert box_block_spot_at(origin, x, y) == spot
+        assert box_block_spot_at(origin, x + 0.004, y - 0.004) == spot  # 조금 어긋나도 찾는다
+    assert box_block_spot_at(origin, origin[0] + BOX_BLOCK_PITCH_M / 2, origin[1]) is None
+    assert box_block_spot_at(origin, origin[0], origin[1] + 0.05) is None
+    assert box_block_spot_at(origin, origin[0] - BOX_BLOCK_PITCH_M, origin[1]) is None
+
+
 # ---------------- 세계 이벤트 ----------------
+
+
+def test_box_block_events_keep_two_worlds_in_sync(cfg):
+    """상자 위 블록의 변화도 이벤트로 보내면 다른 노드의 세계가 같아진다."""
+    scenario = parse_scenario(_basic())
+    vision_world = build_world(scenario, cfg)  # fake_vision의 세계 (검사 주입을 일으킨다)
+    motion_world = build_world(scenario, cfg)  # fake_motion의 세계 (블록을 집는다)
+
+    events = [
+        make_event(OP_TAKE_FROM_SLOT, slot_id="S1"),
+        make_event(OP_PUT_IN_HOLE, hole_index=1, seated=True),
+        make_event(OP_DROP_FROM_HOLE, hole_index=1, graspable=True),
+        make_event(OP_PUT_ON_BOX, item_code="1x2_purple", graspable=False),
+        make_event(OP_TAKE_FROM_BOX, spot=0),
+    ]
+    for event in events:
+        apply_event(vision_world, event)
+        _, received = decode_event(encode_event("fake_vision", event))
+        apply_event(motion_world, received)
+
+    assert motion_world == vision_world
+    assert motion_world.held_item == "1x1_yellow"
+    assert [(b.item_code, b.graspable, b.spot) for b in motion_world.on_box] == [
+        ("1x2_purple", False, 1)
+    ]
 
 
 def test_events_keep_two_worlds_in_sync(cfg):
