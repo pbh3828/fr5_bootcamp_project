@@ -9,8 +9,8 @@ fake_config.py
   - cell.yaml의 null(실측 전 값)은 0.0으로 읽고, 어떤 키였는지 null_keys에 모은다.
     노드는 이 목록을 WARN 로그로 한 번 남긴다.
 [사용] cfg = load_fake_config("<kitting_bringup>/config")
-[설정] products.yaml (D10 9.1, 관리 D), boxes.yaml (D10 9.2, 관리 D),
-       cell.yaml (D09 9.1, 관리 B). 이 모듈은 읽기만 한다.
+[설정] products.yaml (D10 9.1), boxes.yaml (D10 9.2), cell.yaml (D09 9.1).
+       모두 kitting_bringup/config. 이 모듈은 읽기만 한다.
 [근거] D06 6절 (가짜 모드와 실물 모드는 같은 설정 파일), CONVENTIONS 3절 (단위)
 [설계서와의 차이] cell.yaml의 null을 0.0으로 읽는다 (제안).
                   실측 전에도 가짜 모드로 전체 흐름을 돌리기 위해서다.

@@ -3,7 +3,7 @@
 # 셀의 위치와 로봇 동작 값을 정한다: 속도, 도착 기준, tcp, 높이, 이름 붙은 자세,
 # 보관 자리 S1~S9, NG 트레이, 기준 마커, 충돌 물체, MoveIt 확인 기준.
 #
-# 관리: B (임현진)
+# 주로 고치는 파트(문의처): B (임현진)
 # 읽는 노드: kitting_motion(B, 모든 키. kitting_motion/config.py),
 #            kitting_task_manager(C, slots 와 ng_tray), kitting_vision(A, ref_marker 와 slots),
 #            kitting_fake(C, poses_deg·slots·ng_tray·robot.joint_names)
@@ -13,11 +13,13 @@
 # 고치는 절차: 1) 아직 재지 않은 값은 null 로 둔다. 0이나 어림값을 넣지 않는다.
 #                 kitting_motion 은 켜지지만 시작할 때 null 키 목록을 경고로 내고,
 #                 그 값이 필요한 액션은 로봇을 움직이지 않고 208로 끝낸다 (D09 9절).
-#              2) 실물에서 잰 값에는 잰 날짜와 사람을 줄 끝에 남긴다. 값을 바꾸면 이전 값과
-#                 이유도 남긴다. 예: safe_height_m: 0.32   # null → 0.32 (11/24 임현진, 판 윗면 0.12 + 0.20)
+#              2) 값을 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (CONVENTIONS 3절).
+#                 예: # [이력] 11-24 임현진 null → 0.32 (판 윗면 0.12 + 0.20)
+#                     safe_height_m: 0.32
 #              3) 위치 값은 손으로 옮겨 적지 않는다. calib/날짜/cell_points.csv 에 기록하고
 #                 kitting_bringup/scripts/cell_from_points.py 로 계산한다 (D13 8.1).
-#              4) 공용 설정 파일이므로 PR에서 4명 모두에게 알린다 (COMMIT_RULES 2절).
+#              4) 키를 더하거나 빼거나 이름·단위를 바꾸면 PR에서 4명 모두에게 알린다.
+#                 값만 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (COMMIT_RULES 2절, CONVENTIONS 3절).
 #              5) 노드는 시작할 때 한 번 읽는다. 바꾼 값은 노드를 다시 켜야 반영된다.
 # [!] slots, ng_tray, poses_deg 의 구조(키 이름과 값의 꼴)는 C와 가짜 노드가 이미 읽고
 #     있으므로 바꾸지 않는다:

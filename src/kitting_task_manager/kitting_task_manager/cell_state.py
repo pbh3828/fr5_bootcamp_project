@@ -40,8 +40,8 @@ class Event(Enum):
     SCAN_REQUESTED = auto()  # 6  RequestInventoryScan 수락
     HALT = auto()  # 7  2xx, 1xx 시도 소진, 로봇 연결 끊김
     OP_RETRY = auto()  # 8  관리자 '재시도'
-    OP_NEXT = auto()  # 9  관리자 '다음' (범위 미정, D03 9절 2번)
-    OP_MANUAL_DONE = auto()  # 10 관리자 '수동 처리 완료'
+    OP_NEXT = auto()  # 9  관리자 '다음으로 건너뛰기' (구멍을 비우고 다음으로, PARTIAL)
+    OP_MANUAL_DONE = auto()  # 10 관리자 '확인 후 계속' (손으로 끼운 뒤 로봇이 확인)
     OP_ABORT = auto()  # 11 관리자 '주문 중단'
     OUT_OF_STOCK = auto()  # 12 3xx 자리가 빔
     OP_RESTOCK_DONE = auto()  # 13 관리자 '보충 완료'

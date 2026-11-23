@@ -66,7 +66,7 @@ def test_boxes_units_and_order():
     assert basic.hole(0).depth_m == pytest.approx(0.040)
     assert basic.hole(1).seated_top_m == pytest.approx(0.010)
     assert basic.hole(99) is None
-    # PREMIUM 구성: 1x1 3개, 1x2 4개, 2x2 2개 (D07 2절, 제안)
+    # PREMIUM 구성: 1x1 3개, 1x2 4개, 2x2 2개 (D07 2절, 11/23 확정)
     sizes = [h.hole_size for h in boxes["PREMIUM"].holes]
     assert (sizes.count("1x1"), sizes.count("1x2"), sizes.count("2x2")) == (3, 4, 2)
 
@@ -111,7 +111,7 @@ def test_load_missing_folder_is_error(tmp_path):
         load_fake_config(tmp_path)
 
 
-# 실제 설정 파일은 다른 브랜치·다른 파트가 만든다. 아직 없으면 이 시험은 건너뛴다.
+# 설정 파일은 모두 kitting_bringup/config 에 있다. 파일이 없으면 이 시험은 건너뛴다.
 @pytest.mark.skipif(
     not (CONFIG_DIR / "products.yaml").is_file()
     or not (CONFIG_DIR / "boxes.yaml").is_file()

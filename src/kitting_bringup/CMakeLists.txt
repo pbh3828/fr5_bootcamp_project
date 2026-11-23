@@ -17,8 +17,8 @@ find_package(ament_cmake REQUIRED)
 
 # ---------------- 설치할 폴더 ----------------
 # launch         : 실행 파일 (kitting.launch.py)
-# config         : 공용 설정 YAML (파일마다 관리 파트가 다르다. 각 파일 머리말 참고)
-# fake_scenarios : 가짜 노드가 돌려줄 값 (관리 C, D06 9.3)
+# config         : 공용 설정 YAML 8개. 모든 파트가 함께 쓴다 (주로 고치는 파트는 각 파일 머리말)
+# fake_scenarios : 가짜 노드가 돌려줄 값 (주 담당 C, D06 9.3)
 install(
   DIRECTORY launch config fake_scenarios
   DESTINATION share/${PROJECT_NAME}

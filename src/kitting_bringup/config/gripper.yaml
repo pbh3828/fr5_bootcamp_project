@@ -3,18 +3,20 @@
 # 그리퍼(DH-Robotics PGEA-100-40, 스트로크 40 mm)의 명령 값, 파지 판정 기준,
 # 위치 % ↔ 간격 대응표, 확인 시험 V3 결과(verified)를 정한다.
 #
-# 관리: B (임현진)
+# 주로 고치는 파트(문의처): B (임현진)
 # 읽는 노드: kitting_motion(B. kitting_motion/config.py 의 parse_gripper)
 #            launch(kitting_bringup): speed_percent 와 force_percent 를 Command Server 의
 #            파라미터로 넘긴다 (D09 9.2)
 # 단위 규칙: 키 끝에 단위를 붙인다 (_mm, _s, _percent). 읽는 노드가 불러올 때 한 번
 #            SI(m, 초)로 바꾼다 (CONVENTIONS 3절).
-# 고치는 절차: 1) 대응표와 판정 기준은 D13 4절 절차로 잰 값만 넣는다. 잰 날짜와 사람을
-#                 줄 끝에 남기고, 바꾸면 이전 값과 이유도 남긴다.
-#                 예: empty_below_mm: 4.0   # 5.0 → 4.0 (11/22 임현진, 빈손 10번 평균 1.2 mm)
+# 고치는 절차: 1) 대응표와 판정 기준은 D13 4절 절차로 잰 값만 넣는다.
+#                 값을 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (CONVENTIONS 3절).
+#                 예: # [이력] 11-22 임현진 5.0 → 4.0 (빈손 10번 평균 1.2 mm)
+#                     empty_below_mm: 4.0
 #              2) verified 는 확인 시험 V3을 통과했을 때만 true 로 바꾸고 날짜를 적는다.
 #              3) speed_percent, force_percent 를 바꾸면 Command Server 를 다시 켠다.
-#              4) 공용 설정 파일이므로 PR에서 4명 모두에게 알린다 (COMMIT_RULES 2절).
+#              4) 키를 더하거나 빼거나 이름·단위를 바꾸면 PR에서 4명 모두에게 알린다.
+#                 값만 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (COMMIT_RULES 2절, CONVENTIONS 3절).
 #              5) 노드는 시작할 때 한 번 읽는다. 바꾼 값은 노드를 다시 켜야 반영된다.
 # [근거] D09 6절·9.2, D06 6절, D13 4절, D03 V3, D07 5.1 (GripState)
 # [설계서와의 차이] done_grace_s 키를 더했다 (D09 9.2에 없음, 제안). 이유는 그 키 위에 있다.

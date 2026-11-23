@@ -107,7 +107,8 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig) -> Decision:
            2) 3xx 보충 대기는 attempt 를 바꾸지 않는다 (11/18 확정).
            3) 4xx 는 서비스 응답에만 쓰므로 여기로 오지 않는다. 오더라도, 그리고
               모르는 코드도 2xx처럼 정지한다 (제안, '모르면 멈춤').
-           4) 시도 수를 세는 법은 미정이다 (D06 11절 7번). 지금은 구멍마다 최대 3번.
+           4) 시도 수는 구멍마다 센다. 최대 3번 = 첫 시도 1번 + 재시도 2번
+              (11/23 확정, task.yaml attempts).
     """
     if code == ResultCode.OK:
         return Decision(KIND_CONTINUE)

@@ -162,7 +162,7 @@ def build_self_check_tree(node: Any) -> py_trees.composites.Sequence:
     """RobotStatusOk → GetGripState → GoPose(BOX_VIEW) → CheckCalibration.
 
     [주의] 통과 뒤의 시작 재고파악은 node.py 가 전이 2 뒤에 따로 시작한다.
-           CheckCalibration 의 실패 코드는 D07에 없다 (D08의 211은 미정).
+           CheckCalibration 의 실패 코드는 211 CALIBRATION_ERROR 다 (11/23 확정).
     """
     bb = node.bb
 
@@ -587,7 +587,7 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
         req = InspectBox.Request()
         for job in bb.order.holes:
             if job.status == HOLE_SKIPPED:
-                continue  # '다음'으로 건너뛴 구멍은 검사에서 뺀다
+                continue  # '다음으로 건너뛰기'로 건너뛴 구멍은 검사에서 뺀다
             item = OrderItem()
             item.hole_index = job.hole_index
             item.item_code = job.item_code

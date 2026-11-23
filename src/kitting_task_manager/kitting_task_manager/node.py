@@ -1132,7 +1132,7 @@ class KittingTaskManager(Node):
         result, self._reset_future = self._reset_future.result(), None
         text = "화면에서 E-STOP을 눌러 로봇을 멈췄습니다."
         if result is not None and result.success and self._go(Event.OP_RESET):
-            # 성공: 새 창 번호로 일반 버튼 창(재시도, 다음, 주문 중단)을 연다
+            # 성공: 새 창 번호로 일반 버튼 창(재시도, 다음으로 건너뛰기, 주문 중단)을 연다
             self._open_prompt(prompt.SIT_AFTER_RESET, ResultCode.SOFT_ESTOP, "S4", text)
         else:
             # 실패(로봇 오류·물리 비상정지가 남음): RESET 창을 다시 연다

@@ -6,8 +6,8 @@ kitting_bringup/config 의 YAML을 읽어 검사하고, SI 단위로 바꿔 돌�
 노드는 시작할 때 load_config()를 한 번 부르고, 그 뒤로는 여기서 만든 객체만
 읽는다. 실행 중에 YAML을 고쳐도 노드를 다시 켜야 반영된다(D06 6절).
 
-[설정] products.yaml(관리 D), boxes.yaml(관리 D), cell.yaml(관리 B, slots·ng_tray만 읽음),
-       task.yaml(관리 C)
+[설정] kitting_bringup/config 의 products.yaml, boxes.yaml, cell.yaml(slots·ng_tray만 읽음),
+       task.yaml
 [사용] cfg = load_config("/path/to/kitting_bringup/config")
 [근거] D10 9절, D06 6절, CONVENTIONS 3절(설정 키 단위), NFR-08(설정 분리)
 [!] YAML 키는 _mm, _deg, _s 로 끝나고, 이 파일이 읽을 때 한 번만 m, rad, s 로 바꾼다.
@@ -66,7 +66,7 @@ class Product:
     slot_id: str
     #: 자리에 쌓을 수 있는 최대 개수. 1x1·1x2는 4, 2x2는 2
     capacity: int
-    #: 이 개수 이하이면 경고(노랑). 개수 기준은 제안 (D10 7.2, 11절 6번 미정)
+    #: 이 개수 이하이면 경고(노랑). 비율이 아니라 개수 기준이다 (11/23 확정)
     warn_at: int
     #: 이 개수 이하이면 위험(빨강 + 팝업)
     critical_at: int
@@ -139,13 +139,14 @@ class Timeouts:
 class TaskConfig:
     """task.yaml 전체 (D10 9.3)."""
 
-    #: 구멍마다 최대 시도 수 (첫 시도 포함). YAML 키는 attempts. 세는 법은 미정 (D06 11절 7번)
+    #: 구멍마다 최대 시도 수 (첫 시도 포함). YAML 키는 attempts.
+    #: 3 = 첫 시도 1번 + 재시도 2번 (11/23 확정)
     max_attempts: int
     #: 06 품질검사 최대 횟수 (D06 4.3, 11/18 확정: 최대 3번)
     kit_inspections: int
-    #: 끼운 직후 확인을 구멍마다 할지 (D06 11절 5번 미정, 제안: 켬)
+    #: 끼운 직후 확인을 구멍마다 할지 (11/23 확정: 켬)
     post_insert_check: bool
-    #: 이송 중 웹캠(C920) 확인을 쓸지 (D06 11절 6번 미정)
+    #: 이송 중 웹캠(C920) 확인을 쓸지. M3까지 끈다 (11/23 확정)
     use_webcam: bool
     #: 행동 트리 tick 주기 (Hz)
     tick_hz: float
@@ -292,7 +293,7 @@ def parse_boxes(data: Mapping[str, Any]) -> dict[str, BoxSpec]:
 def parse_cell(data: Mapping[str, Any]) -> tuple[dict[str, SlotSpec], NgTray]:
     """cell.yaml에서 C가 쓰는 slots와 ng_tray만 꺼낸다 (D09 9.1).
 
-    [주의] cell.yaml은 B가 관리한다. 자세(poses_deg) 같은 나머지 키는 C가 읽지 않는다.
+    [주의] cell.yaml은 주로 B가 고친다. 자세(poses_deg) 같은 나머지 키는 C가 읽지 않는다.
     """
     slots: dict[str, SlotSpec] = {}
     for slot_id, row in _need(data, "slots", "cell.yaml").items():

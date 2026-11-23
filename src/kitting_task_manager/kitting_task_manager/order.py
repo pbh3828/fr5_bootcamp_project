@@ -30,9 +30,9 @@ HOLE_PENDING = "PENDING"
 HOLE_ACTIVE = "ACTIVE"
 #: 로봇이 끼우고 확인까지 끝냄
 HOLE_DONE = "DONE"
-#: '다음'으로 건너뜀 → 검사 제외, 결과 PARTIAL
+#: '다음으로 건너뛰기'로 건너뜀 → 검사 제외, 결과 PARTIAL
 HOLE_SKIPPED = "SKIPPED"
-#: 관리자가 손으로 끼움 ('수동 처리 완료')
+#: 관리자가 손으로 끼움 ('확인 후 계속')
 HOLE_MANUAL = "MANUAL"
 #: 끝내지 못함 (주문 중단, 검사 불합격인 채 종료)
 HOLE_FAILED = "FAILED"
@@ -128,7 +128,7 @@ class OrderContext:
 
     @property  # @property: 괄호 없이 ctx.skipped_holes 처럼 값처럼 읽게 해 준다.
     def skipped_holes(self) -> list[int]:
-        """'다음'으로 건너뛴 구멍 번호 목록 (OrderReport.skipped_holes)."""
+        """'다음으로 건너뛰기'로 건너뛴 구멍 번호 목록 (OrderReport.skipped_holes)."""
         return [j.hole_index for j in self.holes if j.status == HOLE_SKIPPED]
 
     @property

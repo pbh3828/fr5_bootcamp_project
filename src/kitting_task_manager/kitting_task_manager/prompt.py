@@ -49,9 +49,9 @@ SIT_SELF_CHECK_FAILED = "SELF_CHECK_FAILED"
 #: 재고 스캔 중 정지 (제안)
 SIT_SCAN_HALT = "SCAN_HALT"
 
-#: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, NFR-10 버튼 수는 미정)
-#: [주의] RESTOCK 에 ABORT 를 더할지는 미정이다 (D10 11절 5번). 제안은 '둠'이지만
-#:        정해질 때까지 D10 6.1 표대로 RESTOCK_DONE 하나만 둔다.
+#: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, 11/23 확정)
+#: [주의] 보충 창의 버튼은 RESTOCK_DONE, ABORT 로 11/23 확정됐다 (D07 6.5).
+#:        TODO(C): SIT_RESTOCK 에 CMD_ABORT 를 더한다. 지금은 RESTOCK_DONE 하나만 둔다.
 ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_HOLE_HALT: (CMD_RETRY, CMD_NEXT, CMD_MANUAL_DONE, CMD_ABORT),
     SIT_SOFT_ESTOP: (CMD_RESET,),

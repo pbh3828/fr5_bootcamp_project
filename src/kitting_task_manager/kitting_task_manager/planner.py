@@ -25,7 +25,8 @@ def plan_order(holes: Sequence[HoleJob]) -> list[HoleJob]:
     """구멍마다 rank를 매기고 끼울 차례대로 돌려준다.
 
     [반환] rank 순서로 정렬한 새 리스트. 각 HoleJob.rank 가 채워진다
-    [주의] 재시도, '다음', 수동 처리 완료, 보충 완료 뒤에도 rank는 바꾸지 않는다 (D10 4.3).
+    [주의] 재시도, '다음으로 건너뛰기', '확인 후 계속', 보충 완료 뒤에도 rank는 바꾸지 않는다
+           (D10 4.3).
            그래서 이 함수는 주문마다 한 번만 부른다.
     """
     for job in holes:

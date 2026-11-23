@@ -118,7 +118,7 @@ class Verdict(IntEnum):
     WRONG_SIZE = 2  # Q2
     NOT_SEATED = 3  # Q3
     EMPTY = 4  # Q4
-    SKIPPED = 5  # '다음'으로 건너뛴 구멍 (검사 제외)
+    SKIPPED = 5  # '다음으로 건너뛰기'로 건너뛴 구멍 (검사 제외)
 
 
 # ---------------- 파지 상태 (D07 5.1, msg/GripState.msg) ----------------
@@ -136,7 +136,7 @@ class ReportResult(IntEnum):
     """OrderReport.result 값. 고르는 규칙은 report.py (D10 8.1)."""
 
     COMPLETE = 0
-    PARTIAL = 1  # '다음'으로 건너뛴 구멍 있음
+    PARTIAL = 1  # '다음으로 건너뛰기'로 건너뛴 구멍 있음
     ABORTED = 2
     FAILED = 3
 
@@ -160,9 +160,10 @@ class PlaceTarget(IntEnum):
 # ---------------- 관리자 버튼 (D07 6.4, srv/OperatorCommand.srv) ----------------
 #: 버튼 이름. OperatorPrompt.allowed 와 OperatorCommand.command 에 그대로 쓴다.
 CMD_RETRY = "RETRY"  # 같은 품목을 한 번만 더 (시도 횟수 초기화 안 함)
-CMD_NEXT = "NEXT"  # 현재 품목 포기, 결과 PARTIAL
+CMD_NEXT = "NEXT"  # '다음으로 건너뛰기': 현재 품목 포기, 결과 PARTIAL
 CMD_ABORT = "ABORT"  # 주문 중단
-CMD_MANUAL_DONE = "MANUAL_DONE"  # 관리자가 손으로 끼움
+#: '확인 후 계속': 손으로 끼운 뒤 로봇이 그 구멍을 확인하고 이어 간다
+CMD_MANUAL_DONE = "MANUAL_DONE"
 CMD_RESTOCK_DONE = "RESTOCK_DONE"  # 보충 완료
 CMD_RESET = "RESET"  # 화면 E-STOP 해제 (11/19 확정)
 

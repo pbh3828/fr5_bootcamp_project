@@ -87,7 +87,7 @@ class FakeVision(FakeNodeBase):
         [호출] C가 00 자가 점검에서 한 번 (D06 4.1 phase 0)
         """
         # TODO(C): 점검 실패(SC-08)를 흉내 내려면 시나리오에 오차 값을 두고 여기서 읽는다.
-        #          실패 코드는 D07에 아직 없다 (D08 10절 2번, 211 CALIBRATION_ERROR 제안).
+        #          실패 코드는 211 CALIBRATION_ERROR 다 (11/23 확정).
         response.code = ResultCode.OK
         response.position_error_mm = FAKE_POSITION_ERROR_MM
         response.angle_error_deg = FAKE_ANGLE_ERROR_DEG

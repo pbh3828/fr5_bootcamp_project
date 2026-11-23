@@ -1,7 +1,7 @@
 """
 ==============================================================================
 kitting_fake
-mode:=fake 에서 A·B·W와 Command Server를 대신하는 가짜 노드 패키지다. 관리: C
+mode:=fake 에서 A·B·W와 Command Server를 대신하는 가짜 노드 패키지다. 주 담당: C
 
 [모듈]
   순수 Python (rclpy 없이 pytest로 시험)

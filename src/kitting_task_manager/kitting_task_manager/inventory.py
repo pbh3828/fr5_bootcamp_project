@@ -48,12 +48,12 @@ def count_from_height(
 
 
 def level_for(count: int, warn_at: int, critical_at: int) -> StockLevel:
-    """개수에서 경고 단계를 정한다 (개수 기준은 제안, D10 11절 6번 미정).
+    """개수에서 경고 단계를 정한다 (개수 기준, 11/23 확정).
 
     [반환] count > warn_at → OK, critical_at < count ≤ warn_at → WARN,
            0 < count ≤ critical_at → CRITICAL, 0 → EMPTY
-    [주의] FR-203은 비율(50 %, 20 %)이지만 자리 최대가 4개(2x2는 2개)라 20 %가
-           1개도 되지 않는다. 그래서 products.yaml 의 개수 기준을 쓴다.
+    [주의] 기준은 비율이 아니라 products.yaml 의 개수(warn_at, critical_at)다.
+           자리 최대가 4개(2x2는 2개)라 비율 20 %는 1개도 되지 않기 때문이다.
     """
     if count <= 0:
         return StockLevel.EMPTY
