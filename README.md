@@ -61,7 +61,7 @@ flowchart TB
     end
 
     subgraph PW["W · 담당 D"]
-        web["kitting_webcam<br/>웹캠 영상 발행<br/>이송 중 확인은 🔴 미정"]
+        web["kitting_webcam<br/>웹캠 영상 발행<br/>이송 중 확인은 M3까지 끔"]
     end
 
     subgraph PR["D · 기록"]
@@ -78,7 +78,7 @@ flowchart TB
 
     subgraph COM["공통 패키지"]
         itf["kitting_interfaces<br/>msg 14 · srv 11 · action 3"]
-        bring["kitting_bringup<br/>mode:=real · fake<br/>config YAML 7개"]
+        bring["kitting_bringup<br/>mode:=real · fake<br/>config YAML 8개"]
         fake["kitting_fake<br/>가짜 노드 · 오류 주입"]
     end
 
@@ -121,8 +121,8 @@ flowchart TB
 ```
 
 ## 패키지 구성
-![패키지 구성도](/docs/visuals/MakingRobot_261119_3_structure.png)
-![주문 흐름도](/docs/visuals/MakingRobot_261119_3_flowchart.png)
+![패키지 구성도](/docs/visuals/MakingRobot_261123_structure.png)
+![주문 흐름도](/docs/visuals/MakingRobot_261123_flowchart.png)
 
 추가 작성 예정
 

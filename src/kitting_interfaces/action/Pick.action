@@ -11,7 +11,8 @@
 #        (task.yaml timeouts_s.pick, 제안).
 # [주의] grip.verified가 false면 B는 판정하지 않고 OK에 grip.state = UNKNOWN을 담아
 #        돌려준다. 그때는 C가 자리 재관찰로 판단한다 (D06 4.2).
-# [주의] 구멍이 아닌 위치의 블록(Q5)을 집는 방법은 미정이다 (D10 11절 3번).
+# [주의] 구멍·자리 밖의 블록(Q5, 끼운 뒤 상자 위에 떨어진 블록)은 SOURCE_POSE로 집는다.
+#        집을 수 없으면(기울어짐·누움) C는 205로 멈춘다 (11/23 확정).
 # [!] 상수 숫자와 필드 순서를 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
 # [근거] D07 7절 (11/18 확정), FR-301 ~ FR-304, D02 7절 P5 ~ P7
 # ==============================================================================
@@ -22,6 +23,8 @@
 uint8 SOURCE_SLOT=0
 # 상자 구멍에서 다시 뺀다 (I1, Q1 ~ Q3 복구)
 uint8 SOURCE_HOLE=1
+# 구멍·자리 밖에서 집는다. top_pose만 쓴다 (11/23 확정)
+uint8 SOURCE_POSE=2
 
 # -------- 필드 --------
 # 집는 곳. 위 상수 중 하나
@@ -38,6 +41,7 @@ string item_code
 
 # 집을 블록 윗면 중심의 자세. base_link 기준, 위치 m.
 # SOURCE_SLOT이면 DetectBlock의 top_pose를 그대로 넘긴다
+# SOURCE_POSE면 InspectBox의 extra_block_poses 중 집을 수 있는(graspable) 하나를 넘긴다
 geometry_msgs/Pose top_pose
 
 # 잡을 방향. 단위 rad. 180도 차이 나는 두 방향 중 선택은 B가 한다 (D07 2절 잡는 방향)
