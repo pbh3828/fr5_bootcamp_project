@@ -49,6 +49,7 @@ class ResultCode(IntEnum):
     MOTION_FAILED = 208  # S3 이동 실패, 도달 불가
     CANCELED = 209  # 액션 취소
     SOFT_ESTOP = 210  # S4 화면 E-STOP (11/19 확정)
+    CALIBRATION_ERROR = 211  # 00 자가 점검: 기준 마커 없음, Hand-Eye 오차 초과 (11/23 확정)
 
     # 3xx 보충 대기: 시도 횟수에 넣지 않음
     OUT_OF_STOCK = 301  # P1 자리 비어 있음
@@ -80,6 +81,22 @@ class TaskStateValue(IntEnum):
     SCANNING_INVENTORY = 4
     DONE = 5  # 보고서 발행 뒤 자동으로 IDLE
     ABORTED = 6  # 보고서 발행 뒤 자동으로 IDLE
+
+
+# ---------------- 구멍 상태 (D07 5.2, msg/TaskState.msg 의 HOLE_*) ----------------
+class HoleStatus(IntEnum):
+    """/task/state 의 hole_status 값. 구멍마다 하나다 (11/23 확정).
+
+    C 안에서는 HoleJob.status 에 이 값을 그대로 쓴다. 화면(D)은 이 값으로 상자 그림을 칠한다.
+    [순서] PENDING → ACTIVE → DONE | SKIPPED | MANUAL | FAILED
+    """
+
+    PENDING = 0  # 아직 시작하지 않음
+    ACTIVE = 1  # 지금 작업 중 (재시도, 정지, 보충 대기 중에도 그대로다)
+    DONE = 2  # 로봇이 끼우고 확인까지 끝냄
+    SKIPPED = 3  # '다음으로 건너뛰기'(NEXT)로 비워 둠
+    MANUAL = 4  # '확인 후 계속'(MANUAL_DONE)으로 관리자가 손으로 끼움
+    FAILED = 5  # 주문 중단 등으로 끝내지 못함
 
 
 # ---------------- 이벤트 등급 (D07 5.2, msg/TaskEvent.msg) ----------------
@@ -147,6 +164,7 @@ class PickSource(IntEnum):
 
     SLOT = 0  # 보관 자리에서 집기
     HOLE = 1  # 상자 구멍에서 다시 빼기 (I1, Q1~Q3 복구)
+    POSE = 2  # 구멍·자리 밖의 블록을 top_pose 로 집기 (11/23 확정)
 
 
 class PlaceTarget(IntEnum):

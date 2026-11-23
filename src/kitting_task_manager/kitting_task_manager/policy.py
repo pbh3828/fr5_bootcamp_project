@@ -206,10 +206,10 @@ def judge_post_insert(verdict: int) -> int:
     return ResultCode.OK
 
 
-def judge_final_inspect(verdict: int, hole_status: str) -> int:
+def judge_final_inspect(verdict: int, hole_status: int) -> int:
     """06 품질검사: 구멍 하나의 verdict 를 결과 코드로 바꾼다.
 
-    [인자] hole_status: 그 구멍의 HoleJob.status
+    [인자] hole_status: 그 구멍의 HoleJob.status (order.HOLE_*)
     [반환] 0 / 108 (Q1, Q2) / 107 (Q3) / 109 또는 203 (Q4)
     [주의] 109는 빈 이유를 C가 아는 구멍(손으로 끼운 MANUAL)에만 쓴다. 로봇이 끼운
            구멍(DONE)이 비어 있으면 원인을 모르는 낙하이므로 203으로 정지한다 (제안).

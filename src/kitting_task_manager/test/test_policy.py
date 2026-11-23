@@ -14,7 +14,7 @@ from kitting_task_manager import policy
 from kitting_task_manager.codes import GripStateValue as G
 from kitting_task_manager.codes import ResultCode as RC
 from kitting_task_manager.codes import Verdict as V
-from kitting_task_manager.order import HoleJob
+from kitting_task_manager.order import HOLE_DONE, HOLE_MANUAL, HOLE_SKIPPED, HoleJob
 
 
 def _job(attempt=1, extra=0):
@@ -58,7 +58,7 @@ def test_pt3_halt_when_attempts_used_up(cfg):
     assert policy.decide(103, _job(attempt=limit + 1, extra=1), cfg.task).kind == policy.KIND_HALT
 
 
-@pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 999])
+@pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 999])
 def test_pt3_2xx_and_unknown_halt(cfg, code):
     """PT-3: 2xx와 모르는 코드는 추가 시도 없이 HALT ('모르면 멈춤')."""
     assert policy.decide(code, _job(), cfg.task).kind == policy.KIND_HALT
@@ -119,11 +119,11 @@ def test_pt4_post_insert_and_final_inspect():
     assert policy.judge_post_insert(V.NOT_SEATED) == 107
     assert policy.judge_post_insert(V.EMPTY) == 203
     assert policy.judge_post_insert(V.WRONG_COLOR) == 108
-    assert policy.judge_final_inspect(V.WRONG_SIZE, "DONE") == 108
-    assert policy.judge_final_inspect(V.NOT_SEATED, "DONE") == 107
-    assert policy.judge_final_inspect(V.EMPTY, "MANUAL") == 109  # 빈 이유를 아는 구멍
-    assert policy.judge_final_inspect(V.EMPTY, "DONE") == 203  # 로봇이 끼운 구멍이 빔
-    assert policy.judge_final_inspect(V.SKIPPED, "SKIPPED") == RC.OK
+    assert policy.judge_final_inspect(V.WRONG_SIZE, HOLE_DONE) == 108
+    assert policy.judge_final_inspect(V.NOT_SEATED, HOLE_DONE) == 107
+    assert policy.judge_final_inspect(V.EMPTY, HOLE_MANUAL) == 109  # 빈 이유를 아는 구멍
+    assert policy.judge_final_inspect(V.EMPTY, HOLE_DONE) == 203  # 로봇이 끼운 구멍이 빔
+    assert policy.judge_final_inspect(V.SKIPPED, HOLE_SKIPPED) == RC.OK
 
 
 @pytest.mark.parametrize(

@@ -21,21 +21,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from kitting_task_manager.codes import HoleStatus
 from kitting_task_manager.report import AttemptRecord
 
-# ---------------- 구멍 상태 (D10 3.2 HoleJob.status) ----------------
-#: 아직 시작하지 않음
-HOLE_PENDING = "PENDING"
-#: 지금 작업 중
-HOLE_ACTIVE = "ACTIVE"
-#: 로봇이 끼우고 확인까지 끝냄
-HOLE_DONE = "DONE"
-#: '다음으로 건너뛰기'로 건너뜀 → 검사 제외, 결과 PARTIAL
-HOLE_SKIPPED = "SKIPPED"
-#: 관리자가 손으로 끼움 ('확인 후 계속')
-HOLE_MANUAL = "MANUAL"
-#: 끝내지 못함 (주문 중단, 검사 불합격인 채 종료)
-HOLE_FAILED = "FAILED"
+# ---------------- 구멍 상태 (D10 3.2 HoleJob.status, D07 5.2 hole_status) ----------------
+# 값은 TaskState.msg 의 HOLE_* 숫자와 같다 (codes.HoleStatus). /task/state 에 그대로 싣는다.
+#: 아직 시작하지 않음 (0)
+HOLE_PENDING = HoleStatus.PENDING
+#: 지금 작업 중 (1)
+HOLE_ACTIVE = HoleStatus.ACTIVE
+#: 로봇이 끼우고 확인까지 끝냄 (2)
+HOLE_DONE = HoleStatus.DONE
+#: '다음으로 건너뛰기'로 건너뜀 → 검사 제외, 결과 PARTIAL (3)
+HOLE_SKIPPED = HoleStatus.SKIPPED
+#: 관리자가 손으로 끼움 ('확인 후 계속') (4)
+HOLE_MANUAL = HoleStatus.MANUAL
+#: 끝내지 못함 (주문 중단, 검사 불합격인 채 종료) (5)
+HOLE_FAILED = HoleStatus.FAILED
 
 # ---------------- HoleTree 단계 이름 (D10 3.3) ----------------
 #: TaskState.step 에 그대로 쓰는 이름이다. AttemptRecord.stage 로는 report.py 가 바꾼다.
@@ -79,8 +81,8 @@ class HoleJob:
     attempt: int = 0
     #: 관리자 RETRY로 더 받은 시도 수. 누를 때마다 1 (D10 6.3)
     extra_attempts: int = 0
-    #: HOLE_* 가운데 하나
-    status: str = HOLE_PENDING
+    #: HOLE_* 가운데 하나 (codes.HoleStatus 숫자)
+    status: int = HOLE_PENDING
     #: 마지막 HoleInspection.verdict. 아직 검사하지 않았으면 None
     verdict: int | None = None
 

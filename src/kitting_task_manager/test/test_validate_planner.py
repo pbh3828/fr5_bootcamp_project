@@ -9,6 +9,7 @@ test_validate_planner.py
 """
 
 from kitting_task_manager.codes import ResultCode
+from kitting_task_manager.order import HOLE_DONE, HOLE_SKIPPED
 from kitting_task_manager.planner import order_text, plan_order, remaining_jobs
 from kitting_task_manager.validate import validate_order
 
@@ -119,6 +120,6 @@ def test_pt2_basic_order_follows_hole_index(cfg):
 def test_pt2_remaining_keeps_rank(cfg):
     """PT-2: 끝난 구멍을 빼도 남은 구멍의 순서는 바뀌지 않는다 (D10 4.3)."""
     jobs = plan_order(_check(cfg, PREMIUM_ITEMS).holes)
-    jobs[0].status = "DONE"
-    jobs[3].status = "SKIPPED"
+    jobs[0].status = HOLE_DONE
+    jobs[3].status = HOLE_SKIPPED
     assert [j.hole_index for j in remaining_jobs(jobs)] == [1, 2, 4, 5, 6, 7, 8]
