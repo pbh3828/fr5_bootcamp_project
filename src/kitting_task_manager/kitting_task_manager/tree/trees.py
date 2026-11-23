@@ -27,7 +27,10 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        BOX_VIEW 화면 안에 있어야 하기 때문이다 (D08 5.1).
     3) 07 복구에는 트리를 따로 두지 않는다. node.py 가 고칠 구멍마다 구멍 트리를
        '재시도 전 동작 + 다시 시작할 단계'로 돌린다 (D06 4.3).
-    4) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번).
+    4) Pick(SOURCE_POSE) 의 Goal: 끼운 뒤 떨어진 블록을 다시 집을 때는 item_code 에 그 구멍의
+       품목을 넣고, 06의 남는 블록(Q5)을 치울 때는 품목을 몰라 item_code 를 비운다.
+       두 경우 모두 top_pose 만 채우고 grasp_yaw 는 0으로 둔다 (제안, B 확인 필요).
+    5) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번).
 ==============================================================================
 """
 
@@ -702,7 +705,8 @@ def build_clear_extra_tree(node: Any, poses: Sequence[Any]) -> py_trees.composit
            구멍을 고치고 다시 검사한다.
     [인자] poses: 치울 블록의 윗면 중심 자세 목록 (InspectBox 의 extra_block_poses 에서 고른 것)
     [순서] 블록마다 Pick(SOURCE_POSE, top_pose = 그 자세) → Place(TARGET_NG_TRAY)
-    [주의] 어떤 품목인지 모르므로 item_code 는 비워 둔다. 하나라도 실패하면 그 코드로 끝난다.
+    [주의] 어떤 품목인지 모르므로 item_code 는 비워 둔다 (제안, B 확인 필요).
+           하나라도 실패하면 그 코드로 끝난다.
     """
     children: list[Any] = []
     # enumerate(..., start=1): 순번을 1부터 매긴다 (행동 이름에만 쓴다)

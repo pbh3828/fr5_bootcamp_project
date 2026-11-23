@@ -36,8 +36,20 @@ node.py
 [설계서와의 차이]
     1) 주문 트리를 Plan·Hole·Inspect 토막으로 나눠 이 파일이 차례로 돌린다 (trees.py 참고).
     2) 07 복구는 '불합격 구멍을 PENDING 으로 되돌리고 구멍 트리를 다시 돌리는' 방식이다.
-       고칠 구멍과 정지 여부는 policy.plan_recovery 가 정한다 (D06 4.3, FR-403).
-    3) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
+       그동안 그 구멍의 hole_status 는 PENDING → ACTIVE → DONE 으로 다시 바뀌고 done_holes 가
+       줄어든다. 고칠 구멍과 정지 여부는 policy.plan_recovery 가 정한다 (제안, D06 4.3).
+    3) total_holes 와 hole_status 는 주문을 수락한 때부터 채운다 (수락 직후 모두 PENDING).
+       TaskState.msg 는 total_holes 를 '순서 계획을 통과하면 채운다'고 적었다 (제안).
+    4) 보충 창의 버튼(보충 완료, 주문 중단)은 보충 대기에 들어가며 시작한 HOME 이동이 끝난
+       뒤에 처리한다. 보충 대기 중 주문 중단은 SAFE_LIFT 없이 HOME 에서 보고서를 낸다 (제안).
+    5) 06 정지 창의 RETRY: 검사 한도로 멈췄으면 07 복구부터, 2xx나 검사 실패로 멈췄으면
+       검사부터 다시 한다 (제안).
+    6) 06 정지 창의 MANUAL_DONE: 다시 검사해 합격한 구멍만 MANUAL 로 두고, 불합격인 구멍은
+       FAILED 로 두며 보고서 결과는 FAILED 다 (제안).
+    7) 06에서 주문을 중단하면 마지막 검사에서 불합격인 구멍도 FAILED 로 둔다 (제안).
+    8) '확인 후 계속' 뒤 확인을 마치지 못하고 멈췄을 때(화면 E-STOP 등)의 RETRY 는 그 확인을
+       다시 한다 (제안).
+    9) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
        TODO(C)로 표시했다.
 ==============================================================================
 """
@@ -320,11 +332,10 @@ class KittingTaskManager(Node):
         msg.attempt = job.attempt if job else 0
         msg.max_attempts = self.cfg.task.max_attempts
         msg.done_holes = order.done_holes if order else 0
-        # 구멍 수와 구멍별 상태는 순서 계획(phase 4)을 통과한 뒤에 채운다 (D07 5.2).
-        # hole_status 의 순서는 hole_index, 길이는 total_holes 와 같다.
-        hole_status = order.hole_status_list() if order else []
-        msg.total_holes = len(hole_status)
-        msg.hole_status = hole_status
+        # 구멍 수와 구멍별 상태는 주문을 수락한 때부터 채운다 (수락 직후에는 모두 PENDING).
+        # 주문이 없으면 0과 빈 배열이다. hole_status 의 순서는 hole_index, 길이는 total_holes.
+        msg.total_holes = len(order.holes) if order else 0
+        msg.hole_status = order.hole_status_list() if order else []
         msg.last_code = int(self.bb.last_code)
         msg.text = self._state_text
         self._pub_state.publish(msg)
@@ -895,6 +906,7 @@ class KittingTaskManager(Node):
 
         [호출] MANUAL_DONE 을 받고 SAFE_LIFT(와 든 블록을 NG 트레이에 놓기)를 마친 뒤
         [주의] 확인이 끝날 때까지 구멍 상태는 ACTIVE 로 둔다. 합격해야 MANUAL 이 된다.
+               단계 이름 manual_check 는 제안이다 (TaskState.step 에 나간다).
         """
         self.bb.job = job
         self.bb.last_verdict = None
@@ -1053,7 +1065,7 @@ class KittingTaskManager(Node):
         """07 복구에서 고칠 구멍을 표시하고 첫 구멍부터 고치기 시작한다.
 
         [인자] holes: 고칠 구멍 번호 (hole_index 순서). 비어 있으면 바로 다시 검사한다
-        [순서] 1) 고칠 구멍을 PENDING 으로 되돌리고 고칠 이유(repair_code)를 적는다
+        [순서] 1) 고칠 구멍을 PENDING 으로 되돌리고 고칠 이유(repair_code)를 적는다 (제안)
                2) 그 구멍의 시도 한도를 '지금 attempt + recovery_attempts'로 바꾼다
                   (attempt 는 0으로 되돌리지 않는다, 11/23 확정)
                3) _next_hole 이 그 구멍들을 차례로 고치고, 남은 구멍이 없으면 다시 검사한다
@@ -1076,7 +1088,7 @@ class KittingTaskManager(Node):
         """06 정지 창에서 RETRY 를 받은 뒤: 고칠 수 있으면 07 복구부터, 아니면 검사부터 다시 한다.
 
         [호출] SAFE_LIFT 를 마친 뒤. 검사 한도는 RETRY 로 이미 1 늘어나 있다
-        [주의] 마지막 검사 결과가 남아 있고 고칠 구멍이 있을 때만 복구부터 한다
+        [주의] (제안) 마지막 검사 결과가 남아 있고 고칠 구멍이 있을 때만 복구부터 한다
                (검사 한도를 다 써서 멈춘 경우). 검사를 하지 못하고 멈췄거나 2xx로 멈춘
                경우, 남는 블록을 치우다 멈춘 경우에는 관리자가 손댄 뒤이므로 검사부터 다시 한다.
         """
@@ -1090,9 +1102,10 @@ class KittingTaskManager(Node):
         """06에서 '확인 후 계속' 뒤의 검사 결과로 주문을 끝낸다.
 
         [인자] passed: 이번 검사가 합격인지, inspect_codes: {구멍 번호: 결과 코드}
-        [순서] 1) 손으로 고친 구멍(누를 때 불합격이던 구멍)이 합격이면 MANUAL 로 둔다
+        [순서] (제안)
+               1) 손으로 고친 구멍(누를 때 불합격이던 구멍)이 합격이면 MANUAL 로 둔다
                2) 아직 불합격인 구멍은 FAILED 로 둔다
-               3) 합격이 아니면 보고서 결과를 FAILED 로 한다 (제안)
+               3) 합격이 아니면 보고서 결과를 FAILED 로 한다
         """
         order = self.bb.order
         for hole_index, hole_code in inspect_codes.items():
@@ -1166,6 +1179,7 @@ class KittingTaskManager(Node):
         if stage == STAGE_CLEAR_EXTRA:
             # 남는 블록을 치우다 멈췄다. 06 정지로 다루고(버튼: RETRY, MANUAL_DONE, ABORT),
             # 블록 위치가 달라졌을 수 있으니 앞선 검사 결과는 버린다 (RETRY 는 검사부터 다시 한다).
+            # (제안)
             stage = STAGE_INSPECT
             for key in ("inspect_codes", "extra_block_poses", "extra_block_flags"):
                 self.bb.data.pop(key, None)
@@ -1271,7 +1285,7 @@ class KittingTaskManager(Node):
         [순서] HOME 이동이 아직 돌고 있으면 끝날 때까지 미루고(_on_tree_done 이 부른다),
                이미 끝났으면 바로 부른다.
         [주의] B는 한 번에 액션 하나만 받는다 (D09 2.3). HOME 이동 중에 다음 Goal 을
-               보내면 거부되므로 도착을 기다린다.
+               보내면 거부되므로 도착을 기다린다 (제안).
         """
         if self._tree is not None and self._stage == STAGE_HOME:
             self._after_home = then
@@ -1322,13 +1336,14 @@ class KittingTaskManager(Node):
                 order.aborted = True
                 order.fail_unfinished()
                 if stage == STAGE_INSPECT:
-                    # 06에서 멈춘 주문: 마지막 검사에서 불합격인 구멍도 끝내지 못한 구멍이다
+                    # 06에서 멈춘 주문: 마지막 검사에서 불합격인 구멍도 끝내지 못한 구멍이다 (제안)
                     for hole_index, c in self.bb.data.get("inspect_codes", {}).items():
                         if c != ResultCode.OK:
                             order.job(hole_index).status = HOLE_FAILED
             if self._go(Event.OP_ABORT):
                 if from_restock:
-                    # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다
+                    # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다.
+                    # SAFE_LIFT 없이 HOME 도착 뒤 보고서를 낸다 (제안)
                     self._when_home(self._abort_done)
                 else:
                     # 전이 11: 정지 뒤이므로 SAFE_LIFT → (든 블록은 NG 트레이) → HOME
@@ -1356,7 +1371,7 @@ class KittingTaskManager(Node):
 
         # --- '확인 후 계속' 뒤 확인을 하다가 멈춘 경우 (화면 E-STOP, 로봇 오류 등) ---
         # 확인 결과가 불합격이라 멈춘 것(STAGE_HOLE 정지)이 아니라 확인을 마치지 못한 것이다.
-        # RETRY 는 블록을 다시 집지 않고 그 확인을 다시 한다.
+        # RETRY 는 블록을 다시 집지 않고 그 확인을 다시 한다 (제안).
         if stage == STAGE_MANUAL_CHECK and command == codes.CMD_RETRY:
             if self._go(Event.OP_RETRY):
                 self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)

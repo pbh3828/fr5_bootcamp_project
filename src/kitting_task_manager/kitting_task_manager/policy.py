@@ -17,6 +17,15 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
     1) 208 MOTION_FAILED 의 사례를 "X3"으로 돌려준다. D10 5.2는 빈 문자열이지만
        D02 7절과 D07 8절 5번이 X3을 준다. D10 5.2를 고치는 쪽을 제안한다.
     2) 210 SOFT_ESTOP 의 사례 "X4"를 더했다 (D02 7절, 11/19 확정. D10 5.2에 없음).
+    3) 끼운 뒤 빈 구멍에서 떨어진 블록을 다시 끼울 때의 기록 코드를 109로 쓰고 사례 번호는
+       비운다. D07 6.1은 동작만 정했다. 남는 블록이 여럿이면 집을 수 있는 첫 번째를 집는다 (제안).
+    4) 109로 시도를 다 쓴 뒤의 관리자 RETRY 는 끼운 직후 확인부터 다시 한다 (제안).
+    5) '확인 후 계속' 뒤 확인의 불합격 코드를 107·108·109로 두고 자동 재시도는 하지 않는다.
+       D06 전이 10은 '불합격이면 다시 버튼 창'만 정했다 (제안).
+    6) 07 복구의 시도 한도를 '07에 들어올 때마다 구멍마다 recovery_attempts 번'으로 센다.
+       '주문 전체에서 구멍마다 recovery_attempts 번'으로도 읽을 수 있다 (제안).
+    7) 06의 남는 블록(Q5): 집을 수 없는 블록이 하나라도 있으면 다른 블록도 치우지 않고
+       205로 정지한다. 치운 뒤의 재검사도 검사 횟수에 센다 (제안).
 ==============================================================================
 """
 
@@ -126,6 +135,8 @@ def attempt_limit(job: HoleJob, cfg: TaskConfig) -> int:
     [주의] 07에서는 attempt 를 0으로 되돌리지 않는다. 복구를 시작할 때의 attempt 에서
            recovery_attempts(기본 1)번만 더 준다 (D06 4.3, FR-403, 11/23 확정).
            관리자 RETRY 는 어느 쪽이든 한 번씩 더 준다 (extra_attempts).
+           recovery_base 는 07에 들어올 때마다 새로 잡는다. 곧 '07 한 번에 구멍마다
+           recovery_attempts 번'이다 (제안. 주문 전체에서 한 번으로도 읽을 수 있다).
     """
     if job.recovery_base is None:
         return cfg.max_attempts + job.extra_attempts
@@ -173,7 +184,7 @@ def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tu
            holding: 그리퍼에 블록이 있다고 보는지
     [반환] (단계 이름, 재시도 전 동작)
     [순서] 1) 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우: 끼운 직후 확인부터 다시 한다.
-              정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다.
+              정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다 (제안).
            2) 1xx 시도 소진: 그 코드의 재시도 규칙대로
            3) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
            4) 들고 있지 않으면: 자리 관찰부터
@@ -269,7 +280,11 @@ def extra_block_flags(pose_count: int, graspable: Sequence[bool]) -> tuple[bool,
 
 
 def first_graspable(flags: Sequence[bool]) -> int | None:
-    """집을 수 있는 남는 블록 가운데 첫 번째의 순번을 돌려준다. 없으면 None."""
+    """집을 수 있는 남는 블록 가운데 첫 번째의 순번을 돌려준다. 없으면 None.
+
+    [주의] 여럿이면 첫 번째를 고른다 (제안). 어느 블록이 방금 놓친 것인지는 알 수 없다.
+           다른 블록을 끼웠다면 끼운 직후 확인이 108로 잡아 다시 한다.
+    """
     for index, ok in enumerate(flags):
         if ok:
             return index
@@ -288,7 +303,8 @@ def judge_post_insert(verdict: int, extra_graspable: Sequence[bool] = ()) -> int
              205 블록은 찾았지만 집을 수 없음 → 정지
              203 블록을 찾지 못함 → 정지
     [주의] 109는 재시도 코드라 시도가 남아 있을 때만 다시 끼운다. 시도를 다 썼으면
-           decide() 가 정지로 가른다.
+           decide() 가 정지로 가른다. 기록 코드로 109를 쓰는 것은 제안이다 (D07 6.1은
+           다시 끼우는 동작만 정했다).
     """
     if verdict == Verdict.NOT_SEATED:
         return ResultCode.INSERT_NOT_SEATED
@@ -311,6 +327,7 @@ def judge_manual_check(verdict: int) -> int:
            107 덜 끼움 / 108 다른 색·크기 / 109 비어 있음 → 불합격, 버튼 창을 다시 연다
     [주의] 불합격이면 자동으로 재시도하지 않는다. 사람이 손댄 구멍이므로 관리자가 고른다.
            빈 구멍은 109로 본다. 관리자가 끼우지 않고 눌렀다는 것을 알기 때문이다.
+           불합격 코드와 '자동 재시도 없음'은 제안이다 (D06 전이 10은 창을 다시 여는 것만 정했다).
     """
     if verdict == Verdict.OK:
         return ResultCode.OK
@@ -397,7 +414,7 @@ def plan_recovery(
     [반환] RecoveryPlan
     [순서] 1) 고칠 수 없는 구멍(2xx, 예: 로봇이 끼운 구멍이 빈 203)이 있으면 그 코드로 정지
            2) 포장 위 남는 블록(Q5) 가운데 집을 수 없는 것이 하나라도 있으면 205로 정지.
-              집을 수 있는 블록도 치우지 않는다 (상자 위 상태를 모르므로 로봇을 넣지 않는다)
+              집을 수 있는 블록도 치우지 않는다 (상자 위 상태를 모르므로 로봇을 넣지 않는다, 제안)
            3) 불합격 구멍도 남는 블록도 없으면 합격
            4) 검사 한도를 다 썼으면 정지 (3번째 검사도 불합격, D06 4.3)
            5) 불합격 구멍이 있는데 recovery_attempts 가 0이면 07에서 고치지 않고 정지
@@ -405,7 +422,7 @@ def plan_recovery(
               hole_index 순서로 고친 뒤 다시 검사한다 (planner.repair_order)
     [주의] 정지할 때의 코드는 불합격 코드 가운데 가장 큰 것이다 (2xx가 1xx보다 먼저다).
            남는 블록을 치운 뒤의 재검사도 검사 횟수에 센다. 남는 블록이 계속 보여도
-           검사 한도에서 멈추게 하려는 것이다.
+           검사 한도에서 멈추게 하려는 것이다 (제안).
     """
     failing = {hole: int(code) for hole, code in hole_codes.items() if code != ResultCode.OK}
     extra_code = int(ResultCode.EXTRA_BLOCK_ON_BOX)

@@ -38,7 +38,7 @@ STEP_TO_STAGE = {
     "place": STAGE_PLACE,
     "post_insert_check": STAGE_INSPECT,
     "inspect": STAGE_INSPECT,
-    "manual_check": STAGE_INSPECT,  # '확인 후 계속' 뒤 로봇의 구멍 확인
+    "manual_check": STAGE_INSPECT,  # '확인 후 계속' 뒤 로봇의 구멍 확인 (제안)
 }
 
 
