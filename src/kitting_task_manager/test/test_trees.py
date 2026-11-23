@@ -118,6 +118,8 @@ class _Node:
         self.robot = None
         #: 트리가 낸 INFO 이벤트 문장
         self.infos = []
+        #: 트리가 남긴 경고 로그 문장
+        self.warnings = []
         responses = list(inspect_responses)
         self.cl_inspect_box = _Service(lambda req: responses.pop(0))
         # 아래 셋은 트리를 만들 때만 필요하다 (이 파일의 시험은 그 단계까지 돌리지 않는다)
@@ -132,8 +134,8 @@ class _Node:
         return SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=0))
 
     def get_logger(self):
-        quiet = lambda text: None  # noqa: E731  (로그는 버린다)
-        return SimpleNamespace(info=quiet, warn=quiet, error=quiet)
+        quiet = lambda text: None  # noqa: E731  (info·error 로그는 버린다)
+        return SimpleNamespace(info=quiet, warn=self.warnings.append, error=quiet)
 
     def emit_info(self, text):
         self.infos.append(text)
@@ -306,6 +308,16 @@ def test_inspect_tree_stores_codes_and_succeeds_even_if_holes_fail(cfg):
     assert node.bb.data["inspect_codes"] == {0: 108, 2: 109, 3: 0}
     assert node.bb.data["extra_block_flags"] == (False,)
     assert len(node.bb.data["extra_block_poses"]) == 1
+
+
+def test_inspect_tree_skips_hole_number_not_in_order(cfg):
+    """06 검사 트리(버그 8): 응답에 주문에 없는 구멍 번호가 있어도 죽지 않고 그 구멍만 건너뛴다."""
+    order = _order(2)
+    node = _Node(cfg, order, [_inspect({0: Verdict.OK, 99: Verdict.EMPTY, 1: Verdict.NOT_SEATED})])
+
+    assert _run(trees.build_inspect_tree(node)) == Status.SUCCESS
+    assert node.bb.data["inspect_codes"] == {0: 0, 1: 107}
+    assert any("99" in text for text in node.warnings)  # 경고로 남긴다
 
 
 def test_inspect_tree_fails_when_inspection_itself_fails(cfg):

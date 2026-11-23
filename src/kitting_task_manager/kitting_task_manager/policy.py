@@ -26,6 +26,9 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
        '주문 전체에서 구멍마다 recovery_attempts 번'으로도 읽을 수 있다 (제안).
     7) 06의 남는 블록(Q5): 집을 수 없는 블록이 하나라도 있으면 다른 블록도 치우지 않고
        205로 정지한다. 치운 뒤의 재검사도 검사 횟수에 센다 (제안).
+    8) 자리 재관찰에서 DetectBlock 이 102·201을 돌려줘도 top_height 를 쓴다. 다음 블록에
+       관한 코드라 이번 집기와 무관하기 때문이다. DetectBlock.srv 는 OK 일 때만 값을
+       믿는다고 적었다 (제안, A 확인 필요). 재관찰 단계의 실패는 자동 재시도하지 않는다 (제안).
 ==============================================================================
 """
 
@@ -165,6 +168,11 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision
         return Decision(KIND_CONTINUE)
     group = code_group(code)
     if group == 1:
+        if step == STEP_REOBSERVE and code != ResultCode.DROPPED_BACK_IN_SLOT:
+            # 재관찰에서 높이를 얻지 못했다 (101 등). 블록을 든 채 자리 관찰부터 다시 하면
+            # 다음 Pick 이 그리퍼를 열어 든 블록을 떨어뜨린다. 자동 재시도 없이 정지한다 (제안).
+            # 105는 블록이 자리로 돌아간 것이 확인된 경우라 재시도한다.
+            return Decision(KIND_HALT)
         if job.attempt >= attempt_limit(job, cfg):
             return Decision(KIND_HALT)  # 재시도 소진 → 전이 7
         rule = retry_rule(code, step)
@@ -185,12 +193,16 @@ def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tu
     [반환] (단계 이름, 재시도 전 동작)
     [순서] 1) 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우: 끼운 직후 확인부터 다시 한다.
               정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다 (제안).
-           2) 1xx 시도 소진: 그 코드의 재시도 규칙대로
-           3) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
-           4) 들고 있지 않으면: 자리 관찰부터
+           2) 블록을 든 채 재관찰 단계에서 멈춘 경우: 재관찰부터 다시 한다. 재관찰을
+              건너뛰면 재고가 줄지 않고, 자리 관찰부터 하면 든 블록을 떨어뜨린다 (제안)
+           3) 1xx 시도 소진: 그 코드의 재시도 규칙대로
+           4) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
+           5) 들고 있지 않으면: 자리 관찰부터
     """
     if halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK:
         return STEP_POST_INSERT_CHECK, ()
+    if holding and halt_step == STEP_REOBSERVE:
+        return STEP_REOBSERVE, ()
     rule = retry_rule(halt_code, halt_step)
     if rule is not None:
         return rule.restart_step, rule.pre_actions
@@ -250,6 +262,29 @@ def judge_reobserve(
             return ResultCode.DROPPED_UNKNOWN  # 203: 줄었는데 손에 없음
         return ResultCode.OK
     return ResultCode.DROPPED_UNKNOWN  # Δ ≥ 1.5h 또는 Δ ≤ −0.5h: 예상하지 못한 높이 변화
+
+
+def reobserve_height(code: int, top_height_m: float, floor_z_m: float) -> float | None:
+    """자리 재관찰(DetectBlock) 응답에서 '집은 뒤의 더미 높이'를 얻는다.
+
+    [호출] 집은 직후, 블록을 든 채 그 자리를 다시 볼 때 (D06 4.2)
+    [인자] code: DetectBlock 응답의 code, top_height_m: 응답의 detection.top_height (m)
+           floor_z_m: 그 자리의 바닥 높이 (m)
+    [반환] 높이 (m). 얻을 수 없으면 None — 부르는 쪽이 그 코드로 정지한다
+             0 OK                : top_height
+             301 OUT_OF_STOCK    : 바닥 높이 (마지막 블록을 집어 자리가 빈 것, D10 5.2)
+             102, 201            : top_height. 다음 블록이 기울었거나(102) 다른 품목(201)이라는
+                                   뜻이라 이번 집기와 무관하다. 다음에 그 자리를 관찰할 때 다룬다
+             그 밖 (101, 206 등) : None
+    [주의] 재관찰에서는 높이만 쓴다. 102·201일 때 top_height 를 믿는 것은 제안이다
+           (DetectBlock.srv 는 OK 일 때만 믿는다고 적었다. A 확인 필요).
+    """
+    if code == ResultCode.OUT_OF_STOCK:
+        return floor_z_m
+    usable = (ResultCode.OK, ResultCode.BLOCK_NOT_GRASPABLE, ResultCode.SLOT_STOCK_MISMATCH)
+    if code in usable:
+        return top_height_m
+    return None
 
 
 def judge_transit(grip_state: int, verified: bool, held_code: int | None) -> int:

@@ -97,6 +97,10 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
         (203, "transit_check", False, ("observe_slot", ())),  # 손에 없음 → 자리부터
         (207, "transit_check", True, ("transit_check", ())),  # 들고 있음 → 다시 확인
         (205, "post_insert_check", False, ("observe_slot", ())),
+        # 블록을 든 채 재관찰 단계에서 멈춘 경우: 재관찰부터 다시 (버그 4)
+        (101, "reobserve", True, ("reobserve", ())),
+        (206, "reobserve", True, ("reobserve", ())),
+        (203, "reobserve", False, ("observe_slot", ())),  # 손에 없으면 자리부터
         # '확인 후 계속' 뒤 확인이 불합격이었던 경우
         (107, "manual_check", False, ("place", ("PICK_SOURCE_HOLE",))),  # 빼서 다시 끼움
         (108, "manual_check", False, ("observe_slot", ("PICK_SOURCE_HOLE", "PLACE_NG_TRAY"))),
@@ -230,6 +234,37 @@ def test_pt3_plan_recovery_extra_blocks_stop_at_inspection_limit():
     assert (plan.halt_code, plan.extras) == (205, ())
     # 불합격 구멍(107)과 함께면 큰 코드(205)로 정지한다
     assert _plan({0: 107}, extra=(True,), done=3).halt_code == 205
+
+
+def test_pt3_reobserve_failure_is_never_retried_automatically(cfg):
+    """PT-3 (버그 4): 재관찰 단계의 실패는 시도가 남아 있어도 자동 재시도하지 않는다.
+
+    블록을 든 채 자리 관찰부터 다시 하면 다음 Pick 이 든 블록을 떨어뜨리기 때문이다.
+    105(블록이 자리로 돌아감)만 재시도한다.
+    """
+    job = _job(attempt=1)
+    assert policy.decide(101, job, cfg.task, "reobserve").kind == policy.KIND_HALT
+    assert policy.decide(102, job, cfg.task, "reobserve").kind == policy.KIND_HALT
+    assert policy.decide(105, job, cfg.task, "reobserve").kind == policy.KIND_RETRY
+    # 자리 관찰 단계의 같은 코드는 평소대로 재시도한다
+    assert policy.decide(101, job, cfg.task, "observe_slot").kind == policy.KIND_RETRY
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        (0, 0.075),  # 정상: 응답의 높이
+        (301, 0.02),  # 마지막 블록을 집어 자리가 빔: 바닥 높이
+        (102, 0.075),  # 다음 블록이 기울었음: 높이는 쓴다
+        (201, 0.075),  # 다음 블록이 다른 품목: 높이는 쓴다
+        (101, None),  # 블록을 못 찾음: 높이 없음 → 정지
+        (206, None),  # 응답 없음
+        (999, None),
+    ],
+)
+def test_pt4_reobserve_uses_height_only(code, expected):
+    """PT-4 (버그 4): 재관찰에서는 높이만 쓴다. 이번 집기와 무관한 코드는 실패가 아니다."""
+    assert policy.reobserve_height(code, top_height_m=0.075, floor_z_m=0.02) == expected
 
 
 @pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 999])

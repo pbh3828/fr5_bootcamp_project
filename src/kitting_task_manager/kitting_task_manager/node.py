@@ -49,7 +49,16 @@ node.py
     7) 06에서 주문을 중단하면 마지막 검사에서 불합격인 구멍도 FAILED 로 둔다 (제안).
     8) '확인 후 계속' 뒤 확인을 마치지 못하고 멈췄을 때(화면 E-STOP 등)의 RETRY 는 그 확인을
        다시 한다 (제안).
-    9) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
+    9) HOME 복귀 트리가 도는 동안 시작하려는 트리(새 주문, 재고파악)는 HOME 도착을
+       기다렸다가 시작한다. 상태는 요청을 받은 때 바로 바뀐다 (제안).
+   10) 주문 중단 뒤의 동작이 실패하면 ABORTED 에서 다시 WAITING_OPERATOR 로 가서 주문 중단
+       버튼만 있는 창을 연다 (제안, D06 전이표에 없음).
+   11) 화면 E-STOP 을 해제한 뒤의 창은 멈춘 단계가 처리할 수 있는 버튼만 보인다. 구멍 작업
+       중이 아닌 단계의 구성은 제안이다 (prompt.after_reset_allowed).
+   12) 호출 결과를 기다리지 않고 멈춘 정지(화면 E-STOP 등)에도 구멍 작업 중이면 기록을
+       하나 남기고, 관리자 버튼은 그 기록에 적는다. 구멍을 모르는 정지의 버튼은 기록에
+       적지 않는다 (제안).
+   13) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
        TODO(C)로 표시했다.
 ==============================================================================
 """
@@ -120,7 +129,7 @@ from kitting_task_manager.order import (
     OrderContext,
 )
 from kitting_task_manager.planner import remaining_jobs
-from kitting_task_manager.report import AttemptRecord, build_report, stage_for
+from kitting_task_manager.report import STEP_TO_STAGE, AttemptRecord, build_report, stage_for
 from kitting_task_manager.tree import trees
 from kitting_task_manager.tree.behaviours import Blackboard
 from kitting_task_manager.validate import validate_order
@@ -138,6 +147,10 @@ STAGE_INSPECT = "inspect"  # 06 품질검사
 STAGE_CLEAR_EXTRA = "clear_extra"  # 07 복구: 포장 위 남는 블록을 NG 트레이로 치우기
 STAGE_RESUME = "resume"  # 정지 뒤 SAFE_LIFT 등
 STAGE_HOME = "home"  # HOME 복귀 (결과에 따라 할 일이 없음)
+
+
+#: AttemptRecord.operator_action 에 적는 버튼 (D07 5.2)
+RECORDED_COMMANDS = (codes.CMD_RETRY, codes.CMD_NEXT, codes.CMD_ABORT, codes.CMD_MANUAL_DONE)
 
 
 def _latched(depth: int) -> QoSProfile:
@@ -195,6 +208,15 @@ class KittingTaskManager(Node):
         self._then: Callable[[], None] | None = None
         #: STAGE_HOME 트리가 끝난 뒤 이어서 할 일 (보충 대기 중 누른 버튼). 없으면 None
         self._after_home: Callable[[], None] | None = None
+        #: 마지막으로 연 정지 창의 상황 (prompt.SIT_*). 같은 창을 다시 열 때 쓴다
+        self._prompt_situation: str = ""
+        #: 정지를 일으킨 시도의 기록. 관리자가 누른 버튼을 여기에 적는다 (D07 5.2).
+        #: 구멍과 관계없는 정지(04 순서 계획 등)에는 기록이 없어 None 이다
+        self._halt_record: AttemptRecord | None = None
+        #: HOME 복귀가 끝나기를 기다리는 트리의 종류 (STAGE_*). 없으면 ""
+        self._pending_stage: str = STAGE_NONE
+        #: 지금 재고파악이 모든 자리를 실제로 재는 것인지 (InventoryState.full_scan)
+        self._scan_full: bool = False
         #: 지금 열린 정지 창의 문장을 만든 재료 (prompt.build_text 의 인자, situation 제외).
         #: 같은 정지에서 창을 다시 열 때(오류 해제 뒤, RESET 뒤) 문장을 다시 만드는 데 쓴다
         self._halt_info: dict[str, Any] = {}
@@ -579,10 +601,10 @@ class KittingTaskManager(Node):
             return response
         self._publish_prompt(self.prompts.close())  # 창을 닫는다. 다른 화면의 늦은 클릭은 거부된다
         self._pending_command = request.command
-        # 누른 버튼은 정지를 일으킨 시도의 기록에 적는다 (D10 6.2)
-        order = self.bb.order
-        if order and order.attempts and request.command != codes.CMD_RESET:
-            order.attempts[-1].operator_action = request.command
+        # 누른 버튼은 정지를 일으킨 시도의 기록에 적는다 (D10 6.2). 적는 버튼은 RETRY, NEXT,
+        # ABORT, MANUAL_DONE 넷이다 (D07 5.2). RESET 과 RESTOCK_DONE 은 적지 않는다.
+        if self._halt_record is not None and request.command in RECORDED_COMMANDS:
+            self._halt_record.operator_action = request.command
         self.emit_info(f"관리자 {request.command} ({request.prompt_id})")
         return response
 
@@ -730,7 +752,23 @@ class KittingTaskManager(Node):
 
     # ==================== 트리 시작과 끝 ====================
     def _start(self, stage: str, root: Any) -> None:
-        """트리 하나를 새로 돌리기 시작한다."""
+        """트리 하나를 새로 돌리기 시작한다.
+
+        [인자] stage: 트리의 종류 (STAGE_*), root: 트리의 뿌리
+        [순서] 1) HOME 복귀 트리가 돌고 있으면 그것이 끝난 뒤에 시작한다 (_on_tree_done 이 부른다).
+                  주문이 끝난 직후 새 주문이나 재고파악 요청이 온 경우다 (제안)
+               2) 그 밖의 트리가 돌고 있으면 멈추고(B에게 취소 요청) 시작한다
+        [주의] B는 한 번에 액션 하나만 받는다 (D09 2.3). 돌던 트리를 그대로 덮어쓰면 앞의
+               Goal 은 취소되지 않고 새 Goal 은 거부되어 208이 된다. HOME 이동은 취소하지
+               않고 기다린다. 취소한 직후에는 B가 아직 앞 액션을 끝내는 중일 수 있다.
+        """
+        if self._tree is not None:
+            if self._stage == STAGE_HOME and stage != STAGE_HOME:
+                self._pending_stage = stage
+                self._after_home = lambda: self._start(stage, root)
+                return
+            self._tree.root.stop(Status.INVALID)
+        self._pending_stage = STAGE_NONE
         self._stage = stage
         self._tree = py_trees.trees.BehaviourTree(root)
 
@@ -740,16 +778,22 @@ class KittingTaskManager(Node):
         self._state_text = "자가 점검 중"
         self._start(STAGE_SELF_CHECK, trees.build_self_check_tree(self))
 
-    def _start_scan(self, slot_ids: list[str]) -> None:
+    def _start_scan(self, slot_ids: list[str], full: bool | None = None) -> None:
         """재고파악을 시작한다.
 
         [인자] slot_ids: 비우면 전체(전체 관찰 → UNKNOWN 자리만 다시 관찰),
                있으면 그 자리만 SLOT_VIEW 로 본다 (화면의 [다시 보기], D11 7.2)
+               full: 이 재고파악이 모든 자리를 실제로 재는 것인지. None 이면 slot_ids 가
+                     비었을 때만 True 다. 전체 재고파악이 멈췄다가 못 본 자리만 이어 볼 때는
+                     부르는 쪽이 True 를 넘긴다
+        [주의] full 은 끝날 때 발행하는 InventoryState.full_scan 이 된다.
         """
         self._scan_started_at = self.now()
         self._state_text = "재고파악 중"
+        self._scan_full = (not slot_ids) if full is None else (full or not slot_ids)
         if slot_ids:
-            self._start(STAGE_SCAN_SLOTS, trees.build_scan_slots_tree(self, slot_ids))
+            tree = trees.build_scan_slots_tree(self, slot_ids, full_scan=self._scan_full)
+            self._start(STAGE_SCAN_SLOTS, tree)
         else:
             self._start(STAGE_SCAN_OVERVIEW, trees.build_scan_overview_tree(self))
 
@@ -769,7 +813,8 @@ class KittingTaskManager(Node):
             if ok:
                 # UNKNOWN 인 자리만 SLOT_VIEW 로 다시 본다 (D10 7.5의 2번)
                 unknown = self.inventory.unknown_slots()
-                self._start(STAGE_SCAN_SLOTS, trees.build_scan_slots_tree(self, unknown))
+                tree = trees.build_scan_slots_tree(self, unknown, full_scan=self._scan_full)
+                self._start(STAGE_SCAN_SLOTS, tree)
             else:
                 self._halt(code, stage)
         elif stage == STAGE_SCAN_SLOTS:
@@ -858,19 +903,22 @@ class KittingTaskManager(Node):
         )
         self._start(STAGE_HOLE, trees.build_hole_tree(self, job, start_step, pre_actions))
 
-    def _record_attempt(self, job: HoleJob, step: str, code: int, case_id: str) -> None:
-        """시도 하나가 끝날 때 기록을 더한다 (D10 8.1)."""
-        self.bb.order.attempts.append(
-            AttemptRecord(
-                stamp=self.now(),
-                hole_index=job.hole_index,
-                item_code=job.item_code,
-                attempt=job.attempt,
-                stage=stage_for(step) if step else "",
-                code=int(code),
-                case_id=case_id,
-            )
+    def _record_attempt(self, job: HoleJob, step: str, code: int, case_id: str) -> AttemptRecord:
+        """시도 하나가 끝날 때 기록을 더한다 (D10 8.1).
+
+        [반환] 더한 기록. 이 시도로 정지했다면 관리자 버튼을 여기에 적는다
+        """
+        record = AttemptRecord(
+            stamp=self.now(),
+            hole_index=job.hole_index,
+            item_code=job.item_code,
+            attempt=job.attempt,
+            stage=stage_for(step) if step else "",
+            code=int(code),
+            case_id=case_id,
         )
+        self.bb.order.attempts.append(record)
+        return record
 
     def _on_hole_done(self, ok: bool, code: int) -> None:
         """구멍 트리가 끝났을 때: 성공이면 다음 구멍, 실패면 policy 에 물어본다."""
@@ -883,14 +931,14 @@ class KittingTaskManager(Node):
             return
 
         case_id = policy.case_id_for(code, step, self.bb.last_verdict)
-        self._record_attempt(job, step, code, case_id)
+        record = self._record_attempt(job, step, code, case_id)
         # 재시도 전 동작 안에서 생긴 실패는 다시 재시도하지 않고 정지한다 (D10 5.3, 제안)
         failed_in_pre = 0 <= self._failed_index < self._pre_count
         decision = policy.decide(code, job, self.cfg.task, step)
         if failed_in_pre or decision.kind == policy.KIND_HALT:
-            self._halt(code, STAGE_HOLE)
+            self._halt(code, STAGE_HOLE, record=record)
         elif decision.kind == policy.KIND_RESTOCK:
-            self._wait_restock(job, code, case_id)
+            self._wait_restock(job, code, case_id, record)
         else:  # KIND_RETRY
             self.emit(
                 EventLevel.WARN,
@@ -928,8 +976,8 @@ class KittingTaskManager(Node):
             self._next_hole()
             return
         case_id = policy.case_id_for(code, step, self.bb.last_verdict)
-        self._record_attempt(job, step, code, case_id)
-        self._halt(code, STAGE_HOLE)
+        record = self._record_attempt(job, step, code, case_id)
+        self._halt(code, STAGE_HOLE, record=record)
 
     # @staticmethod: self 를 쓰지 않는 함수. 객체 없이도 부를 수 있다.
     @staticmethod
@@ -989,19 +1037,19 @@ class KittingTaskManager(Node):
             return
         inspect_codes: dict[int, int] = self.bb.data.get("inspect_codes", {})
         # 2) 검사한 구멍마다 기록 하나 (stage inspect, attempt 는 검사 횟수) (D10 8.1)
+        records: dict[int, AttemptRecord] = {}
         for hole_index, hole_code in sorted(inspect_codes.items()):
             job = order.job(hole_index)
-            order.attempts.append(
-                AttemptRecord(
-                    stamp=self.now(),
-                    hole_index=hole_index,
-                    item_code=job.item_code,
-                    attempt=order.kit_inspections,
-                    stage="inspect",
-                    code=hole_code,
-                    case_id=policy.case_id_for(hole_code, STEP_INSPECT, job.verdict),
-                )
+            records[hole_index] = AttemptRecord(
+                stamp=self.now(),
+                hole_index=hole_index,
+                item_code=job.item_code,
+                attempt=order.kit_inspections,
+                stage="inspect",
+                code=hole_code,
+                case_id=policy.case_id_for(hole_code, STEP_INSPECT, job.verdict),
             )
+            order.attempts.append(records[hole_index])
         passed = sum(1 for c in inspect_codes.values() if c == ResultCode.OK)
         # 검사 영상은 BOX_VIEW 에 멈춘 동안 찍힌 것이어야 하므로, 결과 이벤트를 낸 뒤
         # 다음 이동을 시작한다 (D10 8.4).
@@ -1020,16 +1068,20 @@ class KittingTaskManager(Node):
             # 창에 어느 구멍이 불합격인지 함께 보인다.
             # 사례 번호는 정지 코드를 낸 구멍의 판정으로 정한다 (108이면 Q1·Q2).
             failed = {h: c for h, c in sorted(inspect_codes.items()) if c != ResultCode.OK}
+            # 정지를 일으킨 구멍의 검사 기록. 관리자 버튼을 여기에 적는다. 남는 블록(205)처럼
+            # 구멍과 관계없이 멈췄으면 None 이다
+            halt_record: AttemptRecord | None = None
             for hole_index, hole_code in failed.items():
                 if hole_code == plan.halt_code:
                     self.bb.last_verdict = order.job(hole_index).verdict
+                    halt_record = records[hole_index]
                     break
             notes = [f"구멍 {h}({c})" for h, c in failed.items()]
             extra_count = len(self.bb.data.get("extra_block_flags", ()))
             if extra_count:
                 notes.append(f"포장 위 남는 블록 {extra_count}개")
             detail = "불합격: " + ", ".join(notes) if notes else ""
-            self._halt(plan.halt_code, STAGE_INSPECT, detail)
+            self._halt(plan.halt_code, STAGE_INSPECT, detail, record=halt_record)
         else:
             self._start_recovery(plan)
 
@@ -1136,12 +1188,20 @@ class KittingTaskManager(Node):
         self._state_text = ""
         self._manual_inspect = False
         self._manual_pending = []
+        self._halt_record = None
         self._go(Event.REPORT_PUBLISHED)
         self._start(STAGE_HOME, trees.build_home_tree(self))
 
     # ==================== 정지와 보충 대기 ====================
     def _normal_situation(self) -> str:
-        """멈춘 단계에 맞는 버튼 구성을 고른다 (D10 6.1 표)."""
+        """멈춘 단계에 맞는 버튼 구성을 고른다 (D10 6.1 표).
+
+        [주의] 주문 중단을 이미 받은 주문이 그 뒤 동작(SAFE_LIFT, NG 트레이, HOME)에서 멈췄으면
+               주문 중단 버튼만 보인다. 누르면 그 동작을 다시 한다 (제안).
+        """
+        order = self.bb.order
+        if order is not None and order.aborted:
+            return prompt.SIT_ABORT_FAILED
         return {
             STAGE_SELF_CHECK: prompt.SIT_SELF_CHECK_FAILED,
             STAGE_SCAN_OVERVIEW: prompt.SIT_SCAN_HALT,
@@ -1150,8 +1210,18 @@ class KittingTaskManager(Node):
             STAGE_INSPECT: prompt.SIT_INSPECT_FAILED,
         }.get(self._halt_stage, prompt.SIT_HOLE_HALT)
 
-    def _open_prompt(self, situation: str, code: int, case_id: str, text: str) -> None:
-        """버튼 창을 열고 /task/prompt 로 발행한다."""
+    def _open_prompt(
+        self,
+        situation: str,
+        code: int,
+        case_id: str,
+        text: str,
+        allowed: tuple[str, ...] | None = None,
+    ) -> None:
+        """버튼 창을 열고 /task/prompt 로 발행한다.
+
+        [인자] allowed: 보일 버튼. None 이면 그 상황의 버튼(prompt.ALLOWED) 전부
+        """
         order = self.bb.order
         if order is not None:
             order.prompt_count += 1
@@ -1162,20 +1232,33 @@ class KittingTaskManager(Node):
             text=text,
             order_id=order.order_id if order else "",
             order_prompt_no=order.prompt_count if order else 0,
+            allowed=allowed,
         )
         self._publish_prompt(spec)
 
-    def _halt(self, code: int, stage: str | None = None, detail: str = "") -> None:
+    def _halt(
+        self,
+        code: int,
+        stage: str | None = None,
+        detail: str = "",
+        record: AttemptRecord | None = None,
+    ) -> None:
         """즉시 정지: 트리를 멈추고 WAITING_OPERATOR 로 가서 버튼 창을 연다.
 
         [인자] code: 정지를 일으킨 결과 코드
                stage: 무엇을 하다 멈췄는지. None 이면 지금 돌리던 트리의 종류
                detail: 버튼 창의 원인 줄 뒤에 덧붙일 말. 예: 불합격 구멍 목록
+               record: 정지를 일으킨 시도의 기록 (부르는 쪽이 이미 남긴 경우). None 이면
+                       구멍 작업 중일 때 여기서 하나 남긴다 (화면 E-STOP, 로봇 오류 등)
         [순서] 1) 진행 중인 액션 취소 2) 상태 전이 3) 버튼 창 4) HALT 이벤트
         [!] 2xx 뒤 로봇은 그 자리에 멈춘다. 자동으로 안전 자세로 옮기지 않는다 (FR-506).
         """
         if stage is None:
             stage = self._stage
+        if stage == STAGE_HOME and self._pending_stage:
+            # HOME 도착을 기다리던 트리가 있었다 (새 주문의 순서 계획 등). 그 단계의 정지로 다룬다
+            stage = self._pending_stage
+        self._pending_stage = STAGE_NONE
         if stage == STAGE_CLEAR_EXTRA:
             # 남는 블록을 치우다 멈췄다. 06 정지로 다루고(버튼: RETRY, MANUAL_DONE, ABORT),
             # 블록 위치가 달라졌을 수 있으니 앞선 검사 결과는 버린다 (RETRY 는 검사부터 다시 한다).
@@ -1215,6 +1298,7 @@ class KittingTaskManager(Node):
         else:
             situation = self._normal_situation()
         case_id = policy.case_id_for(code, self.bb.step, self.bb.last_verdict)
+        self._halt_record = record or self._new_halt_record(code, case_id, stage)
         self._remember_halt(code, case_id, detail)
         text = self._open_halt_prompt(situation)
 
@@ -1222,6 +1306,23 @@ class KittingTaskManager(Node):
         self._state_text = text.line
         self.emit(EventLevel.HALT, text.line, code=code, case_id=case_id)
         self.publish_state()
+
+    def _new_halt_record(self, code: int, case_id: str, stage: str) -> AttemptRecord | None:
+        """부르는 쪽이 기록을 남기지 않은 정지에 기록 하나를 남긴다.
+
+        [호출] _halt — 호출 결과를 기다리지 않고 멈춘 경우 (화면 E-STOP, 로봇 오류, 연결 끊김)와
+               재개 동작(SAFE_LIFT 등)이 실패한 경우
+        [반환] 남긴 기록. 구멍 작업 중이 아니면 남기지 않고 None 을 돌려준다
+        [주의] AttemptRecord 는 구멍 번호와 단계(detect, pick, transit_check, place, inspect)를
+               가져야 한다 (D07 5.2). 그래서 구멍을 아는 정지에만 남긴다. 04 순서 계획이나
+               06 검사 중의 정지에서 누른 버튼은 기록에 적히지 않고 이벤트로만 남는다 (제안).
+        """
+        order, job, step = self.bb.order, self.bb.job, self.bb.step
+        if order is None or job is None or step not in STEP_TO_STAGE:
+            return None
+        if stage not in (STAGE_HOLE, STAGE_MANUAL_CHECK, STAGE_RESUME, STAGE_HOME):
+            return None
+        return self._record_attempt(job, step, code, case_id)
 
     def _remember_halt(self, code: int, case_id: str, detail: str = "") -> None:
         """정지 창의 문장 재료를 적어 둔다 (어디서·원인). 창을 다시 열 때도 이 값을 쓴다.
@@ -1250,14 +1351,28 @@ class KittingTaskManager(Node):
         [반환] 만든 문장. 부르는 쪽이 한 줄 꼴(line)을 상태와 이벤트에 쓴다
         """
         info = self._halt_info
-        text = prompt.build_text(situation=situation, **info)
-        self._open_prompt(situation, info["code"], info["case_id"], text.window)
+        self._prompt_situation = situation
+        allowed: tuple[str, ...] | None = None
+        text_situation = situation
+        if situation == prompt.SIT_AFTER_RESET:
+            # 정지 해제 뒤의 창: 멈춘 단계가 처리할 수 있는 버튼만 보인다 (D07 6.5).
+            # 버튼의 설명은 그 단계의 일반 창과 같게 쓴다
+            text_situation = self._normal_situation()
+            allowed = prompt.after_reset_allowed(text_situation)
+        text = prompt.build_text(situation=text_situation, allowed=allowed, **info)
+        self._open_prompt(situation, info["code"], info["case_id"], text.window, allowed)
         return text
 
-    def _wait_restock(self, job: HoleJob, code: int, case_id: str) -> None:
-        """보충 대기: WAITING_RESTOCK 으로 가서 '보충 완료' 창을 연다 (전이 12, FR-204)."""
+    def _wait_restock(
+        self, job: HoleJob, code: int, case_id: str, record: AttemptRecord | None = None
+    ) -> None:
+        """보충 대기: WAITING_RESTOCK 으로 가서 '보충 완료' 창을 연다 (전이 12, FR-204).
+
+        [인자] record: 자리가 비었다는 그 시도의 기록. 주문 중단을 누르면 여기에 적는다
+        """
         self._halt_stage = STAGE_HOLE
         self._halt_code = int(code)
+        self._halt_record = record
         if not self._go(Event.OUT_OF_STOCK):
             return
         # 창에는 빈 자리 번호와, 채울 수 없을 때 주문을 끝내는 방법([주문 중단])을 함께 보인다
@@ -1293,42 +1408,66 @@ class KittingTaskManager(Node):
             then()
 
     def _apply_command(self, command: str) -> None:
-        """받아 둔 버튼을 처리한다.
+        """받아 둔 버튼을 처리한다. 멈춘 단계가 처리하지 못하는 버튼이면 창을 다시 연다.
 
         [호출] _on_tick (콜백이 버튼을 적어 둔 다음 tick)
+        [주의] 창의 버튼은 멈춘 단계가 처리할 수 있는 것만 보이게 되어 있다
+               (prompt.ALLOWED, prompt.after_reset_allowed). 그래도 처리하지 못하는 버튼이
+               들어오면 창이 닫힌 채 WAITING_OPERATOR 에 남지 않도록 같은 창을 다시 연다.
+        """
+        if self._handle_command(command):
+            return
+        self.get_logger().warn(
+            f"버튼 {command} 는 멈춘 단계({self._halt_stage})에서 처리할 수 없어 창을 다시 엽니다"
+        )
+        if self.machine.state in (S.WAITING_OPERATOR, S.WAITING_RESTOCK) and self._prompt_situation:
+            self._open_halt_prompt(self._prompt_situation)
+
+    def _handle_command(self, command: str) -> bool:
+        """버튼 하나를 멈춘 단계에 맞게 처리한다.
+
+        [반환] 처리했으면 True. 그 단계에서 뜻이 없는 버튼이거나 전이가 거부되면 False
+        [순서] 1) RESET 2) 보충 완료 3) 주문이 없는 정지 (자가 점검, 재고 스캔)
+               4) 주문 중단 5) 04 순서 계획 6) 06 품질검사 7) '확인 후 계속' 뒤 확인 중
+               8) 05 구멍 작업
         [주의] 블록을 들고 있는지는 OrderContext.holding 으로 본다.
                TODO(C): 처리 전에 GetGripState 를 한 번 더 불러 맞춰 본다 (D10 6.3, 제안).
         """
         order, job, stage = self.bb.order, self.bb.job, self._halt_stage
         holding = bool(order and order.holding)
 
-        # --- 화면 E-STOP 해제: 로봇은 움직이지 않는다 (전이 17) ---
+        # --- 1) 화면 E-STOP 해제: 로봇은 움직이지 않는다 (전이 17) ---
         if command == codes.CMD_RESET:
             self._reset_future = self.cl_reset_stop.call_async(Trigger.Request())
-            return
+            return True
 
-        # --- 보충 완료: 그 자리만 다시 보고 멈춘 구멍을 이어 간다 (전이 13) ---
+        # --- 2) 보충 완료: 그 자리만 다시 보고 멈춘 구멍을 이어 간다 (전이 13) ---
         if command == codes.CMD_RESTOCK_DONE:
-            if self._go(Event.OP_RESTOCK_DONE):
-                # 3xx는 시도에 세지 않는다 (count=False)
-                self._when_home(lambda: self._start_hole(job, STEP_OBSERVE_SLOT, count=False))
-            return
+            if not self._go(Event.OP_RESTOCK_DONE):
+                return False
+            # 3xx는 시도에 세지 않는다 (count=False)
+            self._when_home(lambda: self._start_hole(job, STEP_OBSERVE_SLOT, count=False))
+            return True
 
-        # --- 주문이 없는 정지 (자가 점검, 재고 스캔) ---
+        # --- 3) 주문이 없는 정지 (자가 점검, 재고 스캔) ---
         if stage == STAGE_SELF_CHECK:
-            if self._go(Event.OP_RETRY):  # 전이 8: SelfCheckTree 를 처음부터
-                self._resume_then(self._start_self_check)
-            return
+            if command != codes.CMD_RETRY or not self._go(Event.OP_RETRY):
+                return False
+            self._resume_then(self._start_self_check)  # 전이 8: SelfCheckTree 를 처음부터
+            return True
         if stage in (STAGE_SCAN_OVERVIEW, STAGE_SCAN_SLOTS):
-            if command == codes.CMD_RETRY:
-                if self._go(Event.SCAN_RETRY):  # 아직 보지 못한 자리만 다시 본다
-                    unknown = self.inventory.unknown_slots()
-                    self._resume_then(lambda: self._start_scan(unknown))
-            else:  # ABORT: 못 본 자리는 UNKNOWN 으로 두고 IDLE 로
+            if command == codes.CMD_RETRY and self._go(Event.SCAN_RETRY):
+                # 아직 보지 못한 자리만 다시 본다. 전체 재고파악이었는지는 그대로 이어 간다
+                unknown, full = self.inventory.unknown_slots(), self._scan_full
+                self._resume_then(lambda: self._start_scan(unknown, full=full))
+                return True
+            if command == codes.CMD_ABORT:
+                # 못 본 자리는 UNKNOWN 으로 두고 IDLE 로
                 self._resume_then(lambda: self._go(Event.SCAN_ABORT), go_home=True)
-            return
+                return True
+            return False
 
-        # --- 주문 중단: 끝내지 못한 구멍은 FAILED, 보고서는 HOME 에서 낸다 ---
+        # --- 4) 주문 중단: 끝내지 못한 구멍은 FAILED, 보고서는 HOME 에서 낸다 ---
         if command == codes.CMD_ABORT:
             from_restock = self.machine.state == S.WAITING_RESTOCK
             if self.machine.can_go(Event.OP_ABORT):
@@ -1340,55 +1479,70 @@ class KittingTaskManager(Node):
                     for hole_index, c in self.bb.data.get("inspect_codes", {}).items():
                         if c != ResultCode.OK:
                             order.job(hole_index).status = HOLE_FAILED
-            if self._go(Event.OP_ABORT):
-                if from_restock:
-                    # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다.
-                    # SAFE_LIFT 없이 HOME 도착 뒤 보고서를 낸다 (제안)
-                    self._when_home(self._abort_done)
-                else:
-                    # 전이 11: 정지 뒤이므로 SAFE_LIFT → (든 블록은 NG 트레이) → HOME
-                    self._resume_then(self._abort_done, to_ng_tray=holding, go_home=True)
-            return
+            if not self._go(Event.OP_ABORT):
+                return False
+            if from_restock:
+                # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다.
+                # SAFE_LIFT 없이 HOME 도착 뒤 보고서를 낸다 (제안)
+                self._when_home(self._abort_done)
+            else:
+                # 전이 11: 정지 뒤이므로 SAFE_LIFT → (든 블록은 NG 트레이) → HOME.
+                # 이 동작이 실패하면 주문 중단 버튼만 있는 창을 다시 연다 (_normal_situation)
+                self._resume_then(self._abort_done, to_ng_tray=holding, go_home=True)
+            return True
 
-        # --- 04 순서 계획 중 정지 ---
+        # --- 5) 04 순서 계획 중 정지 ---
         if stage == STAGE_PLAN:
-            if self._go(Event.OP_RETRY):  # GoPose(BOX_VIEW) 부터 다시
-                self._resume_then(lambda: self._start(STAGE_PLAN, trees.build_plan_tree(self)))
-            return
+            if command != codes.CMD_RETRY or not self._go(Event.OP_RETRY):
+                return False
+            # GoPose(BOX_VIEW) 부터 다시
+            self._resume_then(lambda: self._start(STAGE_PLAN, trees.build_plan_tree(self)))
+            return True
 
-        # --- 06 품질검사 정지 ---
+        # --- 6) 06 품질검사 정지 ---
         if stage == STAGE_INSPECT:
             if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):
                 order.extra_kit_inspections += 1  # 복구와 검사를 한 번 더 허용
                 self._resume_then(self._retry_inspect, to_ng_tray=holding)
-            elif command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):
+                return True
+            if command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):
                 # 관리자가 손으로 고쳤다. 검사를 한 번 더 해서 합격한 구멍만 MANUAL 로 둔다
                 inspect_codes = self.bb.data.get("inspect_codes", {})
                 self._manual_pending = [h for h, c in inspect_codes.items() if c != ResultCode.OK]
                 self._manual_inspect = True
                 self._resume_then(self._start_inspect, to_ng_tray=holding)
-            return
+                return True
+            return False
 
-        # --- '확인 후 계속' 뒤 확인을 하다가 멈춘 경우 (화면 E-STOP, 로봇 오류 등) ---
+        # --- 구멍 작업 중이 아니면(구멍을 모르면) 아래 버튼은 뜻이 없다 ---
+        if job is None:
+            return False
+
+        # --- 7) '확인 후 계속' 뒤 확인을 하다가 멈춘 경우 (화면 E-STOP, 로봇 오류 등) ---
         # 확인 결과가 불합격이라 멈춘 것(STAGE_HOLE 정지)이 아니라 확인을 마치지 못한 것이다.
         # RETRY 는 블록을 다시 집지 않고 그 확인을 다시 한다 (제안).
         if stage == STAGE_MANUAL_CHECK and command == codes.CMD_RETRY:
-            if self._go(Event.OP_RETRY):
-                self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
-            return
+            if not self._go(Event.OP_RETRY):
+                return False
+            self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
+            return True
 
-        # --- 05 구멍 작업 중 정지 ---
+        # --- 8) 05 구멍 작업 중 정지 ---
         if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
             job.extra_attempts += 1  # 시도 수는 초기화하지 않고 한 번만 더 준다
             step, pre = policy.resume_point(self._halt_code, self._halt_step, holding)
             self._resume_then(lambda: self._start_hole(job, step, pre))
-        elif command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9 (범위 미정)
+            return True
+        if command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9
             job.status = HOLE_SKIPPED
             self._resume_then(self._next_hole, to_ng_tray=holding)
-        elif command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):  # 전이 10
+            return True
+        if command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):  # 전이 10
             # SAFE_LIFT → (든 블록은 NG 트레이) → BOX_VIEW 에서 그 구멍을 확인한다.
             # 합격이면 MANUAL 로 두고 다음 구멍, 불합격이면 버튼 창을 다시 연다.
             self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
+            return True
+        return False
 
     def _abort_done(self) -> None:
         """ABORT 의 로봇 동작이 끝난 뒤: 보고서를 내고 IDLE 로 (전이 11 → 15)."""

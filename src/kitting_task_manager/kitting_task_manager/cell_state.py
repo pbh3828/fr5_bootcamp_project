@@ -13,8 +13,9 @@ cell_state.py
 [설계서와의 차이]
     1) D06 전이 1의 '시작'을 BOOT 라는 내부 상태로 둔다. TaskState 에 없는 값이라
        /task/state 로는 발행하지 않는다.
-    2) D06 표에 없는 전이 세 개를 EXTRA_TRANSITIONS 에 따로 둔다 (모두 제안):
-       재고 스캔 중 정지(D10 6.1), 그 뒤 RETRY, 그 뒤 ABORT.
+    2) D06 표에 없는 전이를 EXTRA_TRANSITIONS 에 따로 둔다 (모두 제안):
+       재고 스캔 중 정지(D10 6.1), 그 뒤 RETRY, 그 뒤 ABORT,
+       주문 중단 동작(SAFE_LIFT, NG 트레이, HOME)이 실패했을 때 ABORTED 에서 다시 정지.
 ==============================================================================
 """
 
@@ -89,6 +90,11 @@ EXTRA_TRANSITIONS: dict[tuple[int, Event], int] = {
     (S.WAITING_OPERATOR, Event.SCAN_RETRY): S.SCANNING_INVENTORY,
     # 주문이 없는 상황의 ABORT는 IDLE로 돌아간다는 뜻이다 (D10 6.1)
     (S.WAITING_OPERATOR, Event.SCAN_ABORT): S.IDLE,
+    # 주문 중단을 받은 뒤의 동작(SAFE_LIFT, NG 트레이, HOME)이 실패하거나 화면 E-STOP 으로
+    # 멈췄을 때: 다시 버튼 창을 연다. 이 전이가 없으면 ABORTED 에서 창 없이 멈춘 채 남는다.
+    # 창의 버튼은 주문 중단 하나이고, 누르면 전이 11로 그 동작을 다시 한다
+    (S.ABORTED, Event.HALT): S.WAITING_OPERATOR,
+    (S.ABORTED, Event.SOFT_ESTOP): S.WAITING_OPERATOR,
 }
 
 

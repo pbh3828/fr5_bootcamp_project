@@ -182,6 +182,47 @@ def test_pt7_restock_prompt_has_restock_done_and_abort():
     assert _press(book, prompt_id="ORD-0007-P1", command="RETRY") == ResultCode.NOT_ALLOWED_NOW
 
 
+@pytest.mark.parametrize(
+    "normal_situation, expected",
+    [
+        (prompt.SIT_HOLE_HALT, ("RETRY", "NEXT", "ABORT")),  # D07 6.5
+        (prompt.SIT_INSPECT_FAILED, ("RETRY", "ABORT")),
+        (prompt.SIT_PLAN_HALT, ("RETRY", "ABORT")),
+        (prompt.SIT_SCAN_HALT, ("RETRY", "ABORT")),
+        (prompt.SIT_SELF_CHECK_FAILED, ("RETRY",)),
+        (prompt.SIT_ABORT_FAILED, ("ABORT",)),
+    ],
+)
+def test_pt7_after_reset_shows_only_buttons_the_stage_can_handle(normal_situation, expected):
+    """PT-7 (버그 1·2): 정지 해제 뒤의 버튼 = (그 단계의 일반 버튼) ∩ (RETRY, NEXT, ABORT)."""
+    assert prompt.after_reset_allowed(normal_situation) == expected
+
+
+def test_pt7_open_with_explicit_buttons():
+    """PT-7: 창을 열 때 버튼을 따로 주면 그 버튼만 보이고, 문장도 그 버튼만 말한다."""
+    book = prompt.PromptBook()
+    spec = book.open(
+        situation=prompt.SIT_AFTER_RESET,
+        code=210,
+        case_id="X4",
+        text="",
+        allowed=("RETRY", "ABORT"),
+    )
+    assert spec.allowed == ("RETRY", "ABORT")
+    text = prompt.build_text(
+        situation=prompt.SIT_INSPECT_FAILED, code=210, case_id="X4", allowed=("RETRY", "ABORT")
+    )
+    assert "[재시도]" in text.todo and "[주문 중단]" in text.todo
+    assert "[확인 후 계속]" not in text.todo
+
+
+def test_pt7_abort_failed_prompt_has_abort_only():
+    """PT-7: 주문 중단 동작이 실패한 뒤의 창은 주문 중단 하나다."""
+    assert prompt.ALLOWED[prompt.SIT_ABORT_FAILED] == ("ABORT",)
+    text = prompt.build_text(situation=prompt.SIT_ABORT_FAILED, code=208, case_id="X3")
+    assert "[주문 중단]" in text.todo and "[재시도]" not in text.todo
+
+
 def test_pt7_every_prompt_has_at_most_four_buttons():
     """PT-7: 어느 상황이든 한 창의 버튼은 4개 이하다 (D07 6.5, 11/23 확정)."""
     for situation, allowed in prompt.ALLOWED.items():

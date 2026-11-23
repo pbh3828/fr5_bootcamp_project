@@ -242,18 +242,23 @@ def build_scan_overview_tree(node: Any) -> py_trees.composites.Sequence:
     )
 
 
-def build_scan_slots_tree(node: Any, slot_ids: Sequence[str]) -> py_trees.composites.Sequence:
+def build_scan_slots_tree(
+    node: Any, slot_ids: Sequence[str], full_scan: bool = False
+) -> py_trees.composites.Sequence:
     """2단계: 지정한 자리만 SLOT_VIEW 로 다시 보고, 전체 재고를 발행한 뒤 HOME.
 
     [인자] slot_ids: 1단계 뒤에도 UNKNOWN 인 자리, 또는 관리자가 고른 자리. 비어도 된다
+           full_scan: 이번 재고파악에서 모든 자리를 실제로 쟀는지. 전체 관찰(1단계)에
+                      이어 도는 경우만 True 다. 관리자가 고른 자리만 보는 경우는 False
     """
     children: list[Any] = []
     for slot_id in slot_ids:
         view = slot_view_pose(slot_id)
         children += [go_pose(node, view), _estimate_stock(node, view, [slot_id])]
     children += [
-        # 끝나면 full_scan=true 로 한 번 발행한다 (11/18 확정, D10 7.5의 5번)
-        Check("PublishInventory", node.bb, lambda: node.publish_inventory(full_scan=True)),
+        # 끝나면 재고를 한 번 발행한다. 모든 자리를 실제로 잰 재고파악일 때만 full_scan=true 다
+        # (11/18 확정, D10 7.5의 5번, InventoryState.msg)
+        Check("PublishInventory", node.bb, lambda: node.publish_inventory(full_scan=full_scan)),
         go_pose(node, POSE_HOME),
     ]
     return _seq("ScanTree.slots", children)
@@ -383,19 +388,25 @@ def _pick_from_slot(node: Any, job: HoleJob) -> list[Any]:
 
 
 def _reobserve(node: Any, job: HoleJob) -> list[Any]:
-    """4 자리 재관찰: DetectBlock → 집기 전 높이와 비교 → 통과하면 재고 −1 (FR-202)."""
+    """4 자리 재관찰: DetectBlock → 집기 전 높이와 비교 → 통과하면 재고 −1 (FR-202).
+
+    [주의] 이 단계에서는 블록을 들고 있다. DetectBlock 의 응답에서는 높이만 쓰고,
+           높이를 얻지 못하면 그 코드로 끝난다 (node.py 가 재시도 없이 정지한다).
+    """
     bb = node.bb
     product = node.cfg.products[job.item_code]
 
     def on_response(res: Any) -> int:
-        # 마지막 블록을 집어 자리가 비었다는 답은 오류가 아니다. 바닥 높이로 본다 (D10 5.2).
-        if res.code == ResultCode.OUT_OF_STOCK:
-            bb.data["after_top"] = node.floor_z(job.slot_id)
-            return OK
-        bb.data["after_top"] = res.detection.top_height
-        # TODO(C): 다음 블록이 기울어(102) 보이는 것처럼 '이번 집기와 무관한' 코드를
-        #          여기서 어떻게 볼지 정한다. 지금은 그대로 실패로 돌려준다.
-        return res.code
+        # 재관찰에서는 높이만 쓴다. 다음 블록에 관한 코드(102, 201)나 자리가 비었다는
+        # 답(301)은 이번 집기의 실패가 아니다 (policy.reobserve_height).
+        height = policy.reobserve_height(
+            res.code, res.detection.top_height, node.floor_z(job.slot_id)
+        )
+        if height is None:
+            # 높이를 얻지 못했다. 블록을 든 채이므로 그 코드로 정지한다 (자동 재시도 없음)
+            return res.code if res.code != OK else ResultCode.NODE_TIMEOUT
+        bb.data["after_top"] = height
+        return OK
 
     def judge() -> int:
         after_top = bb.data["after_top"]
@@ -670,7 +681,14 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
             return res.code  # 204 (Q6): 아무것도 고치지 않고 정지
         codes: dict[int, int] = {}
         for hole in res.holes:
-            job = bb.order.job(hole.hole_index)
+            try:
+                job = bb.order.job(hole.hole_index)
+            except KeyError:
+                # 주문에 없는 구멍 번호가 응답에 섞여 있다. 그 구멍만 건너뛰고 경고로 남긴다
+                node.get_logger().warn(
+                    f"InspectBox 응답에 주문에 없는 구멍 {hole.hole_index}이(가) 있어 건너뜁니다"
+                )
+                continue
             job.verdict = hole.verdict
             codes[hole.hole_index] = int(policy.judge_final_inspect(hole.verdict, job.status))
         bb.data["inspect_codes"] = codes  # node.py 가 AttemptRecord 와 복구에 쓴다

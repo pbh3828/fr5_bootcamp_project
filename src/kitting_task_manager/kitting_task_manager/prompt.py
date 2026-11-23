@@ -50,6 +50,8 @@ SIT_RESTOCK = "RESTOCK"
 SIT_SELF_CHECK_FAILED = "SELF_CHECK_FAILED"
 #: 재고 스캔 중 정지 (제안)
 SIT_SCAN_HALT = "SCAN_HALT"
+#: 주문 중단을 눌렀는데 그 뒤 동작(SAFE_LIFT, NG 트레이, HOME)이 실패함. ABORT 하나만 (제안)
+SIT_ABORT_FAILED = "ABORT_FAILED"
 
 #: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, D07 6.5, 11/23 확정)
 #:   실패 창        RETRY, NEXT, MANUAL_DONE, ABORT
@@ -65,7 +67,25 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_RESTOCK: (CMD_RESTOCK_DONE, CMD_ABORT),
     SIT_SELF_CHECK_FAILED: (CMD_RETRY,),
     SIT_SCAN_HALT: (CMD_RETRY, CMD_ABORT),
+    SIT_ABORT_FAILED: (CMD_ABORT,),
 }
+
+#: 화면 E-STOP 을 해제한 뒤 다시 여는 창에 보일 수 있는 버튼 (D07 6.5)
+AFTER_RESET_COMMANDS = (CMD_RETRY, CMD_NEXT, CMD_ABORT)
+
+
+def after_reset_allowed(normal_situation: str) -> tuple[str, ...]:
+    """화면 E-STOP 을 해제한 뒤 다시 여는 창의 버튼을 정한다.
+
+    [인자] normal_situation: 멈춘 단계의 일반 창 상황 (SIT_HOLE_HALT, SIT_INSPECT_FAILED 등)
+    [반환] (그 단계의 일반 버튼) 가운데 RETRY, NEXT, ABORT 인 것. 순서는 일반 창과 같다.
+           구멍 작업 중이면 RETRY, NEXT, ABORT (D07 6.5), 06 검사·04 계획·재고 스캔이면
+           RETRY, ABORT, 자가 점검이면 RETRY
+    [주의] 멈춘 단계가 처리할 수 없는 버튼을 보이지 않기 위해서다. 구멍 작업이 아닌
+           단계의 버튼 구성은 제안이다 (D07 6.5는 구멍 작업 중만 정했다).
+    """
+    return tuple(cmd for cmd in ALLOWED[normal_situation] if cmd in AFTER_RESET_COMMANDS)
+
 
 # ---------------- 창 문장 (D11 6.3 세 줄 틀, OperatorPrompt.text) ----------------
 #: 버튼 이름(command 값) → 화면 이름 (D07 6.5, 11/23 확정). 문장에서는 [재시도] 처럼 쓴다.
@@ -96,6 +116,7 @@ _SITUATION_HINTS: dict[tuple[str, str], str] = {
     (SIT_PLAN_HALT, CMD_RETRY): "상자를 다시 확인",
     (SIT_INSPECT_FAILED, CMD_RETRY): "한 번 더 고치고 검사",
     (SIT_INSPECT_FAILED, CMD_MANUAL_DONE): "손으로 고친 뒤 로봇이 다시 검사",
+    (SIT_ABORT_FAILED, CMD_ABORT): "주문 중단 동작(안전 높이로 올리기, HOME 복귀)을 다시 함",
 }
 
 #: 셋째 줄의 첫 문장. 상황 → 관리자가 버튼을 누르기 전에 할 일. 없으면 _TODO_DEFAULT
@@ -105,6 +126,7 @@ _TODO_LEAD: dict[str, str] = {
         "티칭 펜던트에서 로봇 오류나 비상정지를 해제하세요. 해제되면 버튼이 나타납니다."
     ),
     SIT_RESTOCK: "자리를 채운 뒤 누르세요. 채울 수 없으면 주문을 끝냅니다.",
+    SIT_ABORT_FAILED: "주문 중단 동작이 끝나지 못했습니다. 로봇 주변을 확인한 뒤 누르세요.",
 }
 _TODO_DEFAULT = "셀을 확인한 뒤 버튼을 고르세요."
 
@@ -184,6 +206,7 @@ def build_text(
     attempt: int = 0,
     attempt_limit: int = 0,
     detail: str = "",
+    allowed: tuple[str, ...] | None = None,
 ) -> PromptText:
     """버튼 창에 보일 문장 세 줄을 만든다. 상태를 바꾸지 않는다.
 
@@ -195,6 +218,7 @@ def build_text(
            item_name: 그 구멍의 상품 이름 (products.yaml name)
            attempt, attempt_limit: 지금 시도 번호와 그 구멍의 시도 한도. 0 이면 적지 않는다
            detail: 원인 뒤에 덧붙일 말. 예: 닿지 않는 목표 목록, 빈 자리 번호
+           allowed: 셋째 줄에 적을 버튼. None 이면 그 상황의 버튼(ALLOWED) 전부
     [반환] PromptText
     [순서] 1) 어디서 2) 원인과 사례·코드 3) 할 일
     """
@@ -226,7 +250,7 @@ def build_text(
     todo = "할 일: " + _TODO_LEAD.get(situation, _TODO_DEFAULT)
     hints = [
         f"[{BUTTON_LABELS[cmd]}] {_SITUATION_HINTS.get((situation, cmd), BUTTON_HINTS[cmd])}"
-        for cmd in ALLOWED[situation]
+        for cmd in (ALLOWED[situation] if allowed is None else allowed)
     ]
     if hints:
         todo += " " + " · ".join(hints)
@@ -282,12 +306,15 @@ class PromptBook:
         text: str,
         order_id: str = "",
         order_prompt_no: int = 0,
+        allowed: tuple[str, ...] | None = None,
     ) -> PromptSpec:
         """새 버튼 창을 연다. 이미 열린 창은 새 창으로 바뀐다.
 
         [인자] situation: SIT_* 가운데 하나
                order_id: 주문 중이면 주문 번호, 아니면 ""
                order_prompt_no: 그 주문에서 몇 번째 창인지 (1부터). 주문 중일 때만 쓴다
+               allowed: 보일 버튼. None 이면 그 상황의 버튼(ALLOWED) 전부.
+                        정지 해제 뒤의 창처럼 단계마다 버튼이 달라질 때 넘긴다
         [반환] 발행할 PromptSpec (active = True)
         [주의] need_area_clear_check 는 화면 E-STOP 창만 false 다. RESET 을 눌러도
                로봇이 움직이지 않기 때문이다. 나머지 창은 어느 버튼이든 로봇이
@@ -304,7 +331,7 @@ class PromptBook:
             code=int(code),
             case_id=case_id,
             text=text,
-            allowed=ALLOWED[situation],
+            allowed=ALLOWED[situation] if allowed is None else tuple(allowed),
             need_area_clear_check=(situation != SIT_SOFT_ESTOP),
             situation=situation,
         )

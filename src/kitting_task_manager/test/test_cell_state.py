@@ -77,6 +77,14 @@ def test_pt5_rejects_transition_not_in_table():
     assert not machine.can_go(Event.SCAN_REQUESTED)
 
 
+def test_pt5_failed_abort_motion_can_halt_again():
+    """PT-5: 주문 중단 뒤의 동작이 실패하면 ABORTED 에서 다시 정지하고, 주문 중단으로 되돌아온다."""
+    machine = _machine_at(S.ABORTED)
+    assert machine.go(Event.HALT) == S.WAITING_OPERATOR
+    assert machine.go(Event.OP_ABORT) == S.ABORTED  # 전이 11로 그 동작을 다시 한다
+    assert _machine_at(S.ABORTED).go(Event.SOFT_ESTOP) == S.WAITING_OPERATOR
+
+
 def test_pt5_extra_transitions_are_optional():
     """PT-5: 제안 전이(재고 스캔 중 정지 등)는 allow_extra=False 면 받지 않는다."""
     for (state, event), next_state in EXTRA_TRANSITIONS.items():

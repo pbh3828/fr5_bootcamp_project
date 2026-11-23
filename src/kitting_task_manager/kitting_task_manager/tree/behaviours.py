@@ -221,10 +221,27 @@ class ActionCall(_CallBase):
             self._cancel()
 
     def _cancel(self) -> None:
-        """진행 중인 goal 이 있으면 취소를 요청한다. 결과는 기다리지 않는다."""
+        """진행 중인 goal 이 있으면 취소를 요청한다. 결과는 기다리지 않는다.
+
+        [순서] 1) 수락된 goal 이 있으면 바로 취소를 요청한다
+               2) 아직 수락 응답을 받지 못했으면, 응답이 오는 대로 취소를 요청하게 걸어 둔다
+                  (걸어 두지 않으면 B는 그 Goal 을 수락해 끝까지 실행한다)
+        """
         if self._goal_handle is not None:
             self._goal_handle.cancel_goal_async()
             self._goal_handle = None
+        elif self._goal_future is not None:
+            # add_done_callback: future 가 끝나면 그 함수를 부르게 한다 (이미 끝났으면 곧 부른다)
+            self._goal_future.add_done_callback(self._cancel_when_accepted)
+            self._goal_future = None
+
+    # @staticmethod: self 를 쓰지 않는 함수. 객체 없이도 부를 수 있다.
+    @staticmethod
+    def _cancel_when_accepted(future: Any) -> None:
+        """[호출] 정지한 뒤에 goal 수락 응답이 도착했을 때. 수락됐으면 취소를 요청한다."""
+        handle = future.result()
+        if handle is not None and handle.accepted:
+            handle.cancel_goal_async()
 
 
 class Check(py_trees.behaviour.Behaviour):
