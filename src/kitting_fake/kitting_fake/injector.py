@@ -7,6 +7,8 @@ injector.py
   - 사례 번호(D02 7절의 P1, T3, Q1 등) 하나를, 가짜 노드의 어느 호출(target)이
     어떤 결과 코드(code)와 부수 효과(effect)를 낼지로 바꾼다 (INJECTION_TABLE).
   - Injector는 target별 호출 횟수를 세다가, at_attempt번째 호출에서 딱 한 번 주입한다.
+  - 사례를 쉼표로 이어 여러 개 줄 수 있다. 사례마다 @N 으로 주입 시점을 따로 정한다.
+    예: "Q3,I1@10" = 06 검사에서 덜 끼움(Q3), 그리고 10번째 '끼운 직후 확인'에서 덜 끼움(I1)
 [사용]
   injector = Injector("P5", at_attempt=1)
   hit = injector.check(TARGET_PICK)      # 첫 Pick에서 Injection, 그 뒤로는 None
@@ -17,6 +19,9 @@ injector.py
   - inject_at_attempt를 '대상 호출이 몇 번째로 불렸는지'로 센다 (제안).
     가짜 노드는 C의 시도 번호(TaskState.attempt)를 모르기 때문이다.
   - T1, T2는 그리퍼 간격으로는 구분되지 않아 가정으로 흉내 낸다 (assumed=True).
+  - D02 7절에 번호가 없는 상황은 임시 이름으로 둔다 (TEMP_CASES, assumed=True, 제안):
+    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, CAL. 번호가 정해지면 이름을 바꾼다.
+  - 사례를 쉼표로 여러 개 주는 형식("Q3,I1@10")은 이 파일이 정했다 (제안).
 ==============================================================================
 """
 
@@ -27,6 +32,8 @@ from dataclasses import dataclass
 # ---------------- 주입 대상 (target) ----------------
 # 가짜 노드가 check()에 넘기는 호출 이름이다. 서비스·액션 하나에 이름 하나를 쓴다.
 
+#: fake_vision /vision/check_calibration (00 자가 점검)
+TARGET_CHECK_CALIBRATION = "check_calibration"
 #: fake_vision /vision/detect_block
 TARGET_DETECT_BLOCK = "detect_block"
 #: fake_vision /vision/locate_box
@@ -73,8 +80,14 @@ EFFECT_HOLE_WRONG_COLOR = "hole_wrong_color"
 EFFECT_HOLE_WRONG_SIZE = "hole_wrong_size"
 #: 검사한 첫 구멍을 비운다
 EFFECT_HOLE_EMPTY = "hole_empty"
-#: 포장 위에 남는 블록 하나를 응답에 넣는다
+#: 포장 위에 남는 블록 하나를 둔다 (집을 수 있는 자세)
 EFFECT_EXTRA_BLOCK = "extra_block"
+#: 포장 위에 남는 블록 하나를 둔다 (누워서 집을 수 없는 자세)
+EFFECT_EXTRA_BLOCK_LYING = "extra_block_lying"
+#: 검사한 첫 구멍의 블록이 빠져 상자 위에 떨어져 있다 (집을 수 있는 자세)
+EFFECT_HOLE_DROP_GRASPABLE = "hole_drop_graspable"
+#: 검사한 첫 구멍의 블록이 빠져 상자 위에 떨어져 있다 (누워서 집을 수 없는 자세)
+EFFECT_HOLE_DROP_LYING = "hole_drop_lying"
 
 
 class InjectorError(ValueError):
@@ -195,9 +208,8 @@ INJECTION_TABLE: dict[str, Injection] = {
         TARGET_INSPECT_BOX_FULL,
         0,
         EFFECT_EXTRA_BLOCK,
-        0,  # 집을 수 있는 블록이면 C가 NG 트레이로 옮기고 계속한다. 못 집으면 205
-        "포장 위 남는 블록 (집을 수 있음). 집는 방법은 미정 (D10 11절 3번)",
-        assumed=True,
+        0,  # C가 Pick(SOURCE_POSE)로 집어 NG 트레이에 놓고 다시 검사한다 (11/23 확정)
+        "포장 위 남는 블록 (집을 수 있음). 못 집는 블록은 EXTRA_LYING",
     ),
     "Q6": Injection(
         "Q6", TARGET_INSPECT_BOX_FULL, 204, "", 204, "검사 중 상자 문제"
@@ -224,64 +236,147 @@ INJECTION_TABLE: dict[str, Injection] = {
     ),
 }
 
+# ---- 임시 이름 사례: D02 7절에 번호가 없는 상황 (assumed=True, 제안) ----
+#: 임시 이름 목록. D02에 번호가 생기면 그 번호로 바꾼다
+TEMP_CASES: tuple[str, ...] = ("DROP_GRASP", "DROP_LYING", "DROP_LOST", "EXTRA_LYING", "CAL")
+INJECTION_TABLE.update(
+    {
+        "DROP_GRASP": Injection(
+            "DROP_GRASP",
+            TARGET_INSPECT_BOX_SINGLE,
+            0,
+            EFFECT_HOLE_DROP_GRASPABLE,
+            109,  # HOLE_EMPTY (C가 만듦). C는 그 블록을 Pick(SOURCE_POSE)로 집어 다시 끼운다
+            "끼운 직후 확인: 구멍이 비고 블록이 상자 위에 있음 (집을 수 있음, FR-310)",
+            assumed=True,
+        ),
+        "DROP_LYING": Injection(
+            "DROP_LYING",
+            TARGET_INSPECT_BOX_SINGLE,
+            0,
+            EFFECT_HOLE_DROP_LYING,
+            205,  # EXTRA_BLOCK_ON_BOX (C가 만듦)
+            "끼운 직후 확인: 구멍이 비고 블록이 상자 위에 누워 있음 (집을 수 없음)",
+            assumed=True,
+        ),
+        "DROP_LOST": Injection(
+            "DROP_LOST",
+            TARGET_INSPECT_BOX_SINGLE,
+            0,
+            EFFECT_HOLE_EMPTY,
+            203,  # DROPPED_UNKNOWN (C가 만듦)
+            "끼운 직후 확인: 구멍이 비고 블록을 찾지 못함",
+            assumed=True,
+        ),
+        "EXTRA_LYING": Injection(
+            "EXTRA_LYING",
+            TARGET_INSPECT_BOX_FULL,
+            0,
+            EFFECT_EXTRA_BLOCK_LYING,
+            205,  # EXTRA_BLOCK_ON_BOX (C가 만듦)
+            "06 검사: 포장 위 남는 블록이 누워 있음 (집을 수 없음)",
+            assumed=True,
+        ),
+        "CAL": Injection(
+            "CAL",
+            TARGET_CHECK_CALIBRATION,
+            211,  # CALIBRATION_ERROR
+            "",
+            211,
+            "00 자가 점검: 보정 점검 실패 (SC-08)",
+            assumed=True,
+        ),
+    }
+)
+
 #: 아직 표에 없는 사례. TODO(C): 방법이 정해지면 INJECTION_TABLE로 옮긴다.
 #: (지금은 D02 7절의 25개 사례가 모두 표에 있어 비어 있다)
 TODO_CASES: tuple[str, ...] = ()
 
 
+def parse_cases(spec: str, default_at: int = 1) -> list[tuple[Injection, int]]:
+    """주입 사례 문자열을 (주입 내용, 주입 시점) 목록으로 바꾼다.
+
+    [인자] spec: "" | "P5" | "Q3,I1@10" 처럼 쉼표로 이은 사례 (대소문자 구분 없음).
+                 사례 뒤 @N 은 그 사례만의 주입 시점이다
+           default_at: @N 이 없는 사례의 주입 시점 (1부터)
+    [반환] 적힌 순서의 목록. spec 이 비었으면 빈 목록
+    [예외] InjectorError: 표에 없는 사례, 숫자가 아니거나 1보다 작은 시점
+    """
+    cases: list[tuple[Injection, int]] = []
+    for token in spec.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        # partition("@"): "I1@10" → ("I1", "@", "10"). @ 가 없으면 뒤 둘은 빈 문자열이다
+        name, _, at_text = token.partition("@")
+        key = name.strip().upper()
+        if key not in INJECTION_TABLE:
+            known = ", ".join(INJECTION_TABLE)
+            raise InjectorError(f"모르는 주입 사례 {name!r}. 쓸 수 있는 값: {known}")
+        try:
+            at = int(at_text) if at_text.strip() else default_at
+        except ValueError:
+            raise InjectorError(f"주입 시점은 숫자여야 한다: {token!r}") from None
+        if at < 1:
+            raise InjectorError(f"inject_at_attempt는 1 이상이어야 한다: {at}")
+        cases.append((INJECTION_TABLE[key], at))
+    return cases
+
+
 class Injector:
-    """사례 하나를 정해진 시점에 한 번 주입한다. 가짜 노드마다 하나씩 가진다."""
+    """사례를 정해진 시점에 한 번씩 주입한다. 가짜 노드마다 하나씩 가진다."""
 
     def __init__(self, case_id: str = "", at_attempt: int = 1) -> None:
         """
-        [인자] case_id: 사례 번호. ""이면 주입하지 않는다 (대소문자 구분 없음)
+        [인자] case_id: 사례 번호. ""이면 주입하지 않는다 (대소문자 구분 없음).
+                        쉼표로 여러 개를 줄 수 있고, 사례 뒤 @N 으로 시점을 따로 정한다
                at_attempt: 대상 호출의 몇 번째에서 주입할지 (1부터, default: 1)
         [예외] InjectorError: 표에 없는 사례, at_attempt < 1
         """
-        key = case_id.strip().upper()
-        if key and key not in INJECTION_TABLE:
-            known = ", ".join(INJECTION_TABLE)
-            raise InjectorError(f"모르는 주입 사례 {case_id!r}. 쓸 수 있는 값: {known}")
         if at_attempt < 1:
             raise InjectorError(f"inject_at_attempt는 1 이상이어야 한다: {at_attempt}")
-        #: 주입할 내용. 주입하지 않으면 None
-        self._injection: Injection | None = INJECTION_TABLE.get(key)
-        #: 대상 호출의 몇 번째에서 주입할지
-        self._at_attempt = at_attempt
+        #: 주입할 내용과 시점 (적힌 순서). 주입하지 않으면 빈 목록
+        self._cases: list[tuple[Injection, int]] = parse_cases(case_id, at_attempt)
+        #: 사례마다 이미 주입했나 (_cases 와 같은 순서). 사례 하나는 한 번만 주입한다
+        self._done: list[bool] = [False] * len(self._cases)
         #: target → 지금까지 불린 횟수
         self._calls: dict[str, int] = {}
-        #: 이미 주입했나 (한 번만 주입한다)
-        self._fired = False
 
     # @property: 함수를 변수처럼 읽게 해 주는 문법 (injector.active)
     @property
     def active(self) -> bool:
-        """주입할 사례가 있고 아직 주입하지 않았으면 True."""
-        return self._injection is not None and not self._fired
+        """아직 주입하지 않은 사례가 남아 있으면 True."""
+        return not all(self._done)
 
     @property
     def fired(self) -> bool:
-        """이미 주입했으면 True."""
-        return self._fired
+        """사례가 있고 모두 주입했으면 True."""
+        return bool(self._cases) and all(self._done)
 
     @property
     def injection(self) -> Injection | None:
-        """고른 주입 내용. 사례를 주지 않았으면 None."""
-        return self._injection
+        """고른 주입 내용 (여럿이면 첫 번째). 사례를 주지 않았으면 None."""
+        return self._cases[0][0] if self._cases else None
+
+    @property
+    def injections(self) -> tuple[Injection, ...]:
+        """고른 주입 내용 전부 (적힌 순서)."""
+        return tuple(injection for injection, _ in self._cases)
 
     def check(self, target: str) -> Injection | None:
         """호출 하나를 세고, 지금이 주입할 때면 Injection을 돌려준다.
 
         [호출] 가짜 노드의 서비스·액션 콜백이 응답을 만들기 전에 한 번
         [인자] target: 지금 불린 호출 이름 (TARGET_*)
-        [반환] 주입할 때면 Injection, 아니면 None
+        [반환] 주입할 때면 Injection, 아니면 None. 같은 호출에 두 사례가 겹치면 먼저 적힌 것
         [주의] 부를 때마다 횟수가 늘어난다. 콜백 한 번에 한 번만 부른다.
         """
         count = self._calls.get(target, 0) + 1
         self._calls[target] = count
-        if self._injection is None or self._fired:
-            return None
-        if self._injection.target != target or count != self._at_attempt:
-            return None
-        self._fired = True
-        return self._injection
+        for index, (injection, at) in enumerate(self._cases):
+            if self._done[index] or injection.target != target or count != at:
+                continue
+            self._done[index] = True
+            return injection
+        return None

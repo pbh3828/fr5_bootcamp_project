@@ -15,6 +15,7 @@ import pytest
 from kitting_fake.injector import (
     EFFECT_DROP_HELD,
     INJECTION_TABLE,
+    TARGET_CHECK_CALIBRATION,
     TARGET_DETECT_BLOCK,
     TARGET_GET_GRIP_STATE,
     TARGET_GO_POSE,
@@ -22,9 +23,11 @@ from kitting_fake.injector import (
     TARGET_INSPECT_BOX_SINGLE,
     TARGET_PICK,
     TARGET_PLACE,
+    TEMP_CASES,
     TODO_CASES,
     Injector,
     InjectorError,
+    parse_cases,
 )
 
 #: D02 7절의 사례 25개
@@ -38,9 +41,13 @@ ALL_CASES = (
 
 
 def test_table_covers_all_cases():
-    """D02 7절의 모든 사례가 주입 표나 TODO 목록 가운데 한 곳에 있다."""
-    assert set(INJECTION_TABLE) | set(TODO_CASES) == set(ALL_CASES)
+    """D02 7절의 모든 사례가 주입 표나 TODO 목록 가운데 한 곳에 있다.
+
+    표에는 그 밖에 임시 이름 사례(TEMP_CASES)만 더 있다.
+    """
+    assert set(INJECTION_TABLE) | set(TODO_CASES) == set(ALL_CASES) | set(TEMP_CASES)
     assert not set(INJECTION_TABLE) & set(TODO_CASES)
+    assert not set(ALL_CASES) & set(TEMP_CASES)
     for case_id, injection in INJECTION_TABLE.items():
         assert injection.case_id == case_id
         assert injection.target, f"{case_id}: 대상 호출이 비어 있음"
@@ -147,3 +154,69 @@ def test_bad_arguments_raise():
         Injector("Z9")
     with pytest.raises(InjectorError, match="1 이상"):
         Injector("P5", at_attempt=0)
+
+
+# ---------------- 임시 이름 사례 (D02 7절에 번호가 없는 상황) ----------------
+
+
+@pytest.mark.parametrize(
+    ("case_id", "target", "code", "expect_code"),
+    [
+        ("DROP_GRASP", TARGET_INSPECT_BOX_SINGLE, 0, 109),  # 떨어진 블록을 집어 다시 끼움
+        ("DROP_LYING", TARGET_INSPECT_BOX_SINGLE, 0, 205),  # 떨어졌는데 집을 수 없음
+        ("DROP_LOST", TARGET_INSPECT_BOX_SINGLE, 0, 203),  # 구멍이 비고 블록을 못 찾음
+        ("EXTRA_LYING", TARGET_INSPECT_BOX_FULL, 0, 205),  # 06에서 집을 수 없는 남는 블록
+        ("CAL", TARGET_CHECK_CALIBRATION, 211, 211),  # 보정 점검 실패
+    ],
+)
+def test_temp_cases(case_id, target, code, expect_code):
+    """임시 이름 사례는 assumed=True 이고, 대상 호출과 기대 코드가 지시서 6절과 같다."""
+    injection = INJECTION_TABLE[case_id]
+    assert case_id in TEMP_CASES
+    assert injection.assumed
+    assert (injection.target, injection.code, injection.expect_code) == (target, code, expect_code)
+    assert injection.code != 0 or injection.effect
+
+
+def test_q5_is_a_graspable_extra_block():
+    """Q5는 집을 수 있는 남는 블록이다. C가 치우고 계속하므로 기대 코드는 0이다."""
+    q5 = INJECTION_TABLE["Q5"]
+    assert (q5.target, q5.code, q5.expect_code) == (TARGET_INSPECT_BOX_FULL, 0, 0)
+    assert q5.effect != INJECTION_TABLE["EXTRA_LYING"].effect
+
+
+# ---------------- 여러 사례를 함께 주입 ----------------
+
+
+def test_parse_cases_with_own_attempt():
+    """쉼표로 이은 사례는 적힌 순서로 읽고, @N 이 없으면 기본 시점을 쓴다."""
+    cases = parse_cases(" q3 , I1@10 ", default_at=2)
+    assert [(injection.case_id, at) for injection, at in cases] == [("Q3", 2), ("I1", 10)]
+    assert parse_cases("") == []
+    assert parse_cases(" , ") == []
+
+
+def test_two_cases_fire_once_each_at_their_own_time():
+    """Q3 은 첫 06 검사에서, I1 은 열 번째 '끼운 직후 확인'에서 한 번씩 주입한다."""
+    injector = Injector("Q3,I1@10")
+    assert [i.case_id for i in injector.injections] == ["Q3", "I1"]
+    for _ in range(9):
+        assert injector.check(TARGET_INSPECT_BOX_SINGLE) is None  # 구멍 9개의 확인
+    hit = injector.check(TARGET_INSPECT_BOX_FULL)  # 첫 06 검사
+    assert hit is not None and hit.case_id == "Q3"
+    assert injector.active and not injector.fired  # I1 이 남았다
+    hit = injector.check(TARGET_INSPECT_BOX_SINGLE)  # 07 복구의 끼운 직후 확인 (10번째)
+    assert hit is not None and hit.case_id == "I1"
+    assert injector.fired and not injector.active
+    assert injector.check(TARGET_INSPECT_BOX_SINGLE) is None
+    assert injector.check(TARGET_INSPECT_BOX_FULL) is None
+
+
+def test_bad_case_list_raises():
+    """목록 안의 모르는 사례와 잘못된 시점은 오류다."""
+    with pytest.raises(InjectorError, match="모르는"):
+        Injector("Q3,Z9")
+    with pytest.raises(InjectorError, match="숫자"):
+        Injector("Q3@두번")
+    with pytest.raises(InjectorError, match="1 이상"):
+        Injector("Q3@0")

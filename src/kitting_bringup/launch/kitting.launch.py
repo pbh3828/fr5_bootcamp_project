@@ -10,7 +10,11 @@ kitting.launch.py
   scenario           가짜 시나리오 이름 (default: basic_ok)
                      kitting_bringup/fake_scenarios/<이름>.yaml 을 읽는다
   inject_case        주입할 예외 사례 (default: 없음). 예: P5, T3, Q1 (D02 7절)
-  inject_at_attempt  대상 호출이 몇 번째 불릴 때 주입할지 (default: 1)
+                     D02에 번호가 없는 상황은 임시 이름을 쓴다 (kitting_fake/injector.py):
+                       DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, CAL
+                     쉼표로 여러 개를 줄 수 있고 사례 뒤 @N 으로 시점을 따로 정한다.
+                       예: inject_case:="Q3,I1@10"
+  inject_at_attempt  대상 호출이 몇 번째 불릴 때 주입할지 (default: 1). @N 이 없는 사례에 쓴다
   config_dir         설정 폴더 (default: 설치된 kitting_bringup/config)
 
 [실행 조합 예]

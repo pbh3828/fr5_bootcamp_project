@@ -36,6 +36,8 @@
 #   go_pose_s / pick_s / place_s   (default: 0.5 / 1.0 / 1.0)
 # inject:       기본 오류 주입. launch 인자 inject_case가 비었을 때만 쓴다.
 #   case:           사례 번호 (D02 7절: P1~P7, T1~T6, I1, I2, Q1~Q6, X1~X4). ""이면 없음.
+#                   임시 이름(DROP_GRASP 등)과 쉼표로 여러 개 주는 형식("Q3,I1@10")은
+#                   kitting_fake/injector.py 머리말에 있다.
 #   at_attempt:     주입 대상 호출의 몇 번째에서 주입할지. 범위 1 이상 (default: 1)
 #                   예: P5는 Pick이 대상이므로 2면 두 번째 Pick에서 빈손이 된다.
 # ==============================================================================
