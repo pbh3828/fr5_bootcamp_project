@@ -85,8 +85,15 @@ class HoleJob:
     rank: int = -1
     #: 지금까지 시도 수. 첫 시도가 1 (D10 5.1). 3xx 보충 대기는 세지 않는다
     attempt: int = 0
-    #: 관리자 RETRY로 더 받은 시도 수. 누를 때마다 1 (D10 6.3)
+    #: 관리자 RETRY로 더 받은 시도 수. 누를 때마다 1 (D10 6.3).
+    #: 07 복구를 시작할 때 0으로 되돌린다 (그때부터는 recovery_base 를 기준으로 센다)
     extra_attempts: int = 0
+    #: 07 복구를 시작할 때의 attempt 값. 05에서는 None.
+    #: None 이 아니면 시도 한도를 recovery_base + task.yaml recovery_attempts 로 센다 (D06 4.3)
+    recovery_base: int | None = None
+    #: 07 복구에서 이 구멍을 고쳐야 하는 이유 (06 검사가 정한 결과 코드 107·108·109).
+    #: 고칠 것이 없거나 고치기 시작했으면 0
+    repair_code: int = 0
     #: HOLE_* 가운데 하나 (codes.HoleStatus 숫자)
     status: int = HOLE_PENDING
     #: 마지막 HoleInspection.verdict. 아직 검사하지 않았으면 None

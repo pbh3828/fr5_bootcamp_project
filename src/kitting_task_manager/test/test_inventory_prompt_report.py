@@ -272,6 +272,8 @@ def test_config_loads_real_files(cfg):
     assert set(cfg.boxes) == {"BASIC", "PREMIUM"}
     assert len(cfg.slots) == 9
     assert cfg.task.max_attempts == 3
+    assert cfg.task.kit_inspections == 3
+    assert cfg.task.recovery_attempts == 1  # 11/23 확정
     assert cfg.task.timeouts.place_s == 90
     assert cfg.products["2x2_red"].stack_height_m == pytest.approx(0.050)
     assert cfg.task.stock_offset_warn_m == pytest.approx(0.005)
@@ -283,6 +285,29 @@ def test_config_missing_dir_fails(tmp_path):
     # tmp_path: pytest 가 주는 빈 임시 폴더
     with pytest.raises(ConfigError):
         load_config(str(tmp_path))
+
+
+def test_config_rejects_negative_recovery_attempts(cfg):
+    """D06 6절: recovery_attempts 는 0 이상이어야 한다 (0이면 07에서 고치지 않는다)."""
+    from dataclasses import replace  # 사본을 만들며 일부 값만 바꾼다
+
+    check_config(replace(cfg, task=replace(cfg.task, recovery_attempts=0)))  # 0은 된다
+    with pytest.raises(ConfigError, match="recovery_attempts"):
+        check_config(replace(cfg, task=replace(cfg.task, recovery_attempts=-1)))
+
+
+def test_config_requires_recovery_attempts_key(config_dir):
+    """D06 6절: task.yaml 에 recovery_attempts 가 없으면 노드를 시작하지 않는다."""
+    import yaml
+
+    from kitting_task_manager.config import parse_task
+
+    with open(f"{config_dir}/task.yaml", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    assert parse_task(data).recovery_attempts == 1
+    del data["recovery_attempts"]
+    with pytest.raises(ConfigError, match="recovery_attempts"):
+        parse_task(data)
 
 
 def test_config_cross_check_catches_bad_slot(cfg):

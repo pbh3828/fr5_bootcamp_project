@@ -24,8 +24,10 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        만든다'로 단순하게 하려는 것이다 (제안).
     2) 자가 점검에서 CheckCalibration 앞에 GoPose(BOX_VIEW) 를 넣었다. 기준 마커가
        BOX_VIEW 화면 안에 있어야 하기 때문이다 (D08 5.1).
-    3) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번),
-       07 복구 순서 (D10 5.4), Q5 남는 블록 치우기 (D10 11절 3번 미정).
+    3) 07 복구에는 트리를 따로 두지 않는다. node.py 가 고칠 구멍마다 구멍 트리를
+       '재시도 전 동작 + 다시 시작할 단계'로 돌린다 (D06 4.3).
+    4) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번),
+       Q5 남는 블록 치우기.
 ==============================================================================
 """
 
@@ -479,9 +481,7 @@ def _place_in_hole(node: Any, job: HoleJob) -> list[Any]:
     return [_place(node, "Place(TARGET_HOLE)", fill, step=STEP_PLACE)]
 
 
-def _inspect_one_hole(
-    node: Any, job: HoleJob, step: str, judge: Callable[[Any], int]
-) -> list[Any]:
+def _inspect_one_hole(node: Any, job: HoleJob, step: str, judge: Callable[[Any], int]) -> list[Any]:
     """구멍 하나를 검사하는 행동 묶음: GoPose(BOX_VIEW) → InspectBox([그 구멍]).
 
     [호출] 끼운 직후 확인(_post_insert_check)과 '확인 후 계속' 뒤 확인(build_manual_check_tree)
@@ -638,7 +638,16 @@ def build_hole_tree(
 
 # ---------------- 06 품질검사 (D10 5.4, FR-401) ----------------
 def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
-    """GoPose(BOX_VIEW) → InspectBox(전체). 구멍별 코드는 data["inspect_codes"] 에 둔다."""
+    """06 품질검사 트리: GoPose(BOX_VIEW) → InspectBox(전체).
+
+    [반환] 검사를 마치면 SUCCESS 다 (불합격 구멍이 있어도). 검사를 하지 못하면 FAILURE
+           (이동 실패, 204 상자 문제 등).
+    [순서] 검사 결과는 블랙보드 data 에 두고, 합격·07 복구·정지는 node.py 가
+           policy.plan_recovery 로 가른다:
+             "inspect_codes"      {구멍 번호: 결과 코드} (policy.judge_final_inspect)
+             "extra_block_poses"  포장 위 남는 블록의 자세 목록 (Q5)
+             "extra_block_flags"  그 블록마다 집을 수 있는지 (자세와 같은 순서)
+    """
     bb = node.bb
 
     def make_request() -> Any:
@@ -662,14 +671,11 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
             job.verdict = hole.verdict
             codes[hole.hole_index] = int(policy.judge_final_inspect(hole.verdict, job.status))
         bb.data["inspect_codes"] = codes  # node.py 가 AttemptRecord 와 복구에 쓴다
-        bb.data["extra_blocks"] = len(res.extra_block_poses)
-        # TODO(C): Q5 — 집을 수 있는 남는 블록은 NG 트레이로 치운다 (D10 5.4의 2번).
-        #          구멍이 아닌 위치를 Pick 으로 집는 방법은 미정이다 (D10 11절 3번).
-        if res.extra_block_poses:
-            return ResultCode.EXTRA_BLOCK_ON_BOX
-        failed = sorted(code for code in codes.values() if code != OK)
-        # 2xx가 하나라도 있으면 그것을 대표로 돌려준다 (정지가 먼저다, D10 5.4의 1번).
-        return failed[-1] if failed else OK
+        bb.data["extra_block_poses"] = list(res.extra_block_poses)
+        bb.data["extra_block_flags"] = policy.extra_block_flags(
+            len(res.extra_block_poses), res.extra_block_graspable
+        )
+        return OK  # 검사는 마쳤다. 불합격 처리는 node.py 가 한다
 
     timeout = node.cfg.task.timeouts.vision_s
     return _seq(

@@ -17,9 +17,17 @@ from kitting_task_manager.codes import Verdict as V
 from kitting_task_manager.order import HOLE_DONE, HOLE_MANUAL, HOLE_SKIPPED, HoleJob
 
 
-def _job(attempt=1, extra=0):
-    """시도 수만 다른 구멍 작업을 만든다."""
-    return HoleJob(0, "1x1", "1x1_yellow", "S1", attempt=attempt, extra_attempts=extra)
+def _job(attempt=1, extra=0, recovery_base=None):
+    """시도 수만 다른 구멍 작업을 만든다. recovery_base 를 주면 07 복구 중인 구멍이다."""
+    return HoleJob(
+        0,
+        "1x1",
+        "1x1_yellow",
+        "S1",
+        attempt=attempt,
+        extra_attempts=extra,
+        recovery_base=recovery_base,
+    )
 
 
 # ---------------- PT-3 결정 함수 (D10 5.1, 5.3) ----------------
@@ -98,6 +106,102 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
 def test_pt3_resume_point_after_operator_retry(halt_code, halt_step, holding, expected):
     """PT-3: 관리자 RETRY 뒤 다시 시작할 단계와 그 전 동작 (D10 6.4)."""
     assert policy.resume_point(halt_code, halt_step, holding) == expected
+
+
+def test_pt3_recovery_gives_one_more_attempt_without_reset(cfg):
+    """PT-3: 07 복구는 attempt 를 0으로 되돌리지 않고 구멍마다 recovery_attempts 번만 더 준다.
+
+    task.yaml recovery_attempts = 1 (11/23 확정, D06 4.3, FR-403)
+    """
+    assert cfg.task.recovery_attempts == 1
+    # 05에서 한 번에 끝난 구멍(attempt 1)을 07에서 고친다: 한도는 1 + 1 = 2
+    assert policy.attempt_limit(_job(attempt=1), cfg.task) == cfg.task.max_attempts  # 05
+    assert policy.attempt_limit(_job(attempt=2, recovery_base=1), cfg.task) == 2  # 07
+    # 그 한 번이 실패하면 재시도하지 않고 정지한다 (버튼 창)
+    assert policy.decide(107, _job(attempt=2, recovery_base=1), cfg.task).kind == policy.KIND_HALT
+    # 05에서 세 번 다 쓴 구멍도 07에서는 한 번 더 받는다 (3 + 1 = 4)
+    used_up = _job(attempt=4, recovery_base=3)
+    assert policy.attempt_limit(used_up, cfg.task) == 4
+    assert policy.decide(103, used_up, cfg.task).kind == policy.KIND_HALT
+    # 관리자 RETRY 는 07에서도 한 번씩 더 준다
+    assert policy.decide(103, _job(attempt=2, extra=1, recovery_base=1), cfg.task).kind == (
+        policy.KIND_RETRY
+    )
+
+
+def test_pt3_recovery_attempts_two_allows_one_retry(cfg):
+    """PT-3: recovery_attempts 를 2로 두면 07에서 한 번 실패해도 한 번 더 재시도한다."""
+    from dataclasses import replace  # 사본을 만들며 일부 값만 바꾼다
+
+    task = replace(cfg.task, recovery_attempts=2)
+    assert policy.decide(107, _job(attempt=2, recovery_base=1), task).kind == policy.KIND_RETRY
+    assert policy.decide(107, _job(attempt=3, recovery_base=1), task).kind == policy.KIND_HALT
+
+
+@pytest.mark.parametrize(
+    "code, pre_actions, restart_step",
+    [
+        (108, ("PICK_SOURCE_HOLE", "PLACE_NG_TRAY"), "observe_slot"),  # Q1·Q2: 빼서 NG, 05 순서로
+        (107, ("PICK_SOURCE_HOLE",), "place"),  # Q3: 빼서 다시 끼움
+        (109, (), "observe_slot"),  # Q4: 05 순서로 다시
+    ],
+)
+def test_pt3_repair_rules_for_07(code, pre_actions, restart_step):
+    """PT-3: 07 복구의 구멍별 처리 (D06 4.3)."""
+    rule = policy.repair_rule(code)
+    assert (rule.pre_actions, rule.restart_step) == (pre_actions, restart_step)
+
+
+@pytest.mark.parametrize("code", [0, 203, 204, 205, 999])
+def test_pt3_2xx_is_not_repaired_in_07(code):
+    """PT-3: 2xx(와 1xx가 아닌 코드)는 07에서 고치지 않는다."""
+    assert policy.repair_rule(code) is None
+
+
+def _plan(hole_codes, *, extra=(), done=1, limit=3, recovery_attempts=1):
+    """plan_recovery 를 짧게 부르는 도우미. 기본은 첫 검사, 한도 3번, 남는 블록 없음."""
+    return policy.plan_recovery(
+        hole_codes=hole_codes,
+        extra_graspable=extra,
+        inspections_done=done,
+        inspection_limit=limit,
+        recovery_attempts=recovery_attempts,
+    )
+
+
+def test_pt3_plan_recovery_passes_when_all_holes_ok():
+    """PT-3: 불합격 구멍도 남는 블록도 없으면 합격이다."""
+    plan = _plan({0: 0, 1: 0, 2: 0})
+    assert plan.passed and plan.halt_code == 0 and plan.holes == ()
+
+
+def test_pt3_plan_recovery_repairs_failed_holes_in_hole_index_order():
+    """PT-3: 1xx 불합격 구멍은 hole_index 순서로 고친다 (planner.repair_order)."""
+    plan = _plan({7: 108, 0: 0, 3: 107, 5: 109})
+    assert not plan.passed
+    assert (plan.halt_code, plan.holes) == (0, (3, 5, 7))
+
+
+def test_pt3_plan_recovery_halts_on_2xx_without_repair():
+    """PT-3: 2xx 구멍이 하나라도 있으면 다른 구멍도 고치지 않고 그 코드로 정지한다."""
+    plan = _plan({0: 107, 1: 203, 2: 108})
+    assert (plan.halt_code, plan.holes) == (203, ())
+
+
+def test_pt3_plan_recovery_halts_after_third_inspection():
+    """PT-3: 검사는 최대 3번, 곧 복구는 최대 2번이다. 3번째도 불합격이면 정지 (D06 4.3)."""
+    assert _plan({0: 107}, done=1).holes == (0,)  # 1번째 검사 뒤: 복구 1
+    assert _plan({0: 107}, done=2).holes == (0,)  # 2번째 검사 뒤: 복구 2
+    third = _plan({0: 107, 4: 108}, done=3)
+    assert (third.halt_code, third.holes) == (108, ())  # 3번째 검사 뒤: 정지 (큰 코드로)
+    # 관리자 RETRY 가 검사 한도를 1 늘리면 한 번 더 고친다
+    assert _plan({0: 107, 4: 108}, done=3, limit=4).holes == (0, 4)
+
+
+def test_pt3_plan_recovery_without_recovery_attempts_halts():
+    """PT-3: recovery_attempts 가 0이면 07에서 고치지 않고 정지한다."""
+    plan = _plan({2: 107}, recovery_attempts=0)
+    assert (plan.halt_code, plan.holes) == (107, ())
 
 
 @pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 999])

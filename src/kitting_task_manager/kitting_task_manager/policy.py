@@ -10,7 +10,8 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
 [순서] 1) judge_*  : 검사 지점의 응답을 결과 코드로 바꾼다 (D10 5.2)
        2) decide    : 결과 코드로 계속·재시도·정지·보충 대기를 가른다 (D10 5.1)
        3) resume_point: 관리자 RETRY 뒤 다시 시작할 단계를 정한다
-       4) case_id_for: 기록과 화면에 쓸 예외 사례 번호를 찾는다 (D02 7절)
+       4) plan_recovery: 06 품질검사 결과로 합격·07 복구·정지를 가른다 (D06 4.3)
+       5) case_id_for: 기록과 화면에 쓸 예외 사례 번호를 찾는다 (D02 7절)
 [근거] D10 5절, D06 5절, D07 3절, FR-501~505, 시험 PT-3·PT-4
 [설계서와의 차이]
     1) 208 MOTION_FAILED 의 사례를 "X3"으로 돌려준다. D10 5.2는 빈 문자열이지만
@@ -22,7 +23,7 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from kitting_task_manager.codes import GripStateValue, ResultCode, Verdict, code_group
 from kitting_task_manager.config import TaskConfig
@@ -38,6 +39,7 @@ from kitting_task_manager.order import (
     STEP_TRANSIT_CHECK,
     HoleJob,
 )
+from kitting_task_manager.planner import repair_order
 
 # ---------------- 결정 (D10 5.1) ----------------
 #: Decision.kind 값
@@ -90,9 +92,7 @@ RETRY_RULES: dict[int, RetryRule] = {
 _STEP_RETRY_RULES: dict[tuple[int, str], RetryRule] = {
     # 끼운 직후 확인에서 구멍이 비었고 떨어진 블록을 집을 수 있을 때: 그 블록을 집어
     # 같은 구멍에 바로 다시 끼운다. NG 트레이를 거치지 않는다 (D07 6.1, FR-310, 11/23 확정)
-    (ResultCode.HOLE_EMPTY, STEP_POST_INSERT_CHECK): RetryRule(
-        (PRE_PICK_SOURCE_POSE,), STEP_PLACE
-    ),
+    (ResultCode.HOLE_EMPTY, STEP_POST_INSERT_CHECK): RetryRule((PRE_PICK_SOURCE_POSE,), STEP_PLACE),
 }
 
 
@@ -117,6 +117,21 @@ class Decision:
     restart_step: str = ""
 
 
+def attempt_limit(job: HoleJob, cfg: TaskConfig) -> int:
+    """이 구멍의 시도 한도를 돌려준다. attempt 가 이 값에 닿으면 더 재시도하지 않는다.
+
+    [인자] job: 구멍 작업, cfg: task.yaml (max_attempts, recovery_attempts)
+    [반환] 05 (recovery_base 가 None): max_attempts + extra_attempts
+           07 (recovery_base 가 있음): recovery_base + recovery_attempts + extra_attempts
+    [주의] 07에서는 attempt 를 0으로 되돌리지 않는다. 복구를 시작할 때의 attempt 에서
+           recovery_attempts(기본 1)번만 더 준다 (D06 4.3, FR-403, 11/23 확정).
+           관리자 RETRY 는 어느 쪽이든 한 번씩 더 준다 (extra_attempts).
+    """
+    if job.recovery_base is None:
+        return cfg.max_attempts + job.extra_attempts
+    return job.recovery_base + cfg.recovery_attempts + job.extra_attempts
+
+
 def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision:
     """결과 코드 하나로 다음 동작을 정한다. 상태를 바꾸지 않는다.
 
@@ -127,7 +142,8 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision
            step: 실패한 단계 (order.STEP_*). 단계별 재시도 규칙을 고르는 데 쓴다
     [반환] Decision
     [주의] 1) 관리자 RETRY 는 attempt 를 초기화하지 않고 extra_attempts 를 1 늘린다
-              (11/18 확정, D06 5.1). 그래서 한도는 max_attempts + extra_attempts 다.
+              (11/18 확정, D06 5.1). 한도는 attempt_limit() 이 계산한다
+              (05: max_attempts + extra_attempts, 07: 복구 시작 때 + recovery_attempts).
            2) 3xx 보충 대기는 attempt 를 바꾸지 않는다 (11/18 확정).
            3) 4xx 는 서비스 응답에만 쓰므로 여기로 오지 않는다. 오더라도, 그리고
               모르는 코드도 2xx처럼 정지한다 (제안, '모르면 멈춤').
@@ -138,7 +154,7 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision
         return Decision(KIND_CONTINUE)
     group = code_group(code)
     if group == 1:
-        if job.attempt >= cfg.max_attempts + job.extra_attempts:
+        if job.attempt >= attempt_limit(job, cfg):
             return Decision(KIND_HALT)  # 재시도 소진 → 전이 7
         rule = retry_rule(code, step)
         if rule is None:
@@ -327,6 +343,79 @@ def judge_final_inspect(verdict: int, hole_status: int) -> int:
             return ResultCode.HOLE_EMPTY
         return ResultCode.DROPPED_UNKNOWN
     return ResultCode.DROPPED_UNKNOWN  # 모르는 verdict 는 정지 ('모르면 멈춤')
+
+
+# ---------------- 06 품질검사 뒤: 합격·07 복구·정지 (D06 4.3, FR-403) ----------------
+def repair_rule(code: int) -> RetryRule | None:
+    """07 복구에서 구멍 하나를 고치는 방법을 돌려준다.
+
+    [인자] code: 06 검사가 그 구멍에 정한 결과 코드
+    [반환] 108 (Q1·Q2): 구멍에서 빼서 NG 트레이에 놓고, 그 구멍을 05 순서로 다시
+           107 (Q3)   : 구멍에서 빼서 바로 다시 끼움
+           109 (Q4)   : 그 구멍을 05 순서로 다시 (자리에서 새로 집는다)
+           그 밖(2xx 등)은 None — 고치지 않는다
+    """
+    if code_group(code) != 1:
+        return None
+    return retry_rule(code, STEP_INSPECT)
+
+
+@dataclass(frozen=True)
+class RecoveryPlan:
+    """plan_recovery()의 답: 06 품질검사 뒤에 할 일."""
+
+    #: 0이 아니면 이 코드로 정지한다 (고치지 않는다)
+    halt_code: int = 0
+    #: 07 복구에서 고칠 구멍 번호 (hole_index 순서). 정지하거나 합격이면 비어 있다
+    holes: tuple[int, ...] = field(default_factory=tuple)
+
+    @property  # @property: 괄호 없이 plan.passed 처럼 읽게 해 준다.
+    def passed(self) -> bool:
+        """합격인지 (정지도 아니고 고칠 구멍도 없음)."""
+        return self.halt_code == 0 and not self.holes
+
+
+def plan_recovery(
+    *,
+    hole_codes: Mapping[int, int],
+    extra_graspable: Sequence[bool],
+    inspections_done: int,
+    inspection_limit: int,
+    recovery_attempts: int,
+) -> RecoveryPlan:
+    """06 품질검사 결과로 합격·07 복구·정지를 가른다. 상태를 바꾸지 않는다.
+
+    [호출] node.py 가 InspectBox(전체) 응답을 받은 뒤, 그리고 06 정지 창의 RETRY 뒤
+    [인자] hole_codes: {구멍 번호: judge_final_inspect 가 정한 코드}
+           extra_graspable: 포장 위 남는 블록마다 집을 수 있는지 (extra_block_flags)
+           inspections_done: 지금까지 한 06 검사 횟수 (이번 검사 포함)
+           inspection_limit: 검사 한도 (task.yaml kit_inspections + 관리자 RETRY 로 더 준 횟수)
+           recovery_attempts: task.yaml recovery_attempts
+    [반환] RecoveryPlan
+    [순서] 1) 고칠 수 없는 구멍(2xx, 예: 로봇이 끼운 구멍이 빈 203)이 있으면 그 코드로 정지
+           2) 포장 위에 남는 블록이 있으면 205로 정지
+           3) 불합격 구멍이 없으면 합격
+           4) 검사 한도를 다 썼으면 정지 (3번째 검사도 불합격, D06 4.3)
+           5) recovery_attempts 가 0이면 07에서 고치지 않고 정지
+           6) 그 밖에는 불합격 구멍을 hole_index 순서로 고친다 (planner.repair_order)
+    [주의] 정지할 때의 코드는 불합격 코드 가운데 가장 큰 것이다 (2xx가 1xx보다 먼저다).
+    """
+    failing = {hole: int(code) for hole, code in hole_codes.items() if code != ResultCode.OK}
+    # 1) 고칠 수 없는 구멍
+    unrepairable = [code for code in failing.values() if repair_rule(code) is None]
+    if unrepairable:
+        return RecoveryPlan(halt_code=max(unrepairable))
+    # 2) 포장 위 남는 블록 (Q5)
+    if len(extra_graspable) > 0:
+        return RecoveryPlan(halt_code=int(ResultCode.EXTRA_BLOCK_ON_BOX))
+    # 3) 합격
+    if not failing:
+        return RecoveryPlan()
+    # 4) 검사 한도, 5) 07 시도 수
+    if inspections_done >= inspection_limit or recovery_attempts < 1:
+        return RecoveryPlan(halt_code=max(failing.values()))
+    # 6) 07 복구
+    return RecoveryPlan(holes=tuple(repair_order(list(failing))))
 
 
 # ---------------- 예외 사례 번호 (D02 7절, D10 5.2) ----------------

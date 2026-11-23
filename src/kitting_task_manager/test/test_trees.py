@@ -120,6 +120,10 @@ class _Node:
         self.infos = []
         responses = list(inspect_responses)
         self.cl_inspect_box = _Service(lambda req: responses.pop(0))
+        # 아래 셋은 트리를 만들 때만 필요하다 (이 파일의 시험은 그 단계까지 돌리지 않는다)
+        self.cl_detect_block = _Service(lambda req: srv.DetectBlock.Response())
+        self.cl_get_grip_state = _Service(lambda req: srv.GetGripState.Response())
+        self.cl_check_held_block = _Service(lambda req: srv.CheckHeldBlock.Response())
         self.ac_go_pose = _Action(lambda goal: action.GoPose.Result(code=0))
         self.ac_pick = _Action(lambda goal: action.Pick.Result(code=0))
         self.ac_place = _Action(lambda goal: action.Place.Result(code=0))
@@ -277,3 +281,54 @@ def test_manual_check_inspects_only_that_hole(cfg, verdict, expected_status, exp
     assert [(item.hole_index, item.item_code) for item in request.expected] == [(1, job.item_code)]
     assert not node.ac_pick.goals and not node.ac_place.goals
     assert "extra_block_pose" not in node.bb.data
+
+
+# ---------------- 06 품질검사 (D06 4.3) ----------------
+def test_inspect_tree_stores_codes_and_succeeds_even_if_holes_fail(cfg):
+    """06 검사 트리는 검사를 마치면 SUCCESS 이고, 구멍별 코드와 남는 블록을 적어 둔다."""
+    from kitting_task_manager.order import HOLE_DONE, HOLE_MANUAL, HOLE_SKIPPED
+
+    order = _order(4)
+    statuses = [HOLE_DONE, HOLE_SKIPPED, HOLE_MANUAL, HOLE_DONE]
+    for job, status in zip(order.holes, statuses, strict=True):
+        job.status = status
+    verdicts = {0: Verdict.WRONG_COLOR, 2: Verdict.EMPTY, 3: Verdict.OK}
+    node = _Node(cfg, order, [_inspect(verdicts, extra=[(_pose(0.4, 0.0, 0.06), False)])])
+
+    status = _run(trees.build_inspect_tree(node))
+
+    assert status == Status.SUCCESS
+    # 건너뛴 구멍(1)은 검사 요청에서 빼고 skipped_holes 로 알린다
+    (request,) = node.cl_inspect_box.requests
+    assert [item.hole_index for item in request.expected] == [0, 2, 3]
+    assert list(request.skipped_holes) == [1]
+    # 손으로 끼운 구멍(2)이 비면 109, 로봇이 끼운 구멍의 다른 색은 108
+    assert node.bb.data["inspect_codes"] == {0: 108, 2: 109, 3: 0}
+    assert node.bb.data["extra_block_flags"] == (False,)
+    assert len(node.bb.data["extra_block_poses"]) == 1
+
+
+def test_inspect_tree_fails_when_inspection_itself_fails(cfg):
+    """06 검사 트리: InspectBox 가 204를 돌려주면 FAILURE 이고 구멍별 코드는 남기지 않는다."""
+    order = _order(2)
+    node = _Node(cfg, order, [srv.InspectBox.Response(code=204)])
+
+    assert _run(trees.build_inspect_tree(node)) == Status.FAILURE
+    assert node.bb.last_code == 204
+    assert "inspect_codes" not in node.bb.data
+
+
+def test_repair_of_wrong_block_takes_it_out_to_ng_tray_first(cfg):
+    """07 복구(108): Pick(SOURCE_HOLE) → Place(NG 트레이) 뒤 그 구멍을 05 순서로 다시 한다."""
+    order = _order()
+    job = order.holes[1]
+    node = _Node(cfg, order, [_inspect({1: Verdict.OK})])
+    node.bb.job = job
+    rule = policy.repair_rule(108)
+    root = trees.build_hole_tree(node, job, rule.restart_step, rule.pre_actions)
+
+    # 재시도 전 동작 두 개가 맨 앞에 온다. 그 뒤는 자리 관찰부터다 (05 순서)
+    names = [child.name for child in root.children]
+    assert names[:2] == ["Pick(SOURCE_HOLE)", "Place(TARGET_NG_TRAY)"]
+    assert names[2] == "GoPose(SLOT_VIEW_S1)"
+    assert names[-1] == "InspectBox(구멍)"

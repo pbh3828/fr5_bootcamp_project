@@ -35,8 +35,10 @@ node.py
 [!] C는 로봇을 직접 움직이지 않는다. B의 액션과 서비스만 부른다 (D05 3절).
 [설계서와의 차이]
     1) 주문 트리를 Plan·Hole·Inspect 토막으로 나눠 이 파일이 차례로 돌린다 (trees.py 참고).
-    2) 뼈대 단계라 아직 없는 것: 07 복구 순서(D10 5.4의 3·4번), 204 뒤 LocateBox 다시
-       하기(D10 6.4의 2번). TODO(C)로 표시했다.
+    2) 07 복구는 '불합격 구멍을 PENDING 으로 되돌리고 구멍 트리를 다시 돌리는' 방식이다.
+       고칠 구멍과 정지 여부는 policy.plan_recovery 가 정한다 (D06 4.3, FR-403).
+    3) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
+       TODO(C)로 표시했다.
 ==============================================================================
 """
 
@@ -96,7 +98,9 @@ from kitting_task_manager.inventory import InventoryTable, SlotRecord, StockNoti
 from kitting_task_manager.order import (
     HOLE_ACTIVE,
     HOLE_DONE,
+    HOLE_FAILED,
     HOLE_MANUAL,
+    HOLE_PENDING,
     HOLE_SKIPPED,
     STEP_INSPECT,
     STEP_OBSERVE_SLOT,
@@ -191,6 +195,8 @@ class KittingTaskManager(Node):
         self._reset_future: Any | None = None
         #: 06에서 MANUAL_DONE 을 누른 뒤의 검사인지 (또 불합격이면 FAILED 로 끝낸다)
         self._manual_inspect: bool = False
+        #: 06에서 MANUAL_DONE 을 누를 때 불합격이던 구멍 번호. 다음 검사에서 합격하면 MANUAL 이 된다
+        self._manual_pending: list[int] = []
         #: 재고 스캔을 시작한 시각 (s). 전체 시간 제한(task.yaml timeouts_s.scan)에 쓴다
         self._scan_started_at: float = 0.0
         #: 마지막 재고파악에서 본 자리 밖 블록 (geometry_msgs/Pose 목록)
@@ -791,12 +797,24 @@ class KittingTaskManager(Node):
 
     # ==================== 05 구멍 작업 ====================
     def _next_hole(self) -> None:
-        """다음 구멍을 시작한다. 남은 구멍이 없으면 06 품질검사로 간다."""
+        """다음 구멍을 시작한다. 남은 구멍이 없으면 06 품질검사로 간다.
+
+        [호출] 05에서 구멍 하나가 끝났을 때, 07 복구에서 구멍 하나를 고쳤을 때
+        [순서] 1) 끝나지 않은 구멍을 순서(rank = hole_index)대로 본다
+               2) 07 복구 대상(repair_code 가 있음)이면 그 코드의 복구 방법으로 시작한다
+               3) 아니면 자리 관찰부터 시작한다
+        """
         jobs = remaining_jobs(self.bb.order.holes)
         if not jobs:
             self._start_inspect()
             return
-        self._start_hole(jobs[0], STEP_OBSERVE_SLOT)
+        job = jobs[0]
+        rule = policy.repair_rule(job.repair_code) if job.repair_code else None
+        job.repair_code = 0  # 고치기 시작했다. 이 뒤의 재시도는 실패 코드가 정한다
+        if rule is not None:
+            self._start_hole(job, rule.restart_step, rule.pre_actions)  # 07 복구
+        else:
+            self._start_hole(job, STEP_OBSERVE_SLOT)
 
     def _start_hole(
         self, job: HoleJob, start_step: str, pre_actions: tuple[str, ...] = (), count: bool = True
@@ -815,7 +833,7 @@ class KittingTaskManager(Node):
         self._state_text = f"구멍 {job.hole_index}: {product.name} (시도 {job.attempt})"
         self.get_logger().info(
             f"구멍 {job.hole_index} 시작: {job.item_code} ← 자리 {job.slot_id}, "
-            f"단계 {start_step}, 시도 {job.attempt}/{self.cfg.task.max_attempts}"
+            f"단계 {start_step}, 시도 {job.attempt}/{policy.attempt_limit(job, self.cfg.task)}"
         )
         self._start(STAGE_HOLE, trees.build_hole_tree(self, job, start_step, pre_actions))
 
@@ -856,7 +874,7 @@ class KittingTaskManager(Node):
             self.emit(
                 EventLevel.WARN,
                 f"구멍 {job.hole_index}: {ResultCode(code).name}({case_id}), "
-                f"재시도 {job.attempt + 1}/{self.cfg.task.max_attempts}",
+                f"재시도 {job.attempt + 1}/{policy.attempt_limit(job, self.cfg.task)}",
                 code=code,
                 case_id=case_id,
             )
@@ -905,19 +923,50 @@ class KittingTaskManager(Node):
 
     # ==================== 06 품질검사, 08 기록 ====================
     def _start_inspect(self) -> None:
-        """06 품질검사를 시작한다. 검사 횟수를 1 늘린다 (D10 5.4)."""
+        """06 품질검사를 시작한다. 검사 횟수를 1 늘린다 (D10 5.4).
+
+        [주의] 앞선 검사의 결과를 지우고 시작한다. 이번 검사를 하지 못하고 멈췄을 때
+               옛 결과로 복구를 정하지 않기 위해서다.
+        """
         order = self.bb.order
         order.phase = 6
         order.kit_inspections += 1
         self.bb.job = None
+        for key in ("inspect_codes", "extra_block_poses", "extra_block_flags"):
+            self.bb.data.pop(key, None)
         self._state_text = f"품질검사 {order.kit_inspections}회"
         self._start(STAGE_INSPECT, trees.build_inspect_tree(self))
 
-    def _on_inspect_done(self, ok: bool, code: int) -> None:
-        """06 품질검사가 끝났을 때."""
+    def _recovery_plan(self) -> policy.RecoveryPlan:
+        """마지막 06 검사 결과로 합격·07 복구·정지를 가른다 (policy.plan_recovery).
+
+        [주의] 검사 한도는 task.yaml kit_inspections 에 관리자 RETRY 로 더 준 횟수를 더한 값이다.
+        """
         order = self.bb.order
+        return policy.plan_recovery(
+            hole_codes=self.bb.data.get("inspect_codes", {}),
+            extra_graspable=self.bb.data.get("extra_block_flags", ()),
+            inspections_done=order.kit_inspections,
+            inspection_limit=self.cfg.task.kit_inspections + order.extra_kit_inspections,
+            recovery_attempts=self.cfg.task.recovery_attempts,
+        )
+
+    def _on_inspect_done(self, ok: bool, code: int) -> None:
+        """06 품질검사 트리가 끝났을 때.
+
+        [인자] ok: 검사를 마쳤는지 (불합격 구멍이 있어도 True), code: 못 마쳤을 때의 코드
+        [순서] 1) 검사를 하지 못했으면 고치지 않고 정지
+               2) 검사한 구멍마다 기록을 남기고 결과 이벤트를 낸다
+               3) '확인 후 계속' 뒤의 검사면 합격·불합격에 관계없이 주문을 끝낸다
+               4) 합격이면 주문을 끝내고, 아니면 07 복구 또는 정지 (policy.plan_recovery)
+        """
+        order = self.bb.order
+        # 1) BOX_VIEW 이동 실패, 204 상자 문제(Q6) 등: 아무것도 고치지 않고 정지한다
+        if not ok:
+            self._halt(code, STAGE_INSPECT)
+            return
         inspect_codes: dict[int, int] = self.bb.data.get("inspect_codes", {})
-        # 검사한 구멍마다 기록 하나 (stage inspect, attempt 는 검사 횟수) (D10 8.1)
+        # 2) 검사한 구멍마다 기록 하나 (stage inspect, attempt 는 검사 횟수) (D10 8.1)
         for hole_index, hole_code in sorted(inspect_codes.items()):
             job = order.job(hole_index)
             order.attempts.append(
@@ -937,23 +986,94 @@ class KittingTaskManager(Node):
         self.emit_info(
             f"06 검사 {order.kit_inspections}회: {len(inspect_codes)}개 중 {passed}개 합격"
         )
-        if ok:
+        plan = self._recovery_plan()
+        # 3) '확인 후 계속' 뒤의 검사: 손으로 고친 구멍을 MANUAL 또는 FAILED 로 두고 끝낸다
+        if self._manual_inspect:
+            self._finish_after_manual(plan.passed, inspect_codes)
+        # 4) 합격 / 07 복구 / 정지
+        elif plan.passed:
             self._finish_order()
-        elif self._manual_inspect:
-            # MANUAL_DONE 뒤의 검사도 불합격이면 결과를 FAILED 로 보고하고 끝낸다 (제안)
-            order.failed_after_manual = True
-            self._finish_order()
+        elif plan.halt_code:
+            self.bb.last_code = plan.halt_code
+            # 창에 어느 구멍이 불합격인지 함께 보인다.
+            # 사례 번호는 정지 코드를 낸 구멍의 판정으로 정한다 (108이면 Q1·Q2).
+            failed = {h: c for h, c in sorted(inspect_codes.items()) if c != ResultCode.OK}
+            for hole_index, hole_code in failed.items():
+                if hole_code == plan.halt_code:
+                    self.bb.last_verdict = order.job(hole_index).verdict
+                    break
+            detail = ", ".join(f"구멍 {h}({c})" for h, c in failed.items())
+            self._halt(plan.halt_code, STAGE_INSPECT, f"불합격: {detail}" if detail else "")
         else:
-            # TODO(C): 07 복구 — 1xx(108, 107, 109)인 구멍을 hole_index 순서로 고친 뒤
-            #          다시 검사한다. kit_inspections 한도(3) + extra_kit_inspections 까지.
-            #          (D10 5.4의 3·4번) 지금은 불합격이면 바로 관리자 창을 연다.
-            self._halt(code, STAGE_INSPECT)
+            self._start_recovery(plan.holes)
+
+    def _start_recovery(self, holes: tuple[int, ...]) -> None:
+        """07 복구를 시작한다: 불합격 구멍을 hole_index 순서로 하나씩 고친 뒤 다시 검사한다.
+
+        [호출] 06 검사가 불합격이고 policy.plan_recovery 가 고칠 구멍을 돌려줬을 때
+        [인자] holes: 고칠 구멍 번호 (hole_index 순서)
+        [순서] 1) 고칠 구멍을 PENDING 으로 되돌리고 고칠 이유(repair_code)를 적는다
+               2) 그 구멍의 시도 한도를 '지금 attempt + recovery_attempts'로 바꾼다
+                  (attempt 는 0으로 되돌리지 않는다, 11/23 확정)
+               3) _next_hole 이 그 구멍들을 차례로 고치고, 남은 구멍이 없으면 다시 검사한다
+        [주의] 고치는 동안 실패해 시도를 다 쓰면 구멍 작업의 버튼 창이 열린다.
+               버튼을 처리한 뒤에는 남은 구멍을 이어서 고친다.
+        """
+        order = self.bb.order
+        inspect_codes: dict[int, int] = self.bb.data.get("inspect_codes", {})
+        order.phase = 7
+        for hole_index in holes:
+            job = order.job(hole_index)
+            job.status = HOLE_PENDING
+            job.repair_code = int(inspect_codes[hole_index])
+            job.recovery_base = job.attempt
+            job.extra_attempts = 0
+        self.bb.last_code = max(inspect_codes[h] for h in holes)
+        names = ", ".join(str(h) for h in holes)
+        self.emit(
+            EventLevel.WARN,
+            f"07 복구 {order.kit_inspections}회: 구멍 {names}을(를) 고친 뒤 다시 검사합니다",
+            code=self.bb.last_code,
+        )
+        self._next_hole()
+
+    def _retry_inspect(self) -> None:
+        """06 정지 창에서 RETRY 를 받은 뒤: 고칠 수 있으면 07 복구부터, 아니면 검사부터 다시 한다.
+
+        [호출] SAFE_LIFT 를 마친 뒤. 검사 한도는 RETRY 로 이미 1 늘어나 있다
+        [주의] 마지막 검사 결과가 남아 있고 고칠 구멍이 있을 때만 복구부터 한다
+               (검사 한도를 다 써서 멈춘 경우). 검사를 하지 못하고 멈췄거나 2xx로 멈춘
+               경우에는 관리자가 손댄 뒤이므로 검사부터 다시 한다.
+        """
+        plan = self._recovery_plan()
+        if plan.holes:
+            self._start_recovery(plan.holes)
+        else:
+            self._start_inspect()
+
+    def _finish_after_manual(self, passed: bool, inspect_codes: dict[int, int]) -> None:
+        """06에서 '확인 후 계속' 뒤의 검사 결과로 주문을 끝낸다.
+
+        [인자] passed: 이번 검사가 합격인지, inspect_codes: {구멍 번호: 결과 코드}
+        [순서] 1) 손으로 고친 구멍(누를 때 불합격이던 구멍)이 합격이면 MANUAL 로 둔다
+               2) 아직 불합격인 구멍은 FAILED 로 둔다
+               3) 합격이 아니면 보고서 결과를 FAILED 로 한다 (제안)
+        """
+        order = self.bb.order
+        for hole_index, hole_code in inspect_codes.items():
+            job = order.job(hole_index)
+            if hole_code != ResultCode.OK:
+                job.status = HOLE_FAILED
+            elif hole_index in self._manual_pending:
+                job.status = HOLE_MANUAL
+        if not passed:
+            order.failed_after_manual = True
+        self._finish_order()
 
     def _finish_order(self) -> None:
         """주문을 끝낸다: 보고서 발행 → DONE → HOME → IDLE (전이 14, 15)."""
         order = self.bb.order
         order.phase = 8
-        self._manual_inspect = False
         self._publish_report()
         self._go(Event.ORDER_FINISHED)  # 전이 14
         self._close_order()
@@ -966,6 +1086,8 @@ class KittingTaskManager(Node):
         self.bb.job = None
         self.bb.step = ""
         self._state_text = ""
+        self._manual_inspect = False
+        self._manual_pending = []
         self._go(Event.REPORT_PUBLISHED)
         self._start(STAGE_HOME, trees.build_home_tree(self))
 
@@ -995,11 +1117,12 @@ class KittingTaskManager(Node):
         )
         self._publish_prompt(spec)
 
-    def _halt(self, code: int, stage: str | None = None) -> None:
+    def _halt(self, code: int, stage: str | None = None, detail: str = "") -> None:
         """즉시 정지: 트리를 멈추고 WAITING_OPERATOR 로 가서 버튼 창을 연다.
 
         [인자] code: 정지를 일으킨 결과 코드
                stage: 무엇을 하다 멈췄는지. None 이면 지금 돌리던 트리의 종류
+               detail: 버튼 창의 원인 줄 뒤에 덧붙일 말. 예: 불합격 구멍 목록
         [순서] 1) 진행 중인 액션 취소 2) 상태 전이 3) 버튼 창 4) HALT 이벤트
         [!] 2xx 뒤 로봇은 그 자리에 멈춘다. 자동으로 안전 자세로 옮기지 않는다 (FR-506).
         """
@@ -1037,7 +1160,7 @@ class KittingTaskManager(Node):
         else:
             situation = self._normal_situation()
         case_id = policy.case_id_for(code, self.bb.step, self.bb.last_verdict)
-        self._remember_halt(code, case_id)
+        self._remember_halt(code, case_id, detail)
         text = self._open_halt_prompt(situation)
 
         # 4) HALT 이벤트
@@ -1061,7 +1184,7 @@ class KittingTaskManager(Node):
             "hole_index": job.hole_index if job else None,
             "item_name": self.cfg.products[job.item_code].name if job else "",
             "attempt": job.attempt if job else 0,
-            "attempt_limit": self.cfg.task.max_attempts + job.extra_attempts if job else 0,
+            "attempt_limit": policy.attempt_limit(job, self.cfg.task) if job else 0,
             "detail": detail,
         }
 
@@ -1157,6 +1280,11 @@ class KittingTaskManager(Node):
                 # 전이할 때 나가는 /task/state 에 FAILED 가 실리도록 먼저 바꿔 둔다
                 order.aborted = True
                 order.fail_unfinished()
+                if stage == STAGE_INSPECT:
+                    # 06에서 멈춘 주문: 마지막 검사에서 불합격인 구멍도 끝내지 못한 구멍이다
+                    for hole_index, c in self.bb.data.get("inspect_codes", {}).items():
+                        if c != ResultCode.OK:
+                            order.job(hole_index).status = HOLE_FAILED
             if self._go(Event.OP_ABORT):
                 if from_restock:
                     # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다
@@ -1176,14 +1304,13 @@ class KittingTaskManager(Node):
         if stage == STAGE_INSPECT:
             if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):
                 order.extra_kit_inspections += 1  # 복구와 검사를 한 번 더 허용
-                self._resume_then(self._start_inspect)
+                self._resume_then(self._retry_inspect, to_ng_tray=holding)
             elif command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):
-                # 불합격 구멍을 MANUAL 로 두고 검사만 한 번 더 한다
-                for hole_index, c in self.bb.data.get("inspect_codes", {}).items():
-                    if c != ResultCode.OK:
-                        order.job(hole_index).status = HOLE_MANUAL
+                # 관리자가 손으로 고쳤다. 검사를 한 번 더 해서 합격한 구멍만 MANUAL 로 둔다
+                inspect_codes = self.bb.data.get("inspect_codes", {})
+                self._manual_pending = [h for h, c in inspect_codes.items() if c != ResultCode.OK]
                 self._manual_inspect = True
-                self._resume_then(self._start_inspect)
+                self._resume_then(self._start_inspect, to_ng_tray=holding)
             return
 
         # --- 05 구멍 작업 중 정지 ---

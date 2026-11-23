@@ -142,8 +142,11 @@ class TaskConfig:
     #: 구멍마다 최대 시도 수 (첫 시도 포함). YAML 키는 attempts.
     #: 3 = 첫 시도 1번 + 재시도 2번 (11/23 확정)
     max_attempts: int
-    #: 06 품질검사 최대 횟수 (D06 4.3, 11/18 확정: 최대 3번)
+    #: 06 품질검사 최대 횟수 (D06 4.3, 11/18 확정: 최대 3번). 곧 07 복구는 최대 2번이다
     kit_inspections: int
+    #: 07 복구에서 구멍마다 더 시도하는 수 (범위 0 ~ 3, 기본 1, 11/23 확정).
+    #: 07에서는 attempt 를 0으로 되돌리지 않고 이만큼만 더 준다. 0이면 07에서 고치지 않는다
+    recovery_attempts: int
     #: 끼운 직후 확인을 구멍마다 할지 (11/23 확정: 켬)
     post_insert_check: bool
     #: 이송 중 웹캠(C920) 확인을 쓸지. M3까지 끈다 (11/23 확정)
@@ -324,6 +327,7 @@ def parse_task(data: Mapping[str, Any]) -> TaskConfig:
     return TaskConfig(
         max_attempts=int(_need(data, "attempts", where)),
         kit_inspections=int(_need(data, "kit_inspections", where)),
+        recovery_attempts=int(_need(data, "recovery_attempts", where)),
         post_insert_check=bool(_need(data, "post_insert_check", where)),
         use_webcam=bool(_need(data, "use_webcam", where)),
         tick_hz=float(_need(data, "tick_hz", where)),
@@ -385,6 +389,8 @@ def check_config(cfg: KittingConfig) -> None:
         problems.append("task.yaml attempts는 1 이상이어야 합니다")
     if task.kit_inspections < 1:
         problems.append("task.yaml kit_inspections는 1 이상이어야 합니다")
+    if task.recovery_attempts < 0:
+        problems.append("task.yaml recovery_attempts는 0 이상이어야 합니다")
     if task.tick_hz <= 0:
         problems.append("task.yaml tick_hz는 0보다 커야 합니다")
     if not 0 < task.reobserve_same_below < task.reobserve_one_block_below:
