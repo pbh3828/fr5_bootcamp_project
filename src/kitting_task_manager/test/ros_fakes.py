@@ -126,6 +126,7 @@ class FakeCell:
     [주의] 응답을 바꾸고 싶으면 fail 에 코드를 넣는다. 예: cell.fail["go_pose"] = [208]
            이면 다음 GoPose 한 번이 208로 끝난다 (목록의 앞에서부터 하나씩 쓴다).
            InspectBox 의 구멍 판정은 verdicts 로 바꾼다 (구멍 번호 → 다음 판정들).
+           끼운 블록이 빠져 상자 위에 떨어지는 상황은 drops_after_place 로 만든다.
     """
 
     def __init__(self, cfg: Any) -> None:
@@ -146,6 +147,10 @@ class FakeCell:
         self.fail: dict[str, list[int]] = {}
         #: 구멍 번호 → 다음 InspectBox 에서 돌려줄 판정들 (앞에서부터 하나씩 쓴다)
         self.verdicts: dict[int, list[int]] = {}
+        #: 다음 Place(TARGET_HOLE) 몇 번 동안 끼운 블록이 빠져 상자 위에 떨어질지 (0이면 없음)
+        self.drops_after_place: int = 0
+        #: 상자 위에 떨어져 있는 블록의 품목 코드 (모두 집을 수 있는 자세로 본다)
+        self.on_box: list[str] = []
         #: 받은 Goal 기록 (이름, goal, 수락했는지)
         self.goals: list[tuple[str, Any, bool]] = []
         #: 취소 요청을 받은 횟수
@@ -216,12 +221,20 @@ class FakeCell:
                     self.held = self._product(goal.slot_id).item_code
                 elif goal.source_type == action.Pick.Goal.SOURCE_HOLE:
                     self.held = self.holes.pop(goal.hole_index, "")
+                elif self.on_box:
+                    self.held = self.on_box.pop(0)  # SOURCE_POSE: 상자 위에 떨어진 블록
                 else:
                     self.held = goal.item_code or "unknown"
             result = action.Pick.Result(code=code, grip=holding)
         else:
             if code == 0:
-                if goal.target_type == action.Place.Goal.TARGET_HOLE:
+                if goal.target_type != action.Place.Goal.TARGET_HOLE:
+                    pass  # NG 트레이나 자리에 놓았다. 손만 비운다
+                elif self.drops_after_place > 0:
+                    # 끼운 블록이 빠져 상자 위에 떨어졌다 (구멍은 빈 채로 남는다)
+                    self.drops_after_place -= 1
+                    self.on_box.append(self.held)
+                else:
                     self.holes[goal.hole_index] = self.held
                 self.held = ""
             result = action.Place.Result(code=code, grip_above_target=holding)
@@ -278,6 +291,10 @@ class FakeCell:
             else:
                 verdict = msg.HoleInspection.VERDICT_EMPTY
             res.holes.append(msg.HoleInspection(hole_index=item.hole_index, verdict=verdict))
+        # 상자 위에 떨어진 블록은 남는 블록으로 싣는다 (위치는 순번으로 정한 가짜 값)
+        for number, _ in enumerate(self.on_box):
+            res.extra_block_poses.append(_pose(0.4 + 0.03 * number, 0.2, 0.07))
+            res.extra_block_graspable.append(True)
         return res
 
     def check_held_block(self, request: Any) -> Any:

@@ -887,7 +887,8 @@ class KittingTaskManager(Node):
     ) -> None:
         """구멍 트리를 start_step 부터 돌린다.
 
-        [인자] count: 시도 수를 1 늘릴지. 보충 완료 뒤 이어 갈 때는 False (3xx는 세지 않는다)
+        [인자] count: 시도 수를 1 늘릴지. 세지 않는 경우는 둘이다: 보충 완료 뒤 이어 갈 때
+                      (3xx는 세지 않는다), 109 시도 소진 뒤 RETRY 로 끼운 직후 확인만 다시 할 때
         """
         job.status = HOLE_ACTIVE
         if count:
@@ -1531,7 +1532,10 @@ class KittingTaskManager(Node):
         if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
             job.extra_attempts += 1  # 시도 수는 초기화하지 않고 한 번만 더 준다
             step, pre = policy.resume_point(self._halt_code, self._halt_step, holding)
-            self._resume_then(lambda: self._start_hole(job, step, pre))
+            # 끼운 직후 확인만 다시 하는 경우(109 시도 소진)는 시도 수에 세지 않는다.
+            # 방금 준 한 번은 확인 뒤 블록을 다시 집어 끼우는 데 쓴다 (제안)
+            count = policy.resume_counts_attempt(self._halt_code, self._halt_step)
+            self._resume_then(lambda: self._start_hole(job, step, pre, count=count))
             return True
         if command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9
             job.status = HOLE_SKIPPED

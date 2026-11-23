@@ -9,7 +9,8 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
 
 [순서] 1) judge_*  : 검사 지점의 응답을 결과 코드로 바꾼다 (D10 5.2)
        2) decide    : 결과 코드로 계속·재시도·정지·보충 대기를 가른다 (D10 5.1)
-       3) resume_point: 관리자 RETRY 뒤 다시 시작할 단계를 정한다
+       3) resume_point, resume_counts_attempt: 관리자 RETRY 뒤 다시 시작할 단계와,
+          그 작업을 시도 수에 셀지를 정한다
        4) plan_recovery: 06 품질검사 결과로 합격·07 복구·정지를 가른다 (D06 4.3)
        5) case_id_for: 기록과 화면에 쓸 예외 사례 번호를 찾는다 (D02 7절)
 [근거] D10 5절, D06 5절, D07 3절, FR-501~505, 시험 PT-3·PT-4
@@ -19,7 +20,8 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
     2) 210 SOFT_ESTOP 의 사례 "X4"를 더했다 (D02 7절, 11/19 확정. D10 5.2에 없음).
     3) 끼운 뒤 빈 구멍에서 떨어진 블록을 다시 끼울 때의 기록 코드를 109로 쓰고 사례 번호는
        비운다. D07 6.1은 동작만 정했다. 남는 블록이 여럿이면 집을 수 있는 첫 번째를 집는다 (제안).
-    4) 109로 시도를 다 쓴 뒤의 관리자 RETRY 는 끼운 직후 확인부터 다시 한다 (제안).
+    4) 109로 시도를 다 쓴 뒤의 관리자 RETRY 는 끼운 직후 확인부터 다시 한다. 이 다시 확인은
+       시도 수에 세지 않는다. RETRY 가 준 한 번은 그 뒤 블록을 다시 집어 끼우는 데 쓴다 (제안).
     5) '확인 후 계속' 뒤 확인의 불합격 코드를 107·108·109로 두고 자동 재시도는 하지 않는다.
        D06 전이 10은 '불합격이면 다시 버튼 창'만 정했다 (제안).
     6) 07 복구의 시도 한도를 '07에 들어올 때마다 구멍마다 recovery_attempts 번'으로 센다.
@@ -193,6 +195,7 @@ def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tu
     [반환] (단계 이름, 재시도 전 동작)
     [순서] 1) 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우: 끼운 직후 확인부터 다시 한다.
               정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다 (제안).
+              이 확인은 시도 수에 세지 않는다 (resume_counts_attempt)
            2) 블록을 든 채 재관찰 단계에서 멈춘 경우: 재관찰부터 다시 한다. 재관찰을
               건너뛰면 재고가 줄지 않고, 자리 관찰부터 하면 든 블록을 떨어뜨린다 (제안)
            3) 1xx 시도 소진: 그 코드의 재시도 규칙대로
@@ -210,6 +213,20 @@ def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tu
     if holding:
         return STEP_TRANSIT_CHECK, ()
     return STEP_OBSERVE_SLOT, ()
+
+
+def resume_counts_attempt(halt_code: int, halt_step: str) -> bool:
+    """관리자 RETRY 뒤 다시 시작하는 구멍 작업을 시도 수에 셀지 정한다 (제안).
+
+    [호출] node.py 가 구멍 작업 중 정지 창에서 RETRY 를 받았을 때 (resume_point 와 함께)
+    [인자] halt_code: 정지를 일으킨 결과 코드, halt_step: 멈춘 단계 (order.STEP_*)
+    [반환] 세면 True. 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우만 False 다
+    [주의] 그 경우 RETRY 뒤에는 끼운 직후 확인만 다시 한다 (resume_point 의 1번).
+           이 확인을 세면 RETRY 가 준 한 번을 확인이 써 버려, 구멍이 여전히 비어 있을 때
+           블록을 다시 집지 못하고 같은 창만 다시 뜬다. 그래서 확인은 세지 않고,
+           확인 결과가 다시 109면 그때 한 번을 써서 블록을 집어 끼운다.
+    """
+    return not (halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK)
 
 
 # ---------------- 검사 지점 판정 (D10 5.2) ----------------

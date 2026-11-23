@@ -112,6 +112,24 @@ def test_pt3_resume_point_after_operator_retry(halt_code, halt_step, holding, ex
     assert policy.resume_point(halt_code, halt_step, holding) == expected
 
 
+@pytest.mark.parametrize(
+    "halt_code, halt_step, counts",
+    [
+        (109, "post_insert_check", False),  # 다시 확인만 한다 → 세지 않는다
+        (109, "manual_check", True),  # 자리에서 새로 집는다
+        (107, "post_insert_check", True),  # 빼서 다시 끼운다
+        (203, "post_insert_check", True),
+        (103, "pick", True),
+    ],
+)
+def test_pt3_recheck_after_operator_retry_is_not_counted(halt_code, halt_step, counts):
+    """PT-3: 109로 시도를 다 쓴 뒤의 RETRY 는 '끼운 직후 확인 다시 하기'를 시도 수에 세지 않는다.
+
+    RETRY 가 준 한 번은 그 확인 뒤 블록을 다시 집어 끼우는 데 쓴다.
+    """
+    assert policy.resume_counts_attempt(halt_code, halt_step) is counts
+
+
 def test_pt3_recovery_gives_one_more_attempt_without_reset(cfg):
     """PT-3: 07 복구는 attempt 를 0으로 되돌리지 않고 구멍마다 recovery_attempts 번만 더 준다.
 

@@ -31,7 +31,7 @@ try:
     from py_trees.common import Status
     from ros_fakes import Deferred, NodeRig
 
-    from kitting_interfaces import msg, srv
+    from kitting_interfaces import action, msg, srv
     from kitting_task_manager.tree.behaviours import ActionCall, Blackboard
 
     MISSING = ""
@@ -378,6 +378,50 @@ def test_button_in_inspect_halt_is_recorded_on_the_failed_hole(rig):
 
     assert report.result == msg.OrderReport.ABORTED
     assert _actions(report) == [(2, "inspect", 203, "ABORT")]
+
+
+# ---------------- 끼운 뒤 빈 구멍: 시도를 다 쓴 뒤의 RETRY ----------------
+def _pose_picks(rig):
+    """지금까지 보낸 Pick(SOURCE_POSE) Goal 목록."""
+    return [
+        goal
+        for name, goal, _ in rig.cell.goals
+        if name == "pick" and goal.source_type == action.Pick.Goal.SOURCE_POSE
+    ]
+
+
+def test_retry_after_reinsert_attempts_used_up_picks_the_dropped_block_again(rig):
+    """떨어진 블록 다시 끼우기(109)로 시도를 다 쓴 뒤 RETRY 를 누르면 그 블록을 다시 집어 끼운다.
+
+    RETRY 가 준 한 번을 '끼운 직후 확인 다시 하기'가 써 버려 같은 창만 다시 뜨면 안 된다.
+    """
+    rig.cell.drops_after_place = 3  # 구멍 0: 끼울 때마다 세 번 연속으로 빠진다
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert (prompt.code, prompt.allowed) == (109, ("RETRY", "NEXT", "MANUAL_DONE", "ABORT"))
+    assert rig.node.bb.job.attempt == 3 and len(_pose_picks(rig)) == 2
+
+    assert rig.press("RETRY") == 0
+    before = len(rig.reports.messages)
+    assert rig.run_until(lambda: rig.prompt is not None or len(rig.reports.messages) > before)
+
+    assert rig.prompt is None  # 같은 창이 다시 뜨지 않는다
+    assert len(_pose_picks(rig)) == 3  # 블록을 한 번 더 집어 끼웠다
+    report = rig.reports.messages[-1]
+    assert report.result == msg.OrderReport.COMPLETE
+    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 4  # 3 + RETRY 1번
+
+
+def test_retry_after_reinsert_attempts_used_up_stops_again_if_it_still_drops(rig):
+    """RETRY 로 받은 한 번도 실패하면(또 빠짐) 다시 정지한다. 더 집으러 가지 않는다."""
+    rig.cell.drops_after_place = 4
+    rig.submit()
+    rig.wait_prompt()
+    rig.press("RETRY")
+    prompt = rig.wait_prompt()
+
+    assert prompt.code == 109 and rig.node.bb.job.attempt == 4
+    assert len(_pose_picks(rig)) == 3
 
 
 # ---------------- 주문 중단 동작이 실패했을 때 ----------------
