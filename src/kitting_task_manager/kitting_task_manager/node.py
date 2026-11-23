@@ -58,7 +58,10 @@ node.py
    12) 호출 결과를 기다리지 않고 멈춘 정지(화면 E-STOP 등)에도 구멍 작업 중이면 기록을
        하나 남기고, 관리자 버튼은 그 기록에 적는다. 구멍을 모르는 정지의 버튼은 기록에
        적지 않는다 (제안).
-   13) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
+   13) 로봇 오류(RobotStatus 의 fault·estop)를 봤을 때, 진행 중 액션의 결과가 이미 2xx 로
+       와 있으면 207이 아니라 그 코드로 정지한다 (보호 정지 202 → 사례 P7·I2). 결과가 아직
+       없으면 한 tick 기다린 뒤 정한다 (제안, D07 3절·D02 7절은 코드와 사례만 정했다).
+   14) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
        TODO(C)로 표시했다.
 ==============================================================================
 """
@@ -131,7 +134,7 @@ from kitting_task_manager.order import (
 from kitting_task_manager.planner import remaining_jobs
 from kitting_task_manager.report import STEP_TO_STAGE, AttemptRecord, build_report, stage_for
 from kitting_task_manager.tree import trees
-from kitting_task_manager.tree.behaviours import Blackboard
+from kitting_task_manager.tree.behaviours import ActionCall, Blackboard
 from kitting_task_manager.validate import validate_order
 
 # ---------------- 지금 돌리는 트리의 종류 ----------------
@@ -243,6 +246,8 @@ class KittingTaskManager(Node):
         self._robot_seen_at: float = 0.0
         #: connected 가 false 가 된 시각. 연결 중이면 None
         self._disconnected_since: float | None = None
+        #: 로봇 오류를 보고 진행 중 액션의 결과를 한 tick 기다린 뒤인지 (_halt_on_robot_fault)
+        self._fault_waited: bool = False
         #: 주문이 없을 때의 phase (자가 점검 0)
         self._phase: int = 0
         #: /task/state 의 text
@@ -660,6 +665,7 @@ class KittingTaskManager(Node):
         """
         now = self.now()
         # 1) 매 tick 로봇 상태를 본다. 문제가 있으면 호출 결과를 기다리지 않고 정지한다.
+        #    (로봇 오류만은 진행 중 액션의 결과를 한 tick 까지 기다린다: _halt_on_robot_fault)
         if self._watch_robot(now):
             return
         # 2) 전이 1: 모든 노드가 뜨고 로봇이 연결되면 자가 점검을 시작한다
@@ -715,7 +721,7 @@ class KittingTaskManager(Node):
     def _watch_robot(self, now: float) -> bool:
         """로봇 상태를 보고 필요하면 정지한다.
 
-        [반환] 이번 tick 에 정지했으면 True
+        [반환] 이번 tick 을 여기서 끝내면 True (정지했거나, 로봇 오류 뒤 액션 결과를 기다리는 중)
         [근거] D10 2.3, D06 전이 7·16, D06 8절 5번 (연결 끊김 1초는 제안)
         """
         robot = self.robot
@@ -733,8 +739,8 @@ class KittingTaskManager(Node):
                 self._halt(ResultCode.SOFT_ESTOP)  # 전이 16 (X4)
                 return True
             if robot.estop or robot.fault:
-                self._halt(ResultCode.ROBOT_FAULT)  # 전이 7 (X2)
-                return True
+                return self._halt_on_robot_fault()  # 전이 7 (X2, 또는 액션이 돌려준 202 등)
+            self._fault_waited = False
             lost_for = 0.0 if self._disconnected_since is None else now - self._disconnected_since
             if lost_for > self.cfg.task.robot_disconnect_timeout_s:
                 self._halt(ResultCode.NODE_TIMEOUT)  # 전이 7 (X1)
@@ -749,6 +755,36 @@ class KittingTaskManager(Node):
         ):
             self._open_halt_prompt(self._normal_situation())
         return False
+
+    def _halt_on_robot_fault(self) -> bool:
+        """로봇 오류나 물리 비상정지를 봤을 때 어느 코드로 정지할지 정하고 정지한다.
+
+        [호출] _watch_robot — 주문·재고파악 중 RobotStatus 의 fault 나 estop 이 켜졌을 때
+        [반환] 이번 tick 을 여기서 끝내면 True. False 면 _on_tick 이 트리를 tick 한다
+        [순서] 1) 진행 중 액션의 결과가 이미 2xx 로 와 있으면 여기서 정지하지 않는다.
+                  이번 tick 의 트리가 그 결과를 읽어 그 코드로 정지한다. B가 액션을 202(보호
+                  정지)로 끝내며 fault 를 켠 경우이고, 단계에 따라 사례가 P7·I2 로 남는다
+               2) 액션이 진행 중인데 결과가 아직 없으면 한 tick 기다린다 (오류 깃발이 결과보다
+                  먼저 온 경우). 기다리는 동안 트리는 tick 하지 않아 새 요청이 나가지 않는다
+               3) 그 밖에는 207 ROBOT_FAULT 로 정지한다 (액션이 없음, 기다려도 결과가 없음,
+                  결과가 성공이나 1xx 임)
+        [주의] 207로 정지하면 _halt 가 트리를 멈추며 진행 중 액션에 취소를 요청한다. (제안)
+        """
+        tip = self._tree.root.tip() if self._tree is not None else None
+        action = tip if isinstance(tip, ActionCall) else None  # isinstance: 그 종류의 객체인지 본다
+        code = action.arrived_code() if action is not None else None
+        # 1) 액션이 이미 2xx 로 끝나 있다
+        if code is not None and codes.code_group(code) == 2:
+            self._fault_waited = False
+            return False
+        # 2) 결과를 한 tick 기다린다 (한 번만)
+        if action is not None and code is None and not self._fault_waited:
+            self._fault_waited = True
+            return True
+        # 3) 로봇 오류로 정지한다
+        self._fault_waited = False
+        self._halt(ResultCode.ROBOT_FAULT)
+        return True
 
     # ==================== 트리 시작과 끝 ====================
     def _start(self, stage: str, root: Any) -> None:
@@ -1272,6 +1308,7 @@ class KittingTaskManager(Node):
             self._tree.root.stop(Status.INVALID)
             self._tree = None
         self._stage = STAGE_NONE
+        self._fault_waited = False
         self._after_home = None  # HOME 도착을 기다리던 일은 버린다
         # 재개 동작(RESUME)이나 HOME 이동 중의 정지는 그 앞 정지의 단계를 그대로 둔다
         if stage not in (STAGE_RESUME, STAGE_HOME):

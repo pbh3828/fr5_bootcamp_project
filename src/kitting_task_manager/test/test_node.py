@@ -444,6 +444,75 @@ def test_button_in_inspect_halt_is_recorded_on_the_failed_hole(rig):
     assert _actions(report) == [(2, "inspect", 203, "ABORT")]
 
 
+# ---------------- 로봇 오류와 액션 결과가 함께 올 때의 정지 코드 ----------------
+def _wait_fault_prompt(rig):
+    """로봇 오류로 버튼 없는 창이 열릴 때까지 돌린다. [반환] 그 창"""
+    assert rig.run_until(lambda: rig.prompt is not None)
+    assert rig.prompt.allowed == ()  # 오류가 풀릴 때까지 버튼이 없다
+    return rig.prompt
+
+
+# @pytest.mark.parametrize: 같은 시험을 값만 바꿔 여러 번 돌린다.
+@pytest.mark.parametrize(
+    "action_name, stage, case_id, lead_ticks",
+    [
+        ("pick", "pick", "P7", 0),  # 집기 중 보호 정지: 결과와 오류 깃발이 같은 tick 에 옴
+        ("place", "place", "I2", 0),  # 끼우기 중 보호 정지
+        ("pick", "pick", "P7", 1),  # 오류 깃발이 결과보다 한 tick 먼저 옴
+    ],
+)
+def test_protective_stop_is_reported_with_the_action_code(
+    rig, action_name, stage, case_id, lead_ticks
+):
+    """B가 202(보호 정지)를 돌려주며 fault 를 켜도 202와 그 사례(P7, I2)로 정지한다.
+
+    로봇 상태 감시가 액션 결과보다 먼저 207(X2)로 정지를 걸면 안 된다 (D07 3절, D02 7절).
+    """
+    rig.cell.fail[action_name] = [202]
+    rig.cell.fault_lead_ticks = lead_ticks
+    rig.submit()
+    prompt = _wait_fault_prompt(rig)
+    assert (prompt.code, prompt.case_id) == (202, case_id)
+
+    rig.cell.clear_fault()
+    prompt = rig.wait_prompt()
+    assert (prompt.code, prompt.case_id) == (202, case_id)
+    assert prompt.allowed == ("RETRY", "NEXT", "MANUAL_DONE", "ABORT")
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert _actions(report) == [(0, stage, 202, "RETRY")]
+    assert [a.case_id for a in report.attempts if a.code == 202] == [case_id]
+
+
+def test_robot_fault_without_action_result_halts_with_207(rig):
+    """액션 결과 없이 로봇 오류만 켜지면 207(X2)로 정지하고 진행 중 액션을 취소한다."""
+    rig.cell.action_ticks = 50  # 액션이 끝나기 전에 오류가 난다
+    rig.submit()
+    assert rig.run_until(lambda: rig.node._stage == "hole" and rig.cell.busy is not None)
+    rig.cell.status.fault = True
+    prompt = _wait_fault_prompt(rig)
+
+    assert (prompt.code, prompt.case_id) == (207, "X2")
+    assert rig.state == S.WAITING_OPERATOR
+    assert rig.cell.cancels == 1 and rig.cell.busy is None
+
+
+def test_robot_fault_code_from_action_keeps_207(rig):
+    """B가 207을 돌려주며 fault 를 켜면 그대로 207(X2)이고, 멈춘 구멍의 기록에 남는다."""
+    rig.cell.fail["go_pose"] = [0, 207]  # 04의 BOX_VIEW 는 정상, 구멍 0의 첫 이동이 207
+    rig.submit()
+    prompt = _wait_fault_prompt(rig)
+    assert (prompt.code, prompt.case_id) == (207, "X2")
+
+    rig.cell.clear_fault()
+    rig.wait_prompt()
+    rig.press("ABORT")
+    report = rig.wait_report()
+    assert _actions(report) == [(0, "detect", 207, "ABORT")]
+
+
 # ---------------- 끼운 뒤 빈 구멍: 시도를 다 쓴 뒤의 RETRY ----------------
 def _pose_picks(rig):
     """지금까지 보낸 Pick(SOURCE_POSE) Goal 목록."""

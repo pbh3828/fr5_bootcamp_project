@@ -211,6 +211,21 @@ class ActionCall(_CallBase):
             return self._finish(ResultCode.NODE_TIMEOUT)
         return Status.RUNNING
 
+    def arrived_code(self) -> int | None:
+        """결과가 이미 도착했지만 아직 update() 가 읽지 않았으면 그 결과 코드를 돌려준다.
+
+        [호출] node.py 가 로봇 오류(RobotStatus.fault)를 봤을 때. B가 액션을 202 같은 코드로
+               끝내며 fault 를 켠 것인지 알아보려는 것이다
+        [반환] 결과 메시지의 code. 결과가 아직 없거나 이미 읽었으면 None
+        [주의] 읽기만 한다. 결과를 처리하는 일(on_result, 블랙보드 기록)은 다음 update() 가 한다.
+        """
+        if self.status != Status.RUNNING or self._goal_handle is None:
+            return None
+        if self._result_future is None or not self._result_future.done():
+            return None
+        wrapped = self._result_future.result()
+        return None if wrapped is None else int(wrapped.result.code)
+
     def terminate(self, new_status: Status) -> None:
         """[호출] 행동이 끝나거나 중단될 때 py_trees 가 부른다.
 

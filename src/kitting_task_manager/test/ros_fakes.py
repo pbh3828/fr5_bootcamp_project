@@ -162,6 +162,10 @@ class FakeCell:
         self.cancels: int = 0
         #: /robot/status 로 나갈 값
         self.status = msg.RobotStatus(connected=True)
+        #: 액션이 이 코드로 끝나면 로봇 오류(RobotStatus.fault)도 함께 켠다 (보호 정지, 로봇 오류)
+        self.fault_codes: tuple[int, ...] = (202, 207)
+        #: 오류 깃발을 액션 결과보다 몇 tick 먼저 켤지 (0이면 결과와 같은 tick)
+        self.fault_lead_ticks: int = 0
 
     # ---------------- 도우미 ----------------
     def _code(self, name: str) -> int:
@@ -215,6 +219,11 @@ class FakeCell:
         if self.busy is None:
             return
         self.busy["left"] -= 1
+        # 곧 오류 코드로 끝날 액션이면, 정해 둔 tick 수만큼 먼저 오류 깃발을 켠다
+        queue = self.fail.get(self.busy["name"])
+        upcoming = queue[0] if queue else 0
+        if upcoming in self.fault_codes and self.busy["left"] <= self.fault_lead_ticks:
+            self.status.fault = True
         if self.busy["left"] <= 0:
             self._finish(self._code(self.busy["name"]))
 
@@ -318,6 +327,10 @@ class FakeCell:
         """화면 E-STOP 잠금을 푼다 (/motion/reset_stop)."""
         self.status.soft_estop = False
         return Trigger.Response(success=True)
+
+    def clear_fault(self) -> None:
+        """티칭 펜던트에서 로봇 오류를 해제한 것처럼 fault 를 끈다."""
+        self.status.fault = False
 
     def soft_estop(self) -> None:
         """화면 E-STOP 을 누른 것처럼 잠근다. 진행 중인 액션은 210으로 끝난다 (D07 6.3)."""
