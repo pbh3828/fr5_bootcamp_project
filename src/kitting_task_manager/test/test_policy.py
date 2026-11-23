@@ -204,6 +204,34 @@ def test_pt3_plan_recovery_without_recovery_attempts_halts():
     assert (plan.halt_code, plan.holes) == (107, ())
 
 
+def test_pt3_plan_recovery_clears_graspable_extra_blocks():
+    """PT-3 Q5: 집을 수 있는 남는 블록은 모두 NG 트레이로 치우고 다시 검사한다 (D06 4.3)."""
+    plan = _plan({0: 0, 1: 0}, extra=(True, True))
+    assert not plan.passed
+    assert (plan.halt_code, plan.extras, plan.holes) == (0, (0, 1), ())
+    # 불합격 구멍이 함께 있으면 블록을 치우고 구멍도 고친다
+    plan = _plan({0: 0, 1: 107}, extra=(True,))
+    assert (plan.halt_code, plan.extras, plan.holes) == (0, (0,), (1,))
+    # 구멍을 고칠 시도 수가 없어도(0) 남는 블록만 있을 때는 치운다
+    assert _plan({0: 0}, extra=(True,), recovery_attempts=0).extras == (0,)
+
+
+def test_pt3_plan_recovery_halts_with_205_when_extra_block_cannot_be_picked():
+    """PT-3 Q5: 집을 수 없는 남는 블록이 하나라도 있으면 아무것도 치우지 않고 205로 정지한다."""
+    plan = _plan({0: 0, 1: 107}, extra=(True, False))
+    assert (plan.halt_code, plan.extras, plan.holes) == (205, (), ())
+    # 고칠 수 없는 구멍(203)이 함께 있으면 그 코드가 먼저다
+    assert _plan({0: 203}, extra=(False,)).halt_code == 203
+
+
+def test_pt3_plan_recovery_extra_blocks_stop_at_inspection_limit():
+    """PT-3 Q5: 남는 블록을 치운 뒤의 재검사도 검사 횟수에 센다. 한도에서 205로 정지한다."""
+    plan = _plan({0: 0}, extra=(True,), done=3)
+    assert (plan.halt_code, plan.extras) == (205, ())
+    # 불합격 구멍(107)과 함께면 큰 코드(205)로 정지한다
+    assert _plan({0: 107}, extra=(True,), done=3).halt_code == 205
+
+
 @pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 999])
 def test_pt3_2xx_and_unknown_halt(cfg, code):
     """PT-3: 2xx와 모르는 코드는 추가 시도 없이 HALT ('모르면 멈춤')."""

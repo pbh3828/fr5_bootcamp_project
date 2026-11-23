@@ -366,13 +366,16 @@ class RecoveryPlan:
 
     #: 0이 아니면 이 코드로 정지한다 (고치지 않는다)
     halt_code: int = 0
+    #: 07 복구에서 NG 트레이로 치울 남는 블록의 순번 (extra_block_poses 의 순번, Q5).
+    #: 구멍을 고치기 전에 먼저 치운다. 정지하거나 합격이면 비어 있다
+    extras: tuple[int, ...] = field(default_factory=tuple)
     #: 07 복구에서 고칠 구멍 번호 (hole_index 순서). 정지하거나 합격이면 비어 있다
     holes: tuple[int, ...] = field(default_factory=tuple)
 
     @property  # @property: 괄호 없이 plan.passed 처럼 읽게 해 준다.
     def passed(self) -> bool:
-        """합격인지 (정지도 아니고 고칠 구멍도 없음)."""
-        return self.halt_code == 0 and not self.holes
+        """합격인지 (정지도 아니고 치울 블록도 고칠 구멍도 없음)."""
+        return self.halt_code == 0 and not self.holes and not self.extras
 
 
 def plan_recovery(
@@ -393,29 +396,36 @@ def plan_recovery(
            recovery_attempts: task.yaml recovery_attempts
     [반환] RecoveryPlan
     [순서] 1) 고칠 수 없는 구멍(2xx, 예: 로봇이 끼운 구멍이 빈 203)이 있으면 그 코드로 정지
-           2) 포장 위에 남는 블록이 있으면 205로 정지
-           3) 불합격 구멍이 없으면 합격
+           2) 포장 위 남는 블록(Q5) 가운데 집을 수 없는 것이 하나라도 있으면 205로 정지.
+              집을 수 있는 블록도 치우지 않는다 (상자 위 상태를 모르므로 로봇을 넣지 않는다)
+           3) 불합격 구멍도 남는 블록도 없으면 합격
            4) 검사 한도를 다 썼으면 정지 (3번째 검사도 불합격, D06 4.3)
-           5) recovery_attempts 가 0이면 07에서 고치지 않고 정지
-           6) 그 밖에는 불합격 구멍을 hole_index 순서로 고친다 (planner.repair_order)
+           5) 불합격 구멍이 있는데 recovery_attempts 가 0이면 07에서 고치지 않고 정지
+           6) 그 밖에는 07 복구: 남는 블록을 모두 NG 트레이로 치우고, 불합격 구멍을
+              hole_index 순서로 고친 뒤 다시 검사한다 (planner.repair_order)
     [주의] 정지할 때의 코드는 불합격 코드 가운데 가장 큰 것이다 (2xx가 1xx보다 먼저다).
+           남는 블록을 치운 뒤의 재검사도 검사 횟수에 센다. 남는 블록이 계속 보여도
+           검사 한도에서 멈추게 하려는 것이다.
     """
     failing = {hole: int(code) for hole, code in hole_codes.items() if code != ResultCode.OK}
+    extra_code = int(ResultCode.EXTRA_BLOCK_ON_BOX)
     # 1) 고칠 수 없는 구멍
     unrepairable = [code for code in failing.values() if repair_rule(code) is None]
     if unrepairable:
         return RecoveryPlan(halt_code=max(unrepairable))
-    # 2) 포장 위 남는 블록 (Q5)
-    if len(extra_graspable) > 0:
-        return RecoveryPlan(halt_code=int(ResultCode.EXTRA_BLOCK_ON_BOX))
+    # 2) 집을 수 없는 남는 블록 (Q5)
+    if not all(extra_graspable):
+        return RecoveryPlan(halt_code=extra_code)
     # 3) 합격
-    if not failing:
+    extras = tuple(range(len(extra_graspable)))
+    if not failing and not extras:
         return RecoveryPlan()
-    # 4) 검사 한도, 5) 07 시도 수
-    if inspections_done >= inspection_limit or recovery_attempts < 1:
-        return RecoveryPlan(halt_code=max(failing.values()))
+    # 4) 검사 한도, 5) 07 시도 수. 남는 블록만 있으면 205, 불합격 구멍이 있으면 큰 코드로 정지
+    worst = max(list(failing.values()) + ([extra_code] if extras else []))
+    if inspections_done >= inspection_limit or (failing and recovery_attempts < 1):
+        return RecoveryPlan(halt_code=worst)
     # 6) 07 복구
-    return RecoveryPlan(holes=tuple(repair_order(list(failing))))
+    return RecoveryPlan(extras=extras, holes=tuple(repair_order(list(failing))))
 
 
 # ---------------- 예외 사례 번호 (D02 7절, D10 5.2) ----------------

@@ -9,6 +9,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
     build_hole_tree         05 구멍 하나 (자리 관찰 ~ 끼운 직후 확인)
     build_manual_check_tree '확인 후 계속' 뒤 손으로 끼운 구멍 확인
     build_inspect_tree      06 품질검사
+    build_clear_extra_tree  07 복구: 포장 위 남는 블록(Q5)을 NG 트레이로 치우기
     build_resume_tree       정지 뒤 다시 움직일 때 (SAFE_LIFT 먼저)
     build_home_tree         HOME 복귀
 
@@ -26,8 +27,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        BOX_VIEW 화면 안에 있어야 하기 때문이다 (D08 5.1).
     3) 07 복구에는 트리를 따로 두지 않는다. node.py 가 고칠 구멍마다 구멍 트리를
        '재시도 전 동작 + 다시 시작할 단계'로 돌린다 (D06 4.3).
-    4) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번),
-       Q5 남는 블록 치우기.
+    4) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번).
 ==============================================================================
 """
 
@@ -693,6 +693,29 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
             ),
         ],
     )
+
+
+def build_clear_extra_tree(node: Any, poses: Sequence[Any]) -> py_trees.composites.Sequence:
+    """07 복구: 포장 위 남는 블록(Q5)을 하나씩 집어 NG 트레이에 놓는다.
+
+    [호출] node.py 가 06 검사에서 '집을 수 있는 남는 블록'을 받았을 때. 끝나면 불합격
+           구멍을 고치고 다시 검사한다.
+    [인자] poses: 치울 블록의 윗면 중심 자세 목록 (InspectBox 의 extra_block_poses 에서 고른 것)
+    [순서] 블록마다 Pick(SOURCE_POSE, top_pose = 그 자세) → Place(TARGET_NG_TRAY)
+    [주의] 어떤 품목인지 모르므로 item_code 는 비워 둔다. 하나라도 실패하면 그 코드로 끝난다.
+    """
+    children: list[Any] = []
+    # enumerate(..., start=1): 순번을 1부터 매긴다 (행동 이름에만 쓴다)
+    for number, pose in enumerate(poses, start=1):
+
+        def fill(goal: Any, pose: Any = pose) -> None:
+            # pose=pose: 반복문 안에서 만든 함수가 '그때의' 자세를 기억하게 한다.
+            # SOURCE_POSE 는 top_pose 만 쓴다 (Pick.action). 자리·구멍 번호는 채우지 않는다.
+            goal.source_type = int(PickSource.POSE)
+            goal.top_pose = pose
+
+        children += [_pick(node, f"Pick(SOURCE_POSE #{number})", fill), place_ng_tray(node)]
+    return _seq("ClearExtraBlocks", children)
 
 
 # ---------------- 정지 뒤 재개와 마무리 (D10 6.3, 6.4) ----------------

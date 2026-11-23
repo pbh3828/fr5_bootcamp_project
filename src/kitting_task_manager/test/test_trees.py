@@ -332,3 +332,34 @@ def test_repair_of_wrong_block_takes_it_out_to_ng_tray_first(cfg):
     assert names[:2] == ["Pick(SOURCE_HOLE)", "Place(TARGET_NG_TRAY)"]
     assert names[2] == "GoPose(SLOT_VIEW_S1)"
     assert names[-1] == "InspectBox(구멍)"
+
+
+# ---------------- 06에서 남는 블록 (Q5) ----------------
+def test_clear_extra_blocks_moves_each_block_to_ng_tray(cfg):
+    """07 복구(Q5): 남는 블록마다 Pick(SOURCE_POSE, 그 자세) → Place(NG 트레이)를 차례로 한다."""
+    order = _order()
+    node = _Node(cfg, order, [])
+    first, second = _pose(0.40, 0.01, 0.06), _pose(0.45, -0.02, 0.06)
+
+    status = _run(trees.build_clear_extra_tree(node, [first, second]))
+
+    assert status == Status.SUCCESS
+    picks, places = node.ac_pick.goals, node.ac_place.goals
+    assert [goal.source_type for goal in picks] == [PickSource.POSE, PickSource.POSE]
+    assert [goal.top_pose for goal in picks] == [first, second]  # 블록마다 제 자세로 집는다
+    assert [goal.item_code for goal in picks] == ["", ""]  # 어떤 품목인지 모른다
+    assert [goal.target_type for goal in places] == [PlaceTarget.NG_TRAY, PlaceTarget.NG_TRAY]
+    assert not order.holding  # 다 놓았으므로 손은 비어 있다
+
+
+def test_clear_extra_blocks_stops_at_first_failure(cfg):
+    """07 복구(Q5): 집기가 실패하면 놓지 않고 그 코드로 끝난다 (다음 블록도 집지 않는다)."""
+    order = _order()
+    node = _Node(cfg, order, [])
+    node.ac_pick = _Action(lambda goal: action.Pick.Result(code=103))  # 빈손
+
+    status = _run(trees.build_clear_extra_tree(node, [_pose(0.4, 0.0, 0.06)] * 2))
+
+    assert status == Status.FAILURE
+    assert node.bb.last_code == 103
+    assert len(node.ac_pick.goals) == 1 and not node.ac_place.goals

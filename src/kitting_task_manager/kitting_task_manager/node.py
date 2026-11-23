@@ -123,6 +123,7 @@ STAGE_PLAN = "plan"  # 04 순서 계획
 STAGE_HOLE = "hole"  # 05 구멍 하나
 STAGE_MANUAL_CHECK = "manual_check"  # '확인 후 계속' 뒤 손으로 끼운 구멍 확인
 STAGE_INSPECT = "inspect"  # 06 품질검사
+STAGE_CLEAR_EXTRA = "clear_extra"  # 07 복구: 포장 위 남는 블록을 NG 트레이로 치우기
 STAGE_RESUME = "resume"  # 정지 뒤 SAFE_LIFT 등
 STAGE_HOME = "home"  # HOME 복귀 (결과에 따라 할 일이 없음)
 
@@ -197,6 +198,8 @@ class KittingTaskManager(Node):
         self._manual_inspect: bool = False
         #: 06에서 MANUAL_DONE 을 누를 때 불합격이던 구멍 번호. 다음 검사에서 합격하면 MANUAL 이 된다
         self._manual_pending: list[int] = []
+        #: 07 복구에서 남는 블록을 치운 뒤에 고칠 구멍 번호 (STAGE_CLEAR_EXTRA 동안 보관)
+        self._recovery_holes: tuple[int, ...] = ()
         #: 재고 스캔을 시작한 시각 (s). 전체 시간 제한(task.yaml timeouts_s.scan)에 쓴다
         self._scan_started_at: float = 0.0
         #: 마지막 재고파악에서 본 자리 밖 블록 (geometry_msgs/Pose 목록)
@@ -778,6 +781,13 @@ class KittingTaskManager(Node):
             self._on_manual_check_done(ok, code)
         elif stage == STAGE_INSPECT:
             self._on_inspect_done(ok, code)
+        elif stage == STAGE_CLEAR_EXTRA:
+            if ok:
+                self.emit_info("포장 위 남는 블록을 NG 트레이로 옮겼습니다")
+                self._repair_holes(self._recovery_holes)  # 이어서 구멍을 고치고 다시 검사한다
+            else:
+                # 06 정지로 다룬다 (_halt 가 단계를 바꾼다)
+                self._halt(code, stage, "포장 위 남는 블록을 NG 트레이로 옮기던 중")
         elif stage == STAGE_RESUME:
             then, self._then = self._then, None
             if not ok:
@@ -1002,16 +1012,47 @@ class KittingTaskManager(Node):
                 if hole_code == plan.halt_code:
                     self.bb.last_verdict = order.job(hole_index).verdict
                     break
-            detail = ", ".join(f"구멍 {h}({c})" for h, c in failed.items())
-            self._halt(plan.halt_code, STAGE_INSPECT, f"불합격: {detail}" if detail else "")
+            notes = [f"구멍 {h}({c})" for h, c in failed.items()]
+            extra_count = len(self.bb.data.get("extra_block_flags", ()))
+            if extra_count:
+                notes.append(f"포장 위 남는 블록 {extra_count}개")
+            detail = "불합격: " + ", ".join(notes) if notes else ""
+            self._halt(plan.halt_code, STAGE_INSPECT, detail)
         else:
-            self._start_recovery(plan.holes)
+            self._start_recovery(plan)
 
-    def _start_recovery(self, holes: tuple[int, ...]) -> None:
-        """07 복구를 시작한다: 불합격 구멍을 hole_index 순서로 하나씩 고친 뒤 다시 검사한다.
+    def _start_recovery(self, plan: policy.RecoveryPlan) -> None:
+        """07 복구를 시작한다: 남는 블록을 치우고, 불합격 구멍을 고친 뒤 다시 검사한다.
 
-        [호출] 06 검사가 불합격이고 policy.plan_recovery 가 고칠 구멍을 돌려줬을 때
-        [인자] holes: 고칠 구멍 번호 (hole_index 순서)
+        [호출] 06 검사가 불합격이고 policy.plan_recovery 가 할 일을 돌려줬을 때
+        [인자] plan: 치울 남는 블록(extras)과 고칠 구멍(holes)
+        [순서] 1) 남는 블록(Q5)이 있으면 먼저 NG 트레이로 치운다 (STAGE_CLEAR_EXTRA)
+               2) 불합격 구멍을 hole_index 순서로 하나씩 고친다 (_repair_holes)
+               3) 남은 구멍이 없으면 다시 검사한다 (_next_hole)
+        """
+        order = self.bb.order
+        order.phase = 7
+        todo: list[str] = []
+        if plan.extras:
+            todo.append(f"포장 위 남는 블록 {len(plan.extras)}개 치우기")
+        if plan.holes:
+            todo.append("구멍 " + ", ".join(str(h) for h in plan.holes) + " 고치기")
+        self.emit(
+            EventLevel.WARN,
+            f"07 복구 {order.kit_inspections}회: {', '.join(todo)}. 끝나면 다시 검사합니다",
+        )
+        if plan.extras:
+            poses = [self.bb.data["extra_block_poses"][i] for i in plan.extras]
+            self._recovery_holes = plan.holes
+            self._state_text = f"07 복구: 포장 위 남는 블록 {len(poses)}개를 치우는 중"
+            self._start(STAGE_CLEAR_EXTRA, trees.build_clear_extra_tree(self, poses))
+        else:
+            self._repair_holes(plan.holes)
+
+    def _repair_holes(self, holes: tuple[int, ...]) -> None:
+        """07 복구에서 고칠 구멍을 표시하고 첫 구멍부터 고치기 시작한다.
+
+        [인자] holes: 고칠 구멍 번호 (hole_index 순서). 비어 있으면 바로 다시 검사한다
         [순서] 1) 고칠 구멍을 PENDING 으로 되돌리고 고칠 이유(repair_code)를 적는다
                2) 그 구멍의 시도 한도를 '지금 attempt + recovery_attempts'로 바꾼다
                   (attempt 는 0으로 되돌리지 않는다, 11/23 확정)
@@ -1021,20 +1062,14 @@ class KittingTaskManager(Node):
         """
         order = self.bb.order
         inspect_codes: dict[int, int] = self.bb.data.get("inspect_codes", {})
-        order.phase = 7
         for hole_index in holes:
             job = order.job(hole_index)
             job.status = HOLE_PENDING
             job.repair_code = int(inspect_codes[hole_index])
             job.recovery_base = job.attempt
             job.extra_attempts = 0
-        self.bb.last_code = max(inspect_codes[h] for h in holes)
-        names = ", ".join(str(h) for h in holes)
-        self.emit(
-            EventLevel.WARN,
-            f"07 복구 {order.kit_inspections}회: 구멍 {names}을(를) 고친 뒤 다시 검사합니다",
-            code=self.bb.last_code,
-        )
+        if holes:
+            self.bb.last_code = max(inspect_codes[h] for h in holes)
         self._next_hole()
 
     def _retry_inspect(self) -> None:
@@ -1043,11 +1078,11 @@ class KittingTaskManager(Node):
         [호출] SAFE_LIFT 를 마친 뒤. 검사 한도는 RETRY 로 이미 1 늘어나 있다
         [주의] 마지막 검사 결과가 남아 있고 고칠 구멍이 있을 때만 복구부터 한다
                (검사 한도를 다 써서 멈춘 경우). 검사를 하지 못하고 멈췄거나 2xx로 멈춘
-               경우에는 관리자가 손댄 뒤이므로 검사부터 다시 한다.
+               경우, 남는 블록을 치우다 멈춘 경우에는 관리자가 손댄 뒤이므로 검사부터 다시 한다.
         """
         plan = self._recovery_plan()
-        if plan.holes:
-            self._start_recovery(plan.holes)
+        if plan.holes or plan.extras:
+            self._start_recovery(plan)
         else:
             self._start_inspect()
 
@@ -1128,6 +1163,12 @@ class KittingTaskManager(Node):
         """
         if stage is None:
             stage = self._stage
+        if stage == STAGE_CLEAR_EXTRA:
+            # 남는 블록을 치우다 멈췄다. 06 정지로 다루고(버튼: RETRY, MANUAL_DONE, ABORT),
+            # 블록 위치가 달라졌을 수 있으니 앞선 검사 결과는 버린다 (RETRY 는 검사부터 다시 한다).
+            stage = STAGE_INSPECT
+            for key in ("inspect_codes", "extra_block_poses", "extra_block_flags"):
+                self.bb.data.pop(key, None)
         # 1) 돌던 트리를 멈춘다. ActionCall.terminate 가 B에게 취소를 요청한다.
         if self._tree is not None:
             self._tree.root.stop(Status.INVALID)
@@ -1311,6 +1352,14 @@ class KittingTaskManager(Node):
                 self._manual_pending = [h for h, c in inspect_codes.items() if c != ResultCode.OK]
                 self._manual_inspect = True
                 self._resume_then(self._start_inspect, to_ng_tray=holding)
+            return
+
+        # --- '확인 후 계속' 뒤 확인을 하다가 멈춘 경우 (화면 E-STOP, 로봇 오류 등) ---
+        # 확인 결과가 불합격이라 멈춘 것(STAGE_HOLE 정지)이 아니라 확인을 마치지 못한 것이다.
+        # RETRY 는 블록을 다시 집지 않고 그 확인을 다시 한다.
+        if stage == STAGE_MANUAL_CHECK and command == codes.CMD_RETRY:
+            if self._go(Event.OP_RETRY):
+                self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
             return
 
         # --- 05 구멍 작업 중 정지 ---
