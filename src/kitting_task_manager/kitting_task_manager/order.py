@@ -142,6 +142,22 @@ class OrderContext:
         return [j.hole_index for j in self.holes if j.status == HOLE_MANUAL]
 
     @property
+    def planned(self) -> bool:
+        """순서 계획(phase 4)을 통과했는지. 통과한 뒤부터 구멍 수와 구멍 상태를 알린다."""
+        return self.phase >= 5
+
+    def hole_status_list(self) -> list[int]:
+        """TaskState.hole_status 에 넣을 구멍별 상태를 만든다 (D07 5.2, 11/23 확정).
+
+        [호출] node.py 가 /task/state 를 발행할 때
+        [반환] hole_index 순서의 HoleStatus 숫자. 길이는 구멍 수와 같다.
+               순서 계획(phase 4)을 통과하기 전이면 빈 리스트
+        """
+        if not self.planned:
+            return []
+        return [int(job.status) for job in sorted(self.holes, key=lambda j: j.hole_index)]
+
+    @property
     def done_holes(self) -> int:
         """처리가 끝난 구멍 수 (TaskState.done_holes). 건너뜀과 수동도 '끝난 것'으로 센다."""
         return sum(1 for j in self.holes if j.status in HOLE_FINISHED)

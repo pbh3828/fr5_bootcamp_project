@@ -309,14 +309,21 @@ class KittingTaskManager(Node):
         msg.attempt = job.attempt if job else 0
         msg.max_attempts = self.cfg.task.max_attempts
         msg.done_holes = order.done_holes if order else 0
-        msg.total_holes = len(order.holes) if order else 0
+        # 구멍 수와 구멍별 상태는 순서 계획(phase 4)을 통과한 뒤에 채운다 (D07 5.2).
+        # hole_status 의 순서는 hole_index, 길이는 total_holes 와 같다.
+        hole_status = order.hole_status_list() if order else []
+        msg.total_holes = len(hole_status)
+        msg.hole_status = hole_status
         msg.last_code = int(self.bb.last_code)
         msg.text = self._state_text
         self._pub_state.publish(msg)
         self._last_state_key = self._state_key()
 
     def _state_key(self) -> tuple:
-        """상태, phase, 구멍, 시도 번호, 단계 가운데 하나라도 바뀌었는지 보는 요약."""
+        """상태, phase, 구멍, 시도 번호, 단계, 구멍별 상태 가운데 하나라도 바뀌었는지 보는 요약.
+
+        [호출] tick 마다. 이 값이 마지막 발행 때와 다르면 /task/state 를 다시 발행한다.
+        """
         order, job = self.bb.order, self.bb.job
         return (
             self.machine.state,
@@ -325,6 +332,8 @@ class KittingTaskManager(Node):
             job.attempt if job else 0,
             self.bb.step,
             order.done_holes if order else 0,
+            # tuple(...): 리스트는 == 비교는 되지만 값이 바뀌지 않게 묶어 둔다
+            tuple(order.hole_status_list()) if order else (),
         )
 
     def emit(
@@ -1110,9 +1119,11 @@ class KittingTaskManager(Node):
         # --- 주문 중단: 끝내지 못한 구멍은 FAILED, 보고서는 HOME 에서 낸다 ---
         if command == codes.CMD_ABORT:
             from_restock = self.machine.state == S.WAITING_RESTOCK
-            if self._go(Event.OP_ABORT):
+            if self.machine.can_go(Event.OP_ABORT):
+                # 전이할 때 나가는 /task/state 에 FAILED 가 실리도록 먼저 바꿔 둔다
                 order.aborted = True
                 order.fail_unfinished()
+            if self._go(Event.OP_ABORT):
                 if from_restock:
                     # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다
                     self._when_home(self._abort_done)

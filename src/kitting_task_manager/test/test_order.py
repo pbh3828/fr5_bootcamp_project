@@ -36,6 +36,28 @@ def test_hole_status_numbers_match_d07():
     assert [int(s) for s in statuses] == [0, 1, 2, 3, 4, 5]
 
 
+def test_hole_status_list_is_empty_before_plan_passes():
+    """순서 계획(phase 4)을 통과하기 전에는 hole_status 가 빈 배열이다 (D07 5.2)."""
+    order = _order([HOLE_PENDING] * 9)
+    assert order.phase == 4 and not order.planned
+    assert order.hole_status_list() == []
+    order.phase = 5
+    assert order.hole_status_list() == [0] * 9
+
+
+def test_hole_status_list_follows_hole_index_order():
+    """hole_status 의 순서는 hole_index 이고 길이는 구멍 수와 같다."""
+    order = _order([HOLE_DONE, HOLE_ACTIVE, HOLE_SKIPPED, HOLE_MANUAL, HOLE_PENDING])
+    order.phase = 5
+    assert order.hole_status_list() == [2, 1, 3, 4, 0]
+    # 목록의 순서가 섞여 있어도 hole_index 순서로 낸다
+    order.holes.reverse()
+    assert order.hole_status_list() == [2, 1, 3, 4, 0]
+    # 주문 중단 뒤에는 끝내지 못한 구멍이 FAILED(5)로 나간다
+    order.fail_unfinished()
+    assert order.hole_status_list() == [2, 5, 3, 4, 5]
+
+
 def test_abort_marks_unfinished_holes_failed():
     """주문 중단: DONE·SKIPPED·MANUAL 이 아닌 구멍만 FAILED 가 된다 (D06 전이 11·18)."""
     order = _order([HOLE_DONE, HOLE_SKIPPED, HOLE_MANUAL, HOLE_ACTIVE, HOLE_PENDING])
