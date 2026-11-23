@@ -238,6 +238,67 @@ def test_reobserve_without_height_halts_and_retry_reobserves_again(rig):
     assert len(picks) == 9  # 다시 집지 않았다
 
 
+# ---------------- 재관찰에서 위치 모를 낙하(203, T2)로 멈췄을 때 손에 든 블록 ----------------
+def _ng_tray_places(rig):
+    """지금까지 보낸 Place(TARGET_NG_TRAY) Goal 수."""
+    return sum(
+        1
+        for name, goal, _ in rig.cell.goals
+        if name == "place" and goal.target_type == action.Place.Goal.TARGET_NG_TRAY
+    )
+
+
+def _halt_with_two_blocks_gone(rig):
+    """구멍 1(1x1_yellow, 자리 S1)을 집을 때 자리 높이가 두 개만큼 줄게 해 203으로 멈춘다."""
+    rig.cell.lose_extra["S1"] = 1
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert (prompt.code, prompt.case_id) == (203, "T2")
+    assert rig.node.bb.job.hole_index == 1 and rig.cell.held == "1x1_yellow"
+    return prompt
+
+
+def test_unknown_drop_at_reobserve_keeps_holding_and_next_puts_block_in_ng_tray(rig):
+    """재관찰이 203이어도 그리퍼가 블록을 잡고 있으면 든 것으로 보고, NEXT 는 NG 트레이에 놓는다.
+
+    손이 비었다고 보면 다음 집기가 그리퍼를 열어 든 블록을 더미에 떨어뜨린다.
+    """
+    _halt_with_two_blocks_gone(rig)
+    assert rig.node.bb.order.holding  # GripState 가 HOLDING 이다
+
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.PARTIAL and list(report.skipped_holes) == [1]
+    assert _ng_tray_places(rig) == 1  # 든 블록을 NG 트레이에 놓고 다음 구멍으로 갔다
+    names = rig.cell.goal_names()
+    lift = names.index("go_pose:SAFE_LIFT")
+    assert names[lift + 1] == "place"  # SAFE_LIFT 바로 다음이 NG 트레이 놓기다
+
+
+def test_unknown_drop_at_reobserve_retry_puts_block_in_ng_tray_then_observes_slot(rig):
+    """그때의 RETRY 는 든 블록을 NG 트레이에 놓고 자리 관찰부터 다시 한다 (재관찰을 되풀이하지 않는다)."""
+    _halt_with_two_blocks_gone(rig)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert _ng_tray_places(rig) == 1
+    assert rig.cell.held == "" and len(rig.cell.holes) == 9
+
+
+def test_unknown_drop_at_reobserve_with_unverified_grip_assumes_holding(rig):
+    """그리퍼 간격을 믿을 수 없으면 들고 있다고 본다 (빈손으로 NG 트레이에 가는 쪽이 안전하다)."""
+    rig.cell.grip_verified = False
+    _halt_with_two_blocks_gone(rig)
+
+    assert rig.node.bb.order.holding
+    rig.press("NEXT")
+    rig.wait_report()
+    assert _ng_tray_places(rig) == 1
+
+
 # ---------------- 버그 5: 일부 자리만 본 재고파악 ----------------
 def test_partial_scan_does_not_publish_full_scan(rig):
     """자리 하나만 다시 본 재고파악은 full_scan 을 true 로 발행하지 않는다."""

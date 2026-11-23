@@ -392,6 +392,8 @@ def _reobserve(node: Any, job: HoleJob) -> list[Any]:
 
     [주의] 이 단계에서는 블록을 들고 있다. DetectBlock 의 응답에서는 높이만 쓰고,
            높이를 얻지 못하면 그 코드로 끝난다 (node.py 가 재시도 없이 정지한다).
+           판정이 203이면 든 상태(OrderContext.holding)를 Pick 결과의 GripState 로 정한다
+           (policy.holding_after_reobserve_drop).
     """
     bb = node.bb
     product = node.cfg.products[job.item_code]
@@ -419,8 +421,13 @@ def _reobserve(node: Any, job: HoleJob) -> list[Any]:
         )
         if code == OK:
             node.minus_one(job.slot_id, after_top)
+        elif code == ResultCode.DROPPED_UNKNOWN:
+            # 203(T2): 자리 높이가 예상과 다르다. 손이 비었는지는 그리퍼 간격으로 정한다.
+            # 든 채로 멈췄으면 관리자 버튼 뒤에 그 블록을 NG 트레이에 놓는다 (제안)
+            grip = bb.data["grip"]
+            bb.order.holding = policy.holding_after_reobserve_drop(grip.state, grip.verified)
         else:
-            bb.order.holding = False  # 자리에 놓쳤거나(T1) 어딘가에 떨어뜨림(T2)
+            bb.order.holding = False  # 105(T1): 높이가 그대로다. 블록이 자리로 돌아갔다
         return code
 
     timeout = node.cfg.task.timeouts.vision_s

@@ -147,6 +147,11 @@ class FakeCell:
         self.fail: dict[str, list[int]] = {}
         #: 구멍 번호 → 다음 InspectBox 에서 돌려줄 판정들 (앞에서부터 하나씩 쓴다)
         self.verdicts: dict[int, list[int]] = {}
+        #: slot_id → 그 자리에서 집을 때 블록이 하나 더 사라지는 횟수 (T2: 높이가 두 개만큼 줄어듦).
+        #: 집은 블록은 손에 그대로 있다
+        self.lose_extra: dict[str, int] = {}
+        #: 그리퍼 간격을 믿을 수 있는지 (GripState.verified). False 면 state 는 UNKNOWN 으로 나간다
+        self.grip_verified: bool = True
         #: 다음 Place(TARGET_HOLE) 몇 번 동안 끼운 블록이 빠져 상자 위에 떨어질지 (0이면 없음)
         self.drops_after_place: int = 0
         #: 상자 위에 떨어져 있는 블록의 품목 코드 (모두 집을 수 있는 자세로 본다)
@@ -170,6 +175,12 @@ class FakeCell:
     def _top_height(self, slot_id: str) -> float:
         floor = self.cfg.slots[slot_id].floor_z_m or 0.0
         return floor + self.counts[slot_id] * self._product(slot_id).stack_height_m
+
+    def _grip(self, state: int) -> Any:
+        """GripState 를 만든다. 간격을 믿을 수 없으면(grip_verified 가 False) UNKNOWN 으로 낸다."""
+        if not self.grip_verified:
+            return msg.GripState(state=msg.GripState.UNKNOWN, verified=False)
+        return msg.GripState(state=state, verified=True)
 
     def goal_names(self) -> list[str]:
         """받은 Goal 을 읽기 쉬운 이름으로 돌려준다. 예: "go_pose:HOME", "pick", "place"."""
@@ -211,7 +222,7 @@ class FakeCell:
         """진행 중인 액션을 code 로 끝낸다. 성공이면 세계에 반영한다."""
         busy, self.busy = self.busy, None
         name, goal = busy["name"], busy["goal"]
-        holding = msg.GripState(state=msg.GripState.HOLDING, verified=True)
+        holding = self._grip(msg.GripState.HOLDING)
         if name == "go_pose":
             result = action.GoPose.Result(code=code)
         elif name == "pick":
@@ -219,6 +230,10 @@ class FakeCell:
                 if goal.source_type == action.Pick.Goal.SOURCE_SLOT:
                     self.counts[goal.slot_id] -= 1
                     self.held = self._product(goal.slot_id).item_code
+                    if self.lose_extra.get(goal.slot_id, 0) > 0:
+                        # 집는 동안 자리에서 블록이 하나 더 사라졌다 (어디로 갔는지 모름)
+                        self.lose_extra[goal.slot_id] -= 1
+                        self.counts[goal.slot_id] -= 1
                 elif goal.source_type == action.Pick.Goal.SOURCE_HOLE:
                     self.held = self.holes.pop(goal.hole_index, "")
                 elif self.on_box:
@@ -245,8 +260,7 @@ class FakeCell:
         return srv.CheckCalibration.Response(code=self._code("check_calibration"))
 
     def get_grip_state(self, request: Any) -> Any:
-        state = msg.GripState.HOLDING if self.held else msg.GripState.EMPTY
-        grip = msg.GripState(state=state, verified=True)
+        grip = self._grip(msg.GripState.HOLDING if self.held else msg.GripState.EMPTY)
         return srv.GetGripState.Response(code=self._code("get_grip_state"), grip=grip)
 
     def detect_block(self, request: Any) -> Any:

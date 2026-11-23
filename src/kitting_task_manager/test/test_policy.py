@@ -101,6 +101,8 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
         (101, "reobserve", True, ("reobserve", ())),
         (206, "reobserve", True, ("reobserve", ())),
         (203, "reobserve", False, ("observe_slot", ())),  # 손에 없으면 자리부터
+        # 재관찰이 203인데 블록을 들고 있으면: NG 트레이에 놓고 자리부터 (재관찰을 되풀이하지 않는다)
+        (203, "reobserve", True, ("observe_slot", ("PLACE_NG_TRAY",))),
         # '확인 후 계속' 뒤 확인이 불합격이었던 경우
         (107, "manual_check", False, ("place", ("PICK_SOURCE_HOLE",))),  # 빼서 다시 끼움
         (108, "manual_check", False, ("observe_slot", ("PICK_SOURCE_HOLE", "PLACE_NG_TRAY"))),
@@ -110,6 +112,25 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
 def test_pt3_resume_point_after_operator_retry(halt_code, halt_step, holding, expected):
     """PT-3: 관리자 RETRY 뒤 다시 시작할 단계와 그 전 동작 (D10 6.4)."""
     assert policy.resume_point(halt_code, halt_step, holding) == expected
+
+
+@pytest.mark.parametrize(
+    "grip_state, verified, holding",
+    [
+        (G.HOLDING, True, True),  # 잡고 있다
+        (G.ABNORMAL, True, True),  # 폭은 이상하지만 무언가 잡고 있다
+        (G.EMPTY, True, False),  # 끝까지 닫혔다 → 빈손
+        (G.UNKNOWN, False, True),  # 믿을 수 없으면 들고 있다고 본다
+        (G.EMPTY, False, True),  # verified 가 false 면 state 를 믿지 않는다
+    ],
+)
+def test_pt4_holding_after_unknown_drop_at_reobserve(grip_state, verified, holding):
+    """PT-4: 재관찰 판정이 203(T2)일 때 든 상태는 GripState 로 정한다.
+
+    믿을 수 없으면 들고 있다고 본다. 빈손으로 NG 트레이에 가는 쪽이, 든 블록을 더미에
+    떨어뜨리는 쪽보다 안전하다.
+    """
+    assert policy.holding_after_reobserve_drop(grip_state, verified) is holding
 
 
 @pytest.mark.parametrize(

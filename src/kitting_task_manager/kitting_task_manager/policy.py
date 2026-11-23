@@ -31,6 +31,9 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
     8) 자리 재관찰에서 DetectBlock 이 102·201을 돌려줘도 top_height 를 쓴다. 다음 블록에
        관한 코드라 이번 집기와 무관하기 때문이다. DetectBlock.srv 는 OK 일 때만 값을
        믿는다고 적었다 (제안, A 확인 필요). 재관찰 단계의 실패는 자동 재시도하지 않는다 (제안).
+    9) 재관찰 판정이 203(T2)일 때 블록을 들고 있는지는 Pick 결과의 GripState 로 정한다.
+       간격을 믿을 수 없으면(verified 가 false) 들고 있다고 본다. 그때의 관리자 RETRY 는
+       든 블록을 NG 트레이에 놓고 자리 관찰부터 다시 한다 (제안).
 ==============================================================================
 """
 
@@ -196,14 +199,19 @@ def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tu
     [순서] 1) 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우: 끼운 직후 확인부터 다시 한다.
               정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다 (제안).
               이 확인은 시도 수에 세지 않는다 (resume_counts_attempt)
-           2) 블록을 든 채 재관찰 단계에서 멈춘 경우: 재관찰부터 다시 한다. 재관찰을
-              건너뛰면 재고가 줄지 않고, 자리 관찰부터 하면 든 블록을 떨어뜨린다 (제안)
-           3) 1xx 시도 소진: 그 코드의 재시도 규칙대로
-           4) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
-           5) 들고 있지 않으면: 자리 관찰부터
+           2) 재관찰 판정이 203(T2, 자리 높이가 예상과 다름)이었던 경우: 자리 관찰부터 다시 한다.
+              블록을 들고 있으면 먼저 NG 트레이에 놓는다. 재관찰을 되풀이해도 높이는 그대로라
+              같은 203이 다시 나오기 때문이다 (제안)
+           3) 블록을 든 채 재관찰 단계에서 멈춘 경우 (높이를 얻지 못함): 재관찰부터 다시 한다.
+              재관찰을 건너뛰면 재고가 줄지 않고, 자리 관찰부터 하면 든 블록을 떨어뜨린다 (제안)
+           4) 1xx 시도 소진: 그 코드의 재시도 규칙대로
+           5) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
+           6) 들고 있지 않으면: 자리 관찰부터
     """
     if halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK:
         return STEP_POST_INSERT_CHECK, ()
+    if halt_code == ResultCode.DROPPED_UNKNOWN and halt_step == STEP_REOBSERVE:
+        return STEP_OBSERVE_SLOT, ((PRE_PLACE_NG_TRAY,) if holding else ())
     if holding and halt_step == STEP_REOBSERVE:
         return STEP_REOBSERVE, ()
     rule = retry_rule(halt_code, halt_step)
@@ -279,6 +287,24 @@ def judge_reobserve(
             return ResultCode.DROPPED_UNKNOWN  # 203: 줄었는데 손에 없음
         return ResultCode.OK
     return ResultCode.DROPPED_UNKNOWN  # Δ ≥ 1.5h 또는 Δ ≤ −0.5h: 예상하지 못한 높이 변화
+
+
+def holding_after_reobserve_drop(grip_state: int, verified: bool) -> bool:
+    """재관찰 판정이 203(T2)일 때 그리퍼에 블록이 있다고 볼지 정한다 (제안).
+
+    [호출] trees.py 의 재관찰 판정이 203을 냈을 때. 값은 OrderContext.holding 이 되어,
+           관리자 버튼 뒤에 든 블록을 NG 트레이에 놓을지를 정한다
+    [인자] grip_state: Pick 결과의 GripState.state, verified: GripState.verified
+    [반환] verified 가 true 면 간격대로: HOLDING·ABNORMAL 은 True, EMPTY 는 False.
+           verified 가 false 면 True (들고 있다고 본다)
+    [주의] 203은 '자리 높이가 예상과 다르다'는 뜻일 뿐 손이 비었다는 뜻이 아니다 (블록 두 개가
+           함께 들렸거나, 하나를 든 채 옆 블록을 쳐서 떨어뜨렸을 수 있다).
+           믿을 수 없을 때 들고 있다고 보는 이유: 빈손으로 NG 트레이에 다녀오는 쪽이,
+           블록을 든 채 다음 집기에서 그리퍼를 열어 더미에 떨어뜨리는 쪽보다 안전하다.
+    """
+    if not verified:
+        return True
+    return grip_state in (GripStateValue.HOLDING, GripStateValue.ABNORMAL)
 
 
 def reobserve_height(code: int, top_height_m: float, floor_z_m: float) -> float | None:
