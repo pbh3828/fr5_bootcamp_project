@@ -8,7 +8,10 @@ codes.py 는 D07 상수를 손으로 옮긴 거울이라, 인터페이스를 고
 
 [사용] ROS 환경에서만 돌아간다 (kitting_interfaces 를 빌드하고 source 한 뒤):
          colcon test --packages-select kitting_task_manager
-       ROS가 없으면 이 파일의 시험은 건너뛴다(skip).
+       kitting_interfaces 를 import 할 수 없으면 이 파일의 시험은 건너뛴다(skip).
+[!] 건너뛸 때 pytest.importorskip 을 쓰지 않는다. ROS 환경의 launch_testing 플러그인은
+    수집할 때 시험 파일을 먼저 import 하는데, 그때 skip 이 나면 같은 폴더의 다른 시험까지
+    수집되지 않는다. 그래서 import 는 try 로 감싸고 시험마다 skipif 표시로 건너뛴다.
 [근거] codes.py 머리말의 [!]
 ==============================================================================
 """
@@ -17,10 +20,16 @@ import pytest
 
 from kitting_task_manager import codes
 
-# importorskip: 그 모듈을 import 할 수 없으면 이 파일의 시험을 모두 건너뛴다.
-msg = pytest.importorskip("kitting_interfaces.msg")
-srv = pytest.importorskip("kitting_interfaces.srv")
-action = pytest.importorskip("kitting_interfaces.action")
+# 빌드된 kitting_interfaces 가 있어야 비교할 수 있다.
+try:
+    from kitting_interfaces import action, msg, srv
+
+    MISSING = ""
+except ImportError as exc:  # ROS 없이 돌리거나 인터페이스를 빌드·source 하지 않았을 때
+    MISSING = str(exc)
+
+# pytestmark: 이 파일의 모든 시험에 붙는 표시. 조건이 참이면 시험을 건너뛴다.
+pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"kitting_interfaces 가 필요하다: {MISSING}")
 
 
 def _constants(msg_cls, prefix="", skip_prefix=""):
