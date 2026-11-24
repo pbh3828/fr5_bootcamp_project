@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MakingRobot | Camera</title>
+<link rel="stylesheet" href="./css/style.css">
+</head>
+<body class="camera-page">
+<!-- 공통 상단 바를 유지한다. 연결 표시와 정지 버튼은 실제 장치 연결 전 시안이다. -->
+<header class="topbar">
+<nav class="navigation" aria-label="화면 이동"><a href="./index.html">main</a><a href="./camera.html" aria-current="page">camera</a><a href="./record.html">record</a></nav>
+<ul class="connections" aria-label="연결 상태 시안: 실제 연결 전">
+<li><span class="status-dot"></span>서버</li><li><span class="status-dot"></span>로봇</li><li><span class="status-dot"></span>리얼센스</li><li><span class="status-dot"></span>cctv</li>
+</ul>
+<button class="estop" type="button" disabled title="화면 시안: 정지 명령 미연결">E-stop</button>
+</header>
+<!-- 서버 연결 전에는 배치와 페이지 이동만 제공한다. -->
+<main class="dashboard" aria-label="Camera 대시보드"><div class="panels"><section class="panel camera-panel"><h1>리얼 센스 카메라</h1></section><section class="panel camera-panel"><h2>로봇 움직임 =urdf로</h2></section><section class="panel camera-panel"><h2>웹캠 카메라</h2></section><section class="panel camera-panel"><h2>로봇 정보</h2></section></div><section class="log-panel"><h2>로그</h2></section></main>
+</body>
+</html>
