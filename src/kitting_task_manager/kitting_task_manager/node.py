@@ -64,6 +64,11 @@ node.py
        없으면 한 tick 기다린 뒤 정한다 (제안, D07 3절·D02 7절은 코드와 사례만 정했다).
    14) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
        TODO(C)로 표시했다.
+   15) 정지 창이 열려 있는 동안(WAITING_OPERATOR) 화면 E-STOP 이 걸리면 그 창을 정지 해제
+       하나로 바꾼다 (D07 6.3, D06 3.1, 11/19 확정). 이때 처음 정지의 원인과 다시 시작할
+       단계는 그대로 두어, 해제 뒤의 창은 처음 원인을 다시 보인다 (제안. 명세는 해제 뒤 창의
+       버튼만 정했다). WAITING_RESTOCK·IDLE·DONE·ABORTED 에서 걸린 경우는 여기서 다루지
+       않는다. D06 전이표에 그 전이가 없다 (미정, D06 전이 16).
 ==============================================================================
 """
 
@@ -248,6 +253,9 @@ class KittingTaskManager(Node):
         self._disconnected_since: float | None = None
         #: 로봇 오류를 보고 진행 중 액션의 결과를 한 tick 기다린 뒤인지 (_halt_on_robot_fault)
         self._fault_waited: bool = False
+        #: 정지 해제(/motion/reset_stop)가 성공한 뒤, soft_estop 이 꺼진 /robot/status 를 아직
+        #: 받지 못했는지. 그동안의 soft_estop 은 해제 전의 낡은 값이라 새 E-STOP 으로 보지 않는다
+        self._await_unlock: bool = False
         #: 주문이 없을 때의 phase (자가 점검 0)
         self._phase: int = 0
         #: /task/state 의 text
@@ -657,6 +665,8 @@ class KittingTaskManager(Node):
         """[호출] /robot/status 를 받을 때마다 (B가 10 Hz). 값만 보관하고 판단은 tick 이 한다."""
         self.robot = msg
         self._robot_seen_at = self.now()
+        if not msg.soft_estop:
+            self._await_unlock = False  # 잠금이 풀린 것을 B가 알려 왔다
 
     def _on_tick(self) -> None:
         """[호출] tick 타이머 (기본 10 Hz).
@@ -722,7 +732,13 @@ class KittingTaskManager(Node):
         """로봇 상태를 보고 필요하면 정지한다.
 
         [반환] 이번 tick 을 여기서 끝내면 True (정지했거나, 로봇 오류 뒤 액션 결과를 기다리는 중)
-        [근거] D10 2.3, D06 전이 7·16, D06 8절 5번 (연결 끊김 1초는 제안)
+        [순서] 1) 연결 끊김 시각을 갱신한다
+               2) 주문·재고파악 중(RUNNING, SCANNING_INVENTORY): 화면 E-STOP, 로봇 오류,
+                  연결 끊김이면 정지한다
+               3) 정지 창이 열려 있는 동안(WAITING_OPERATOR) 화면 E-STOP 이 걸리면 창을 정지 해제
+                  하나로 바꾼다
+               4) 202·207 뒤 로봇 오류가 풀리면 버튼이 있는 창을 다시 연다
+        [근거] D10 2.3, D06 전이 7·16, D07 6.3, D06 8절 5번 (연결 끊김 1초는 제안)
         """
         robot = self.robot
         if robot is None:
@@ -746,8 +762,20 @@ class KittingTaskManager(Node):
                 self._halt(ResultCode.NODE_TIMEOUT)  # 전이 7 (X1)
                 return True
 
-        # 202·207 뒤 로봇 오류가 풀리면 버튼이 있는 일반 창을 다시 연다 (D10 6.1)
         current = self.prompts.current
+        # 정지 창이 열려 있는 동안 화면 E-STOP 이 걸렸다: 버튼은 정지 해제 하나만 둔다 (D07 6.3).
+        # 창이 닫혀 있으면(버튼을 처리하는 중) 여기서 다루지 않는다. 그 버튼으로 RUNNING 이 되면
+        # 위의 감시가 다음 tick 에 210으로 정지한다.
+        if (
+            self.machine.state == S.WAITING_OPERATOR
+            and robot.soft_estop
+            and not self._await_unlock
+            and current is not None
+            and current.situation != prompt.SIT_SOFT_ESTOP
+        ):
+            self._lock_halt_window()
+            return False
+        # 202·207 뒤 로봇 오류가 풀리면 버튼이 있는 일반 창을 다시 연다 (D10 6.1)
         if (
             current is not None
             and current.situation == prompt.SIT_ROBOT_FAULT
@@ -755,6 +783,27 @@ class KittingTaskManager(Node):
         ):
             self._open_halt_prompt(self._normal_situation())
         return False
+
+    def _lock_halt_window(self) -> None:
+        """정지 창이 열려 있는 동안 화면 E-STOP 이 걸렸을 때: 그 창을 정지 해제 하나로 바꾼다.
+
+        [호출] _watch_robot — WAITING_OPERATOR 에서 RobotStatus.soft_estop 이 켜졌고, 열린 창이
+               정지 해제 창이 아닐 때 (일반 정지 창, 로봇 오류 창, 정지 해제 뒤 다시 연 창)
+        [순서] 1) 정지 해제(RESET) 하나인 창을 새 번호로 연다. 앞 창의 버튼은 404로 거부된다
+               2) HALT 이벤트를 낸다 (210, X4)
+        [근거] D07 6.3 "soft_estop이 true가 되면 … 버튼 창에는 RESET만 둡니다" (11/19 확정),
+               D06 3.1 WAITING_OPERATOR "화면 E-STOP 뒤에는 정지 해제(RESET)만"
+        [주의] 상태는 이미 WAITING_OPERATOR 라 전이는 없다. 로봇도 멈춰 있어 취소할 액션이 없다.
+               처음 정지의 원인과 다시 시작할 단계(_halt_code, _halt_step, _halt_stage,
+               _halt_info, _halt_record)는 그대로 둔다. 그래서 정지 해제 뒤의 창은 처음 정지의
+               원인을 다시 보이고, 버튼은 처음 정지 기준으로 처리한다. 기록(AttemptRecord)도
+               새로 남기지 않는다 (제안. 명세는 해제 뒤 창의 버튼만 정했다).
+        """
+        code = int(ResultCode.SOFT_ESTOP)
+        text = self._open_halt_prompt(prompt.SIT_SOFT_ESTOP)
+        self._state_text = text.line
+        self.emit(EventLevel.HALT, text.line, code=code, case_id=policy.case_id_for(code))
+        self.publish_state()
 
     def _halt_on_robot_fault(self) -> bool:
         """로봇 오류나 물리 비상정지를 봤을 때 어느 코드로 정지할지 정하고 정지한다.
@@ -1409,6 +1458,11 @@ class KittingTaskManager(Node):
         self._prompt_situation = situation
         allowed: tuple[str, ...] | None = None
         text_situation = situation
+        if situation == prompt.SIT_SOFT_ESTOP and info["code"] != ResultCode.SOFT_ESTOP:
+            # 다른 원인으로 멈춰 있다가 화면 E-STOP 이 걸린 경우: 정지 해제 창은 210(X4)으로
+            # 보인다 (D06 전이 16, D07 6.5). 적어 둔 처음 원인(_halt_info)은 바꾸지 않는다
+            code = int(ResultCode.SOFT_ESTOP)
+            info = {**info, "code": code, "case_id": policy.case_id_for(code), "detail": ""}
         if situation == prompt.SIT_AFTER_RESET:
             # 정지 해제 뒤의 창: 멈춘 단계가 처리할 수 있는 버튼만 보인다 (D07 6.5).
             # 버튼의 설명은 그 단계의 일반 창과 같게 쓴다
@@ -1625,8 +1679,12 @@ class KittingTaskManager(Node):
         """/motion/reset_stop 응답을 처리한다 (전이 17, 11/19 확정)."""
         result, self._reset_future = self._reset_future.result(), None
         if result is not None and result.success and self._go(Event.OP_RESET):
-            # 성공: 새 창 번호로 일반 버튼 창(재시도, 다음으로 건너뛰기, 주문 중단)을 연다
-            self._open_halt_prompt(prompt.SIT_AFTER_RESET)
+            # 성공: 새 창 번호로 일반 버튼 창(재시도, 다음으로 건너뛰기, 주문 중단)을 연다.
+            # 잠금이 풀렸다는 /robot/status 가 오기 전의 soft_estop 은 새 E-STOP 으로 보지 않는다
+            self._await_unlock = True
+            text = self._open_halt_prompt(prompt.SIT_AFTER_RESET)
+            self._state_text = text.line  # 다른 원인으로 멈춰 있었으면 그 원인으로 되돌린다
+            self.publish_state()
         else:
             # 실패(로봇 오류·물리 비상정지가 남음): RESET 창을 다시 연다
             self._open_halt_prompt(prompt.SIT_SOFT_ESTOP)

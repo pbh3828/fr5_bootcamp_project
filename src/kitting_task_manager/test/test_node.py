@@ -638,3 +638,90 @@ def test_abort_motion_failure_reopens_prompt_instead_of_hanging(rig):
 
     assert report.result == msg.OrderReport.ABORTED
     assert rig.state == S.IDLE
+
+
+# ---------------- 정지 창이 열려 있는 동안 화면 E-STOP (D07 6.3, D06 3.1) ----------------
+def _halt_then_estop(rig):
+    """구멍 0의 집기를 208로 멈춘 뒤, 정지 창이 열린 채 화면 E-STOP 을 누르고 tick 을 돌린다."""
+    rig.cell.fail["pick"] = [208]
+    rig.submit()
+    assert rig.wait_prompt().allowed == ("RETRY", "NEXT", "MANUAL_DONE", "ABORT")
+    rig.cell.soft_estop()
+    rig.tick()
+
+
+def test_estop_while_halt_window_open_leaves_only_reset(rig):
+    """정지 창이 열려 있을 때 화면 E-STOP 이 걸리면 버튼은 정지 해제 하나만 남는다."""
+    _halt_then_estop(rig)
+
+    assert rig.state == S.WAITING_OPERATOR  # 전이는 없다
+    assert rig.prompt.allowed == ("RESET",)
+    assert rig.prompt.code == 210 and rig.prompt.case_id == "X4"
+    # 앞 창에 있던 버튼은 받지 않는다 (잠긴 채 주문 중단으로 가지 못한다)
+    assert rig.press("ABORT") == 404
+    assert rig.state == S.WAITING_OPERATOR and rig.prompt.allowed == ("RESET",)
+
+
+def test_reset_after_estop_in_halt_window_shows_first_cause_again(rig):
+    """정지 해제 뒤의 창은 재시도·다음으로 건너뛰기·주문 중단이고, 처음 정지의 원인을 보인다."""
+    _halt_then_estop(rig)
+
+    assert rig.press("RESET") == 0
+    prompt = rig.wait_prompt()
+    assert prompt.allowed == ("RETRY", "NEXT", "ABORT")  # D06 전이 17
+    assert prompt.code == 208  # 처음 정지의 원인 (제안)
+    # 재시도는 처음 정지 기준으로 이어 가고, 버튼은 처음 정지의 기록에 적힌다
+    rig.press("RETRY")
+    report = rig.wait_report()
+    assert report.result == msg.OrderReport.COMPLETE
+    assert _actions(report) == [(0, "pick", 208, "RETRY")]
+
+
+def test_abort_after_estop_in_halt_window_finishes_the_order(rig):
+    """정지 창 → 화면 E-STOP → 정지 해제 → 주문 중단: ABORTED 보고서를 내고 IDLE 로 돌아온다."""
+    _halt_then_estop(rig)
+
+    rig.press("RESET")
+    rig.wait_prompt()
+    rig.press("ABORT")
+    report = rig.wait_report()
+    rig.settle()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert rig.state == S.IDLE
+    assert all(accepted for _, _, accepted in rig.cell.goals)  # 잠긴 B에게 보낸 Goal 이 없다
+
+
+def test_stale_soft_estop_after_reset_does_not_reopen_reset_window(rig):
+    """정지 해제 직후에 온 낡은 soft_estop 값으로는 정지 해제 창을 다시 열지 않는다."""
+    _halt_then_estop(rig)
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY", "NEXT", "ABORT")
+
+    stale = msg.RobotStatus(connected=True, soft_estop=True)  # 해제 전에 B가 보낸 값
+    rig.node._on_robot_status(stale)
+    rig.node._on_tick()
+    assert rig.prompt.allowed == ("RETRY", "NEXT", "ABORT")
+
+    # 잠금이 풀린 상태를 받은 뒤에 다시 누른 E-STOP 은 새 E-STOP 으로 본다
+    rig.tick()
+    rig.cell.soft_estop()
+    rig.tick()
+    assert rig.prompt.allowed == ("RESET",)
+
+
+def test_estop_while_robot_fault_window_open_leaves_only_reset(rig):
+    """로봇 오류 창(버튼 없음)이 열려 있을 때 화면 E-STOP 이 걸려도 정지 해제 하나인 창이 된다."""
+    rig.cell.fail["pick"] = [207]
+    rig.submit()
+    assert rig.run_until(lambda: rig.prompt is not None and rig.prompt.allowed == ())
+    rig.cell.soft_estop()
+    rig.tick()
+
+    assert rig.prompt.allowed == ("RESET",)
+    # 로봇 오류가 남아 있으면 정지 해제도 받지 않는다 (D06 3.2)
+    assert rig.press("RESET") == 404
+    rig.cell.clear_fault()
+    rig.tick()
+    assert rig.press("RESET") == 0
+    assert rig.wait_prompt().allowed == ("RETRY", "NEXT", "ABORT")
