@@ -19,6 +19,7 @@ tree/trees.py 가 만든 트리를 가짜 서비스·액션으로 돌려 보는 
 ==============================================================================
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -375,3 +376,29 @@ def test_clear_extra_blocks_stops_at_first_failure(cfg):
     assert status == Status.FAILURE
     assert node.bb.last_code == 103
     assert len(node.ac_pick.goals) == 1 and not node.ac_place.goals
+
+
+# ---------------- Goal 의 expected_width_mm (D06 6절: 코드에 숫자를 쓰지 않는다) ----------------
+def test_expected_width_comes_from_products_yaml(cfg):
+    """구멍 작업 중이면 Pick·Place Goal 의 expected_width_mm 은 그 품목의 grip_width_mm 이다."""
+    order = _order()
+    node = _Node(cfg, order, [])
+    node.bb.job = order.holes[0]  # 1x1_yellow
+    # products.yaml 값이 바뀌면 Goal 도 따라 바뀌는지 본다 (품목 하나만 30 mm 로 바꾼 설정)
+    wide = replace(cfg.products["1x1_yellow"], grip_width_m=0.030)
+    node.cfg = replace(cfg, products={**cfg.products, "1x1_yellow": wide})
+
+    assert _run(trees.build_resume_tree(node, to_ng_tray=True)) == Status.SUCCESS
+
+    assert node.ac_place.goals[0].expected_width_mm == pytest.approx(30.0)
+
+
+def test_expected_width_for_unknown_item_stays_25(cfg):
+    """품목을 모르는 블록(06의 남는 블록)을 집고 놓을 때는 25 mm 로 둔다 (미정)."""
+    node = _Node(cfg, _order(), [])
+    node.bb.job = None
+
+    assert _run(trees.build_clear_extra_tree(node, [_pose(0.4, 0.0, 0.06)])) == Status.SUCCESS
+
+    assert node.ac_pick.goals[0].expected_width_mm == pytest.approx(25.0)
+    assert node.ac_place.goals[0].expected_width_mm == pytest.approx(25.0)

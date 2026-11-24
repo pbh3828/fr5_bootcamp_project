@@ -45,6 +45,11 @@ def mm_to_m(value_mm: float) -> float:
     return float(value_mm) / 1000.0
 
 
+def m_to_mm(value_m: float) -> float:
+    """m → mm. 이름이 _mm 로 끝나는 메시지 필드(단위 예외, D07 2절)를 채울 때만 쓴다."""
+    return float(value_m) * 1000.0
+
+
 def deg_to_rad(value_deg: float) -> float:
     """deg → rad."""
     return math.radians(float(value_deg))

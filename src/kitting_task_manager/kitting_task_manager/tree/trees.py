@@ -18,6 +18,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        B: /motion/go_pose, pick, place (액션), /motion/get_grip_state, check_reach
        W: /webcam/check_held_block (task.yaml use_webcam 이 true 일 때만)
 [설정] task.yaml: timeouts_s, post_insert_check, use_webcam
+       products.yaml: grip_width_mm (Pick·Place Goal 의 expected_width_mm)
 [근거] D10 3.3 (트리 네 개), D06 4.1~4.3, D07 6~7절
 [설계서와의 차이]
     1) D10 3.3의 OrderTree 를 Plan·Hole·Inspect 토막으로 나누고 node.py 가 차례로
@@ -30,6 +31,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
     4) Pick(SOURCE_POSE) 의 Goal: 끼운 뒤 떨어진 블록을 다시 집을 때는 item_code 에 그 구멍의
        품목을 넣고, 06의 남는 블록(Q5)을 치울 때는 품목을 몰라 item_code 를 비운다.
        두 경우 모두 top_pose 만 채우고 grasp_yaw 는 0으로 둔다 (제안, B 확인 필요).
+       품목을 모르는 블록의 expected_width_mm 은 25로 둔다 (미정. 명세에 정한 곳이 없다).
     5) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번).
 ==============================================================================
 """
@@ -65,6 +67,7 @@ from kitting_task_manager.codes import (
     ResultCode,
     slot_view_pose,
 )
+from kitting_task_manager.config import m_to_mm
 from kitting_task_manager.order import (
     HOLE_SKIPPED,
     HOLE_STEPS,
@@ -82,6 +85,11 @@ from kitting_task_manager.planner import order_text, plan_order
 from kitting_task_manager.tree.behaviours import ActionCall, Check, ServiceCall
 
 OK = ResultCode.OK
+
+#: 품목을 모르는 블록(06에서 치우는 포장 위 남는 블록, Q5)을 집고 놓을 때의 예상 폭 (mm).
+#: 품목을 모를 때 어느 값을 쓸지는 명세에 없다 (미정). 세 크기 모두 25 mm 폭으로 잡는다는
+#: D07 2절·7절의 값을 그대로 둔다. 품목을 알 때는 이 값을 쓰지 않는다 (_expected_width_mm)
+UNKNOWN_ITEM_WIDTH_MM = 25.0
 
 
 def _seq(name: str, children: Sequence[Any]) -> py_trees.composites.Sequence:
@@ -121,6 +129,19 @@ def _get_grip_state(node: Any) -> ServiceCall:
     )  # fmt: skip
 
 
+def _expected_width_mm(node: Any) -> float:
+    """Pick·Place Goal 의 expected_width_mm 에 넣을 값을 돌려준다.
+
+    [반환] 지금 구멍의 품목을 잡는 폭 (mm): products.yaml grip_width_mm (D06 6절, NFR-08).
+           구멍 작업 중이 아니어서 품목을 모르면 UNKNOWN_ITEM_WIDTH_MM (미정)
+    [주의] Goal 을 만드는 때(행동이 시작될 때)에 부른다. 그때의 블랙보드 job 을 본다.
+    """
+    job = node.bb.job
+    if job is None:
+        return UNKNOWN_ITEM_WIDTH_MM
+    return m_to_mm(node.cfg.products[job.item_code].grip_width_m)
+
+
 def _place(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
     """Place 행동을 만든다. fill(goal) 이 목표 종류와 위치를 채운다."""
     bb = node.bb
@@ -128,7 +149,7 @@ def _place(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
     def make_goal() -> Any:
         goal = Place.Goal()
         goal.hole_index = -1
-        goal.expected_width_mm = 25.0  # 세 크기 모두 25 mm 폭으로 잡는다 (D07 2절)
+        goal.expected_width_mm = _expected_width_mm(node)  # 값은 모두 25 (D07 2절)
         fill(goal)
         return goal
 
@@ -149,7 +170,7 @@ def _pick(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
     def make_goal() -> Any:
         goal = Pick.Goal()
         goal.hole_index = -1
-        goal.expected_width_mm = 25.0
+        goal.expected_width_mm = _expected_width_mm(node)
         fill(goal)
         return goal
 
