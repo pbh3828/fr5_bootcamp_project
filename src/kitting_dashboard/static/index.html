@@ -16,6 +16,22 @@
 <button class="estop" type="button" disabled title="화면 시안: 정지 명령 미연결">E-stop</button>
 </header>
 <!-- 서버 연결 전에는 배치와 페이지 이동만 제공한다. -->
-<main class="dashboard" aria-label="Main 대시보드"><div class="panels"><section class="panel"><h1>주문</h1></section><section class="panel"><h2>작업현황</h2></section><section class="panel"><h2>재고</h2></section></div><section class="log-panel"><h2>로그</h2></section></main>
+<main class="dashboard" aria-label="Main 대시보드"><div class="panels"><section class="panel order-panel">
+<h1>주문</h1>
+<fieldset class="set-selector">
+<legend>세트 선택</legend>
+<div class="set-options">
+<label class="set-option">
+<input type="radio" name="order-set" value="basic">
+<span class="set-card"><span class="set-check" aria-hidden="true">✓</span><strong>Basic</strong><span>베이직</span></span>
+</label>
+<label class="set-option">
+<input type="radio" name="order-set" value="premium">
+<span class="set-card"><span class="set-check" aria-hidden="true">✓</span><strong>Premium</strong><span>프리미엄</span></span>
+</label>
+</div>
+<p class="set-help">주문할 세트를 선택해 주세요.</p>
+</fieldset>
+</section><section class="panel"><h2>작업현황</h2></section><section class="panel"><h2>재고</h2></section></div><section class="log-panel"><h2>로그</h2></section></main>
 </body>
 </html>

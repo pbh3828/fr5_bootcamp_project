@@ -61,3 +61,21 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .estop { width: 120px; height: 60px; font-size: 25px; }
 }
 @media(prefers-reduced-motion:reduce) { .navigation a { transition: none; } }
+
+/* 주문 세트: 기본 미선택, 라디오 그룹으로 하나만 선택한다. */
+.order-panel { padding: 22px clamp(18px,1.6vw,30px) 26px; text-align: left; }
+.order-panel > h1 { margin: 0; padding-bottom: 14px; border-bottom: 1px solid rgba(38,57,79,.18); color: #26394f; font-size: 22px; font-weight: 700; line-height: 1.4; letter-spacing: -.03em; }
+.set-selector { min-width: 0; margin: 20px 0 0; padding: 0; border: 0; text-align: left; }
+.set-selector legend { padding: 0; margin-bottom: 12px; color: #253348; font-size: 15px; font-weight: 600; }
+.set-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.set-option { position: relative; min-width: 0; cursor: pointer; }
+.set-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.set-card { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; min-height: 112px; padding: 24px 10px; border: 2px solid #a6b1bf; border-radius: 14px; background: rgba(255,255,255,.88); color: #26394f; box-shadow: 0 3px 10px rgba(15,30,48,.08); }
+.set-card strong { font-size: clamp(19px,1.4vw,25px); }
+.set-card > span:last-child { font-size: 15px; }
+.set-check { position: absolute; top: 8px; right: 10px; visibility: hidden; font-size: 17px; font-weight: 700; }
+.set-option:hover .set-card { border-color: #26394f; }
+.set-option input:checked + .set-card { border-color: #26394f; background: #26394f; color: #fff; box-shadow: 0 5px 14px rgba(15,30,48,.22); }
+.set-option input:checked + .set-card .set-check { visibility: visible; }
+.set-option input:focus-visible + .set-card { outline: 3px solid #125dad; outline-offset: 4px; }
+.set-help { margin: 14px 0 0; color: #253348; font-size: 14px; line-height: 1.5; }
