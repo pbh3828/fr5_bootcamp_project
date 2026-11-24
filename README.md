@@ -171,7 +171,7 @@ flowchart TB
 
 ### 2.2 패키지 구조 상세
 
-![패키지 구성도](/docs/visuals/MakingRobot_261124_structure.png)
+![패키지 구성도](docs/visuals/MakingRobot_261124_structure.png)
 
 ### 2.3 책임자 및 담당 파트
 
@@ -189,7 +189,7 @@ flowchart TB
 
 ### 3.1 전체 흐름
 
-![주문 흐름도](/docs/visuals/MakingRobot_261124_flowchart.png)
+![주문 흐름도](docs/visuals/MakingRobot_261124_flowchart.png)
 
 ### 3.2 정상 흐름
 
@@ -386,7 +386,7 @@ D14 이후 문서(위험성 평가서, QA Sheet, 운영·시연 절차서, 결�
 
 상자 대기 자리는 **보관 테이블 위, 로봇 앞과 가까운 쪽**입니다 (🟢 11/24). 로봇 앞에는 따로 테이블이 없습니다. v0.8 문서의 셀 배치 그림과 '로봇 앞 상자 대기 자리' 문구(D12 2절·2.1·6절·6.4·DWG-09, D05 2절 그림, D01·D02·D03·D06·D09의 같은 문구)는 다음 개정에서 이 그림에 맞춰 고칩니다. 그림에 축척은 없고, 치수와 상자 방향은 설치 사진을 본 뒤 정합니다.
 
-![셀 배치 평면도 (11/24 수정)](/docs/visuals/MakingRobot_261124_cell_layout.png)
+![셀 배치 평면도 (11/24 수정)](docs/visuals/MakingRobot_261124_cell_layout.png)
 
 **주의사항**: 상자 대기 자리가 보관 테이블 위로 오면서 다시 확인할 것입니다.
 
