@@ -125,11 +125,13 @@ robot:
 # 원점은 두 손가락 끝 사이 중심, z축은 손가락 방향, x축은 손가락이 닫히는 방향이다 (D13 5.1).
 tcp:
   # 손목 끝 링크 이름 (URDF). null 이면 tcp TF 를 발행하지 않고 CheckReach 는 NO_CONFIG 다.
-  # TODO(B): [실물 확인] URDF 의 마지막 링크 이름 (D09 11절 4번 미정. D07 9절 1번 초기값 tool0)
-  parent_link: null
+  #     hand_eye.yaml parent_link도 값을 같이 해 준다. 초기값 null.
+  #! [이력] 11-25 문강호 null -> wrist3_link (실물 URDF의 마지막 링크 이름)
+  parent_link: wrist3_link
   # 손목 끝 링크에서 본 tcp 위치 [x, y, z] (mm).
   # TODO(B): [실측 필요] D13 5.2로 구하고 5.3(CT-2, 기준 핀)으로 확인한 값 (D06 11절 3번 미정)
-  xyz_mm: [null, null, null]
+  #! [이력] 11-25 문강호  [null, null, null] -> [0.0, 0.0, 155.0] 
+  xyz_mm: [0.0, 0.0, 155.0]
   # 손목 끝 링크에서 본 tcp 방향 [rx, ry, rz] (도). rx, ry 는 0, rz 는 그리퍼를 붙인 각도 (D13 5.2)
   # default: [0.0, 0.0, 0.0]
   rpy_deg: [0.0, 0.0, 0.0]

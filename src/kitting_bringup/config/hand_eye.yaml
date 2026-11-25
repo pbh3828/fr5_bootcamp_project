@@ -26,9 +26,9 @@
 
 # ---------------- 좌표계 이름 (D06 2.1) ----------------
 # 손목 끝 링크(플랜지 중심, 컨트롤러 Tool 0) 이름. 정적 TF의 부모다.
-# [실측 필요] 미정 (D06 11절 2번, D07 9절 1번). 초기값 tool0. 실물 URDF에서 확인해
-#     cell.yaml tcp.parent_link 와 같은 이름을 쓴다 (D13 10절 3번)
-parent_frame: tool0
+#     cell.yaml tcp.parent_link 와 같은 이름을 쓴다 (D13 10절 3번). 초기값 tool0.
+#! [이력] 문강호 tool0 -> wrist3_link (실물 URDF의 손목 끝 링크)
+parent_frame: wrist3_link
 
 # 카메라 좌표계 이름. 정적 TF의 자식이다. default: camera_link (11/18 확정, D06 2.1)
 # 그 아래 camera_color_optical_frame 은 RealSense 드라이버가 발행한다

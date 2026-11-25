@@ -112,8 +112,8 @@ block:
   # 범위 0.5 ~ 1 (default: 0.6) (D08 4.1)
   color_min_share: 0.6
   # 손가락 하나의 두께, 닫히는 방향 (mm). default: 18 (어림값 11/19)
-  # [실측 필요] B가 M0에 다시 재서 고친다 (D08 10절 6번)
-  finger_thickness_mm: 18
+  #! [이력] 11-25 문강호 18 -> 14 (실측테스트: 축에서 닫은 손가락 바깥 면 14.6)
+  finger_thickness_mm: 14
   # 손가락이 윗면 아래로 들어가는 깊이 (mm). default: 12 (D09 grip_depth)
   # [실측 필요] B가 M0에 다시 잰다 (D08 10절 6번)
   finger_depth_mm: 12
