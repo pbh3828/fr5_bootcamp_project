@@ -19,7 +19,7 @@ uint8 hole_index
 #   2x2  50 x 50 mm (손잡이 블록)
 string hole_size
 
-# 구멍 윗면 중심의 자세. base_link 기준, 위치 m
+# 구멍 중심의 자세 (높이는 가이드 벽 윗면). base_link 기준, 위치 m
 geometry_msgs/Pose pose
 
 # 구멍의 긴 축 방향. 단위 rad. 1x1은 0

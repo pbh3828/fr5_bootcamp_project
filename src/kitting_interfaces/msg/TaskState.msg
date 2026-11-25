@@ -46,6 +46,8 @@ uint8 phase
 
 # 세부 단계 이름. 구멍 작업 중에는 HoleTree 단계 이름을 그대로 쓴다 (D10 3.3).
 # 예: observe_slot, pick, reobserve, transit_check, place, post_insert_check
+# phase 5의 처음에는 상자 꺼내기 단계(box_locate, box_pick, box_place, 제안)가 오며,
+# 이때 current_hole은 -1이다 (11/24 확정 상자 꺼내기)
 string step
 
 # 지금 작업 중인 구멍 번호. 없으면 -1
