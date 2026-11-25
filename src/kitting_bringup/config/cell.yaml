@@ -54,8 +54,8 @@ robot:
   # 이동 명령의 user 번호. 0 = 베이스 = base_link (default: 0)
   user_num: 0
 
-  # URDF 에 적힌 관절 이름 6개. /joint_states 의 name 이 된다 (D09 8.2).
-  # TODO(B): [실물 확인] frcobot_ros2 의 FR5 URDF 관절 이름과 같게 고친다 (RViz·move_group 이 이 이름을 쓴다)
+  # URDF 에 적힌 관절 이름 6개. /joint_states 의 name 이 된다 (D09 8.2). (RViz·move_group 이 이 이름을 쓴다)
+  #! [실물 확인 완료] 11-25 문강호. frcobot_ros2 의 FR5 URDF 관절 이름과 같음 
   joint_names: [j1, j2, j3, j4, j5, j6]
 
   # 관절 한계 (도) 6쌍 [아래, 위]. CheckReach 의 JOINT_LIMIT 확인에 쓴다 (D09 7.3의 4번).
@@ -92,7 +92,7 @@ robot:
   # 이름만 적으면 "이름()" 으로 보내고, 인자가 필요하면 괄호까지 적는다. 예: "StopMotion()"
   # null 이면 모든 이동 액션이 208로 끝난다 (세울 수 없는 로봇은 움직이지 않는다).
   # 지금 값 StopMotion 은 가짜 서버(fake_cmd_server)가 받는 이름이다 (D07 7절).
-  # TODO(B): [실물 확인] 실물 ros2_cmd_server 의 명령 목록에서 정지 명령 이름을 확인해 고친다
+  #! [실물 확인 완료] 11-25 문강호. 실물 ros2_cmd_server 의 명령 목록에서 정지 명령 이름 일치 확인.
   #          (D09 11절 3번 미정, D07 9절 4번). 확인 전에는 실물에서 취소가 듣지 않을 수 있으므로
   #          RT-16(이동 중 취소로 정지)을 통과하기 전에는 비상정지 버튼을 잡고 시험한다.
   #          (D09 9.1에 없는 키)
@@ -272,6 +272,10 @@ collision_objects:
   - {name: ng_tray, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 손목 카메라 D435 외형 90 × 25 × 25 mm 와 브래킷. 손목 끝 링크에 붙인다. 초기값 [0.090, 0.025, 0.025]
   #! [이력] 11-25 문강호. [0.090, 0.025, 0.025] -> [0.106, 0.064, 0.035] (실측: 흰 판 106 × 64 × 9 + 카메라 85 × 22 × 26)
+  #   크기: 닫히는 방향 106 mm, 그와 직각(카메라 쪽) 64 mm, 높이 35 mm(판 9 + 카메라 26). 위쪽 받침(64 mm)까지 넣으면 높이 0.099 m.
+  #   가운데 위치 어림값(wrist3_link 기준, 손가락 쪽이 +z): x 0, y ±0.048 m(카메라 쪽 부호는 실물에서 확인), z 0.0995 m. 받침까지 넣은 상자면 z 0.0675 m.
+  #   계산: 판은 축에서 16~80 mm(G3 80, 판 길이 64), 판 윗면은 손가락 끝 위 73 mm, 카메라 아랫면은 38 mm(G5). 플랜지에서 손가락 끝까지 155 mm.
+  #   판이 TCP 축에 대해 닫히는 방향 가운데에 있다고 보고 x 0으로 했음. 치우쳐 있으면 그만큼 x를 옮긴다.
   - {name: wrist_camera, attach: tcp.parent_link, size_m: [0.106, 0.064, 0.035],
      xyz_m: [null, null, null], yaw_deg: 0.0}
 
