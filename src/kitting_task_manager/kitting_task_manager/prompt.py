@@ -57,6 +57,10 @@ SIT_ABORT_FAILED = "ABORT_FAILED"
 #: 08 기록에서 보고서를 낸 뒤 HOME 복귀가 실패함. RETRY 하나만 (제안).
 #: 보고서가 이미 나갔으므로 주문 중단·건너뛰기는 뜻이 없다
 SIT_FINISH_HALT = "FINISH_HALT"
+#: 05 상자 꺼내기 중 정지 (204 상자 문제 K1~K3·T6, 이동 실패 등). RETRY, ABORT (D10 6.1)
+SIT_BOX_HALT = "BOX_HALT"
+#: 05 처음의 전체 보기 중 정지. RETRY, ABORT (제안. D10 6.1 표에 없다)
+SIT_OVERVIEW_HALT = "OVERVIEW_HALT"
 
 #: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, D07 6.5, 11/23 확정)
 #:   실패 창        RETRY, NEXT, MANUAL_DONE, ABORT
@@ -74,6 +78,8 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_SCAN_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_ABORT_FAILED: (CMD_ABORT,),
     SIT_FINISH_HALT: (CMD_RETRY,),
+    SIT_BOX_HALT: (CMD_RETRY, CMD_ABORT),
+    SIT_OVERVIEW_HALT: (CMD_RETRY, CMD_ABORT),
 }
 
 #: 화면 E-STOP 을 해제한 뒤 다시 여는 창에 보일 수 있는 버튼 (D07 6.5)
@@ -119,7 +125,9 @@ _SITUATION_HINTS: dict[tuple[str, str], str] = {
     (SIT_SELF_CHECK_FAILED, CMD_RETRY): "자가 점검을 처음부터 다시",
     (SIT_SCAN_HALT, CMD_RETRY): "아직 보지 못한 자리만 다시 봄",
     (SIT_SCAN_HALT, CMD_ABORT): "재고파악을 그만두고 대기로",
-    (SIT_PLAN_HALT, CMD_RETRY): "상자를 다시 확인",
+    (SIT_PLAN_HALT, CMD_RETRY): "순서 계획을 처음부터 다시",
+    (SIT_BOX_HALT, CMD_RETRY): "상자를 다시 확인하고 이어서 꺼냄",
+    (SIT_OVERVIEW_HALT, CMD_RETRY): "재고 전체 보기를 다시",
     (SIT_INSPECT_FAILED, CMD_RETRY): "한 번 더 고치고 검사",
     (SIT_INSPECT_FAILED, CMD_MANUAL_DONE): "손으로 고친 뒤 로봇이 다시 검사",
     (SIT_ABORT_FAILED, CMD_ABORT): "주문 중단 동작(안전 높이로 올리기, HOME 복귀)을 다시 함",
@@ -134,6 +142,12 @@ _TODO_LEAD: dict[str, str] = {
     ),
     SIT_RESTOCK: "자리를 채운 뒤 누르세요. 채울 수 없으면 주문을 끝냅니다.",
     SIT_ABORT_FAILED: "주문 중단 동작이 끝나지 못했습니다. 로봇 주변을 확인한 뒤 누르세요.",
+    # D11 6.3의 K1~K3·T6 줄과, 상자를 든 채 멈췄을 때의 순서 (11/25 임현진 님 답)
+    SIT_BOX_HALT: (
+        "빈 상자를 상자 대기 자리에 바르게 놓고(옮기다 멈췄으면 상자를 대기 자리나 지그에 "
+        "내려놓고) 누르세요. 로봇이 상자를 물고 있으면 상자를 손으로 받친 다음 티칭 펜던트로 "
+        "그리퍼를 열어 상자를 빼 주세요."
+    ),
     SIT_FINISH_HALT: (
         "보고서는 이미 나갔습니다. 로봇이 HOME 에 닿아야 다음 주문을 받습니다. "
         "로봇 주변을 확인한 뒤 누르세요."
@@ -143,6 +157,10 @@ _TODO_DEFAULT = "셀을 확인한 뒤 버튼을 고르세요."
 
 #: 단계 이름(TaskState.step, node.py 의 STAGE_*) → 화면에 보일 이름
 STEP_LABELS: dict[str, str] = {
+    "box_locate": "상자 확인 (상자 대기 자리)",
+    "box_pick": "상자 꺼내기",
+    "box_place": "상자를 지그에 놓기",
+    "overview": "재고 전체 보기",
     "observe_slot": "자리 관찰",
     "pick": "집기",
     "reobserve": "자리 재관찰",
@@ -215,6 +233,7 @@ def build_text(
     step: str = "",
     hole_index: int | None = None,
     item_name: str = "",
+    box_type: str = "",
     attempt: int = 0,
     attempt_limit: int = 0,
     detail: str = "",
@@ -228,6 +247,7 @@ def build_text(
            step: 멈춘 단계 이름 (order.STEP_* 또는 node.py 의 STAGE_*). 모르면 ""
            hole_index: 구멍 작업 중이면 구멍 번호, 아니면 None
            item_name: 그 구멍의 상품 이름 (products.yaml name)
+           box_type: 상자 꺼내기 중이면 상자 종류 (BASIC, PREMIUM), 아니면 ""
            attempt, attempt_limit: 지금 시도 번호와 그 구멍의 시도 한도. 0 이면 적지 않는다
            detail: 원인 뒤에 덧붙일 말. 예: 닿지 않는 목표 목록, 빈 자리 번호
            allowed: 셋째 줄에 적을 버튼. None 이면 그 상황의 버튼(ALLOWED) 전부
@@ -240,6 +260,8 @@ def build_text(
         parts.append(f"구멍 {hole_index}")
         if item_name:
             parts.append(item_name)
+    if box_type:
+        parts.append(f"{box_type} 상자")
     if step:
         label = STEP_LABELS.get(step)
         parts.append(f"단계 {label}({step})" if label else f"단계 {step}")

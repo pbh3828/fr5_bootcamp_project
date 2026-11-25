@@ -59,6 +59,17 @@ STEP_INSPECT = "inspect"
 #: GoPose(BOX_VIEW) → InspectBox([그 구멍]). 단계 이름은 제안이다
 STEP_MANUAL_CHECK = "manual_check"
 
+# ---------------- 상자 꺼내기와 전체 보기의 단계 이름 (D10 3.3) ----------------
+#: phase 5의 처음에 온다. 이때 TaskState.current_hole 은 -1 이다 (D07 5.2)
+STEP_BOX_LOCATE = "box_locate"  # GoPose(BOX_STAGE_VIEW) → LocateBox(주문한 종류)
+STEP_BOX_PICK = "box_pick"  # Pick(SOURCE_BOX)
+STEP_BOX_PLACE = "box_place"  # Place(TARGET_JIG) → GoPose(BOX_VIEW) → LocateBox
+#: 주문마다 한 번 하는 높은 곳 전체 보기. 이름은 제안이다 (D07에 없음, 11/25 문강호 님과 정함)
+STEP_OVERVIEW = "overview"  # GoPose(SHELF_VIEW_ALL) → EstimateStock(전체)
+
+#: BoxPickTree 의 단계
+BOX_STEPS = (STEP_BOX_LOCATE, STEP_BOX_PICK, STEP_BOX_PLACE)
+
 #: HoleTree 의 단계 순서. 재시도는 이 가운데 한 단계부터 다시 시작한다 (D10 5.3)
 HOLE_STEPS = (
     STEP_OBSERVE_SLOT,
@@ -82,7 +93,8 @@ class HoleJob:
     item_code: str
     #: 그 품목을 집을 자리 (products.yaml에서 찾음)
     slot_id: str
-    #: LocateBox가 돌려준 구멍 위치(HoleTarget 메시지). 04 순서 계획에서 채운다
+    #: 구멍 위치(HoleTarget 메시지). 04 순서 계획이 cell.yaml box_jig 와 구멍 표로 계산해
+    #: 채우고, 상자를 지그에 놓은 뒤 잰 LocateBox 결과로 바꾼다 (D10 4.2)
     target: Any | None = None
     #: 끼우는 차례. planner.py가 정한다. 정하기 전에는 -1
     rank: int = -1
@@ -123,6 +135,9 @@ class OrderContext:
     extra_kit_inspections: int = 0
     #: 그리퍼에 블록이 있다고 보는지. Pick 성공이면 True, Place 성공·빈손 판정이면 False
     holding: bool = False
+    #: 그리퍼가 상자를 들고 있다고 보는지 (Pick(SOURCE_BOX) 성공 ~ Place(TARGET_JIG) 성공).
+    #: 블록과 달리 NG 트레이에 내려놓지 않는다. 멈추면 관리자가 내려놓는다 (11/25 임현진 님 답)
+    holding_box: bool = False
     #: 정지할 때 적어 두는, 다시 시작할 단계 이름 (D10 6.4)
     resume_step: str = ""
     #: 지금까지의 시도 기록. 보고서에 그대로 들어간다 (D10 8.1)

@@ -137,14 +137,22 @@ class FakeCell:
         self.holes: dict[int, str] = {}
         #: 손에 든 품목 코드. 빈손이면 ""
         self.held: str = ""
-        #: 지그에 놓인 상자 종류
+        #: 상자 대기 자리에 놓인(로봇이 꺼낼) 상자 종류
         self.box_type: str = "BASIC"
+        #: 그 상자가 지금 있는 곳: "stage"(상자 대기 자리) | "hand"(그리퍼) | "jig"(지그) | ""(없음)
+        self.box_at: str = "stage"
+        #: 로봇이 마지막으로 도착한 이름 붙은 자세. LocateBox 가 어디를 보는지 정한다
+        self.view: str = ""
         #: 진행 중인 액션. 없으면 None. {"name", "goal", "left", "result"}
         self.busy: dict[str, Any] | None = None
         #: 액션 하나가 걸리는 tick 수
         self.action_ticks: int = ACTION_TICKS
-        #: 이름("go_pose", "pick", "place", "detect_block" 등) → 다음 응답 코드들
+        #: 이름("go_pose", "pick", "place", "detect_block" 등) → 다음 응답 코드들.
+        #: 상자를 집고 놓는 액션은 "box_pick", "box_place", 상자 대기 자리의 LocateBox 는
+        #: "locate_stage" 로 따로 센다 (블록을 집는 "pick" 의 순서가 밀리지 않게)
         self.fail: dict[str, list[int]] = {}
+        #: 자세 이름 → 그 자세로 가는 GoPose 의 다음 응답 코드들. fail["go_pose"] 보다 먼저 본다
+        self.fail_pose: dict[str, list[int]] = {}
         #: 구멍 번호 → 다음 InspectBox 에서 돌려줄 판정들 (앞에서부터 하나씩 쓴다)
         self.verdicts: dict[int, list[int]] = {}
         #: slot_id → 그 자리에서 집을 때 블록이 하나 더 사라지는 횟수 (T2: 높이가 두 개만큼 줄어듦).
@@ -159,6 +167,10 @@ class FakeCell:
         self.drops_after_place: int = 0
         #: 상자 위에 떨어져 있는 블록의 품목 코드 (모두 집을 수 있는 자세로 본다)
         self.on_box: list[str] = []
+        #: CheckReach 에서 닿지 않는다고 답할 목표의 순번 → 사유. 비어 있으면 모두 닿는다
+        self.unreachable: dict[int, str] = {}
+        #: 받은 CheckReach 요청 기록
+        self.reach_requests: list[Any] = []
         #: 받은 Goal 기록 (이름, goal, 수락했는지)
         self.goals: list[tuple[str, Any, bool]] = []
         #: 취소 요청을 받은 횟수
@@ -175,6 +187,28 @@ class FakeCell:
         """그 이름의 다음 응답 코드를 꺼낸다. 정해 둔 것이 없으면 0."""
         queue = self.fail.get(name)
         return queue.pop(0) if queue else 0
+
+    def _action_key(self, name: str, goal: Any) -> str:
+        """액션의 기록·실패 목록 이름. 상자를 집고 놓는 액션은 box_pick, box_place 다."""
+        if name == "pick" and goal.source_type == action.Pick.Goal.SOURCE_BOX:
+            return "box_pick"
+        if name == "place" and goal.target_type == action.Place.Goal.TARGET_JIG:
+            return "box_place"
+        return name
+
+    def _action_code(self, busy: dict[str, Any], peek: bool = False) -> int:
+        """진행 중인 액션의 응답 코드. 자세별 목록(fail_pose)을 먼저 본다.
+
+        [인자] peek: True 면 꺼내지 않고 다음 코드만 본다
+        """
+        queue = None
+        if busy["name"] == "go_pose":
+            queue = self.fail_pose.get(busy["goal"].pose_name)
+        if not queue:
+            queue = self.fail.get(busy["key"])
+        if not queue:
+            return 0
+        return queue[0] if peek else queue.pop(0)
 
     def _product(self, slot_id: str) -> Any:
         return next(p for p in self.cfg.products.values() if p.slot_id == slot_id)
@@ -200,11 +234,18 @@ class FakeCell:
     def accept_goal(self, name: str, goal: Any) -> Any:
         """Goal 하나를 받는다. 진행 중이거나 잠겨 있으면 거부한다 (D09 2.3, D07 6.3)."""
         rejected = self.busy is not None or self.status.soft_estop
-        self.goals.append((name, goal, not rejected))
+        key = self._action_key(name, goal)
+        self.goals.append((key, goal, not rejected))  # 상자 액션은 box_pick, box_place 로 적는다
         if rejected:
             return SimpleNamespace(accepted=False)
         result = Deferred()
-        self.busy = {"name": name, "goal": goal, "left": self.action_ticks, "result": result}
+        self.busy = {
+            "name": name,
+            "key": key,
+            "goal": goal,
+            "left": self.action_ticks,
+            "result": result,
+        }
         return SimpleNamespace(
             accepted=True,
             get_result_async=lambda: result,
@@ -223,12 +264,11 @@ class FakeCell:
             return
         self.busy["left"] -= 1
         # 곧 오류 코드로 끝날 액션이면, 정해 둔 tick 수만큼 먼저 오류 깃발을 켠다
-        queue = self.fail.get(self.busy["name"])
-        upcoming = queue[0] if queue else 0
+        upcoming = self._action_code(self.busy, peek=True)
         if upcoming in self.fault_codes and self.busy["left"] <= self.fault_lead_ticks:
             self.status.fault = True
         if self.busy["left"] <= 0:
-            self._finish(self._code(self.busy["name"]))
+            self._finish(self._action_code(self.busy))
 
     def _finish(self, code: int) -> None:
         """진행 중인 액션을 code 로 끝낸다. 성공이면 세계에 반영한다."""
@@ -236,9 +276,13 @@ class FakeCell:
         name, goal = busy["name"], busy["goal"]
         holding = self._grip(msg.GripState.HOLDING)
         if name == "go_pose":
+            if code == 0:
+                self.view = goal.pose_name
             result = action.GoPose.Result(code=code)
         elif name == "pick":
-            if code == 0:
+            if code == 0 and goal.source_type == action.Pick.Goal.SOURCE_BOX:
+                self.box_at = "hand"  # 상자 대기 자리의 상자를 집었다
+            elif code == 0:
                 if goal.source_type != action.Pick.Goal.SOURCE_SLOT:
                     pass
                 elif self.drop_back.get(goal.slot_id, 0) > 0:
@@ -261,7 +305,9 @@ class FakeCell:
                     self.held = goal.item_code or "unknown"
             result = action.Pick.Result(code=code, grip=holding)
         else:
-            if code == 0:
+            if code == 0 and goal.target_type == action.Place.Goal.TARGET_JIG:
+                self.box_at = "jig"  # 상자를 지그에 놓았다
+            elif code == 0:
                 if goal.target_type != action.Place.Goal.TARGET_HOLE:
                     pass  # NG 트레이나 자리에 놓았다. 손만 비운다
                 elif self.drops_after_place > 0:
@@ -308,17 +354,40 @@ class FakeCell:
         return res
 
     def locate_box(self, request: Any) -> Any:
+        """상자를 찾는다. 어디를 보는지는 로봇이 마지막으로 도착한 자세로 정한다.
+
+        상자 대기 자리(BOX_STAGE_VIEW): box_pose 만 돌려주고 holes 는 비운다 (D07 6.1).
+        상자가 없으면 204에 box_type 을 비우고(K1), 다른 종류면 204에 box_type 을 채운다(K2).
+        지그(BOX_VIEW): 상자가 지그에 있으면 구멍 위치를 돌려주고, 없으면 204다 (T6).
+        """
+        if self.view == "BOX_STAGE_VIEW":
+            res = srv.LocateBox.Response(code=self._code("locate_stage"))
+            if res.code == 0 and self.box_at != "stage":
+                res.code = 204  # 상자 대기 자리에 상자가 없다 (K1)
+            elif res.code == 0 and self.box_type != request.expected_box_type:
+                res.code, res.box_type = 204, self.box_type  # 다른 종류다 (K2)
+            elif res.code == 0:
+                res.box_type = self.box_type
+                res.box_pose = _pose(0.2, -0.3, 0.03)
+            return res
         res = srv.LocateBox.Response(code=self._code("locate_box"), box_type=self.box_type)
+        if res.code == 0 and self.box_at != "jig":
+            res.code, res.box_type = 204, ""  # 지그에 상자가 없다 (T6)
+            return res
         for hole in self.cfg.boxes[self.box_type].holes:
             target = msg.HoleTarget(hole_index=hole.hole_index, hole_size=hole.hole_size)
             target.pose = _pose(0.4 + hole.xy_m[0], hole.xy_m[1], 0.05)
+            target.occupied = hole.hole_index in self.holes
             res.holes.append(target)
         return res
 
     def check_reach(self, request: Any) -> Any:
         count = len(request.targets)
+        self.reach_requests.append(request)
         return srv.CheckReach.Response(
-            code=self._code("check_reach"), reachable=[True] * count, reasons=[""] * count
+            code=self._code("check_reach"),
+            reachable=[i not in self.unreachable for i in range(count)],
+            reasons=[self.unreachable.get(i, "") for i in range(count)],
         )
 
     def inspect_box(self, request: Any) -> Any:
@@ -349,6 +418,13 @@ class FakeCell:
     def clear_fault(self) -> None:
         """티칭 펜던트에서 로봇 오류를 해제한 것처럼 fault 를 끈다."""
         self.status.fault = False
+
+    def swap_box(self, box_type: str = "") -> None:
+        """관리자가 다 채운 상자를 꺼내고, 상자 대기 자리에 빈 상자를 놓은 것처럼 바꾼다."""
+        self.holes.clear()
+        self.box_at = "stage"
+        if box_type:
+            self.box_type = box_type
 
     def soft_estop(self) -> None:
         """화면 E-STOP 을 누른 것처럼 잠근다. 진행 중인 액션은 210으로 끝난다 (D07 6.3)."""

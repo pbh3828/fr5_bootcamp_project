@@ -123,3 +123,22 @@ def test_pt2_remaining_keeps_rank(cfg):
     jobs[0].status = HOLE_DONE
     jobs[3].status = HOLE_SKIPPED
     assert [j.hole_index for j in remaining_jobs(jobs)] == [1, 2, 4, 5, 6, 7, 8]
+
+
+# ---------------- 04 구멍 목표 계산 (D10 4.2의 1번) ----------------
+def test_hole_position_from_jig_pose():
+    """지그의 기준 자세와 구멍 표의 xy 로 base_link 구멍 위치를 계산한다."""
+    import math
+
+    import pytest
+
+    from kitting_task_manager.planner import hole_position
+
+    # 상자가 base_link 와 나란할 때: 원점에 구멍 xy 를 더한다. 높이는 가이드 벽 윗면
+    assert hole_position((0.40, 0.10, 0.05), 0.0, (-0.095, 0.035), 0.010) == pytest.approx(
+        (0.305, 0.135, 0.060)
+    )
+    # 상자가 90도 돌아 있을 때: 상자 x축이 base_link 의 +y 를 향한다
+    assert hole_position((0.40, 0.10, 0.05), math.pi / 2, (0.076, 0.0)) == pytest.approx(
+        (0.40, 0.176, 0.05)
+    )

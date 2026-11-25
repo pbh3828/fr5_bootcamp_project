@@ -7,7 +7,7 @@ kitting_bringup/config 의 YAML을 읽어 검사하고, SI 단위로 바꿔 돌�
 읽는다. 실행 중에 YAML을 고쳐도 노드를 다시 켜야 반영된다(D06 6절).
 
 [설정] kitting_bringup/config 의 products.yaml, boxes.yaml(structure·boxes),
-       cell.yaml(slots·ng_tray만 읽음), task.yaml
+       cell.yaml(slots·ng_tray·box_stage·box_jig만 읽음), task.yaml
 [사용] cfg = load_config("/path/to/kitting_bringup/config")
 [근거] D10 9절, D06 6절, CONVENTIONS 3절(설정 키 단위), NFR-08(설정 분리)
 [!] YAML 키는 _mm, _deg, _s 로 끝나고, 이 파일이 읽을 때 한 번만 m, rad, s 로 바꾼다.
@@ -166,6 +166,39 @@ class SlotSpec:
 
 
 @dataclass(frozen=True)
+class BoxPlace:
+    """상자를 두는 곳 하나의 기준 자세 (cell.yaml box_stage.<종류>, box_jig, D09 9.1).
+
+    상자 좌표의 원점(상자 안 마커 중심)이 놓이는 위치와 방향이다. 실측 전에는 None 이 남는다.
+    """
+
+    #: 위치 [x, y, z] (m, base_link). 실측 전 None
+    xyz_m: tuple[float | None, float | None, float | None]
+    #: 상자가 놓인 방향 (rad, base_link). 실측 전 None
+    yaw_rad: float | None
+
+    @property  # @property: 괄호 없이 place.measured 처럼 읽게 해 준다.
+    def measured(self) -> bool:
+        """네 값이 모두 채워졌는지 (실측을 마쳤는지)."""
+        return self.yaw_rad is not None and all(v is not None for v in self.xyz_m)
+
+    @property
+    def xyz_or_zero(self) -> tuple[float, float, float]:
+        """위치 (m). 실측 전(null)인 값은 0.0 으로 본다 (제안, 임시).
+
+        [주의] 실측 전에도 가짜 모드로 주문 흐름을 돌리기 위해서다. 실물에서는 B의 CheckReach 가
+               208로 막는다 (D09 9절: null 값이 필요한 동작은 움직이지 않고 208).
+        """
+        x, y, z = (0.0 if v is None else float(v) for v in self.xyz_m)
+        return (x, y, z)
+
+    @property
+    def yaw_or_zero(self) -> float:
+        """방향 (rad). 실측 전(null)이면 0.0 으로 본다 (제안, 임시)."""
+        return 0.0 if self.yaw_rad is None else float(self.yaw_rad)
+
+
+@dataclass(frozen=True)
 class Timeouts:
     """C가 호출할 때 적용하는 시간 제한 (s). 넘으면 206 NODE_TIMEOUT (D07 2절, 제안)."""
 
@@ -235,6 +268,10 @@ class KittingConfig:
     #: slot_id → SlotSpec
     slots: Mapping[str, SlotSpec]
     ng_tray: NgTray
+    #: box_type → 상자 대기 자리에서 그 상자가 놓이는 곳 (cell.yaml box_stage)
+    box_stage: Mapping[str, BoxPlace]
+    #: 작업대 지그에서 상자가 놓이는 곳 (cell.yaml box_jig). 04 순서 계획이 구멍 위치를 계산한다
+    box_jig: BoxPlace
     task: TaskConfig
 
     def product_in_slot(self, slot_id: str) -> Product | None:
@@ -377,6 +414,28 @@ def parse_box_structure(data: Mapping[str, Any]) -> BoxStructure:
     )
 
 
+def _parse_box_place(row: Any) -> BoxPlace:
+    """cell.yaml 의 {xyz_m: [x, y, z], yaw_deg: a} 를 BoxPlace 로 바꾼다. 없거나 null 이면 None."""
+    row = row if isinstance(row, Mapping) else {}
+    xyz = row.get("xyz_m") or [None, None, None]
+    yaw_deg = row.get("yaw_deg")
+    return BoxPlace(
+        xyz_m=(_opt_float(xyz[0]), _opt_float(xyz[1]), _opt_float(xyz[2])),
+        yaw_rad=None if yaw_deg is None else deg_to_rad(yaw_deg),
+    )
+
+
+def parse_box_places(data: Mapping[str, Any]) -> tuple[dict[str, BoxPlace], BoxPlace]:
+    """cell.yaml에서 상자 대기 자리(box_stage)와 지그(box_jig)의 기준 자세를 꺼낸다 (D09 9.1).
+
+    [반환] (box_type → 대기 자리의 자세, 지그의 자세). 키가 없거나 값이 null 이면 None 으로 둔다
+    """
+    stage_rows = data.get("box_stage")
+    stage_rows = stage_rows if isinstance(stage_rows, Mapping) else {}
+    stage = {str(box_type): _parse_box_place(row) for box_type, row in stage_rows.items()}
+    return stage, _parse_box_place(data.get("box_jig"))
+
+
 def parse_cell(data: Mapping[str, Any]) -> tuple[dict[str, SlotSpec], NgTray]:
     """cell.yaml에서 C가 쓰는 slots와 ng_tray만 꺼낸다 (D09 9.1).
 
@@ -501,7 +560,9 @@ def load_config(config_dir: str) -> KittingConfig:
     [인자] config_dir: kitting_bringup/config 의 절대 경로
     [예외] ConfigError — 노드는 이유를 로그로 남기고 시작하지 않는다 (D10 9.3)
     """
-    slots, ng_tray = parse_cell(_read_yaml(config_dir, "cell.yaml"))
+    cell_data = _read_yaml(config_dir, "cell.yaml")
+    slots, ng_tray = parse_cell(cell_data)
+    box_stage, box_jig = parse_box_places(cell_data)
     boxes_data = _read_yaml(config_dir, "boxes.yaml")
     cfg = KittingConfig(
         products=parse_products(_read_yaml(config_dir, "products.yaml")),
@@ -509,6 +570,8 @@ def load_config(config_dir: str) -> KittingConfig:
         box_structure=parse_box_structure(boxes_data),
         slots=slots,
         ng_tray=ng_tray,
+        box_stage=box_stage,
+        box_jig=box_jig,
         task=parse_task(_read_yaml(config_dir, "task.yaml")),
     )
     check_config(cfg)

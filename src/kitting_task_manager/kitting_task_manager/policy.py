@@ -31,6 +31,9 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
     8) 자리 재관찰에서 DetectBlock 이 102·201을 돌려주면 개수와 위치가 비어 온다고 보고
        (D08 5.2: 정상일 때만 채운다) 그리퍼 간격으로 판단한다: 빈손이면 203, 아니면 통과시키고
        끼운 직후 확인에 맡긴다 (제안). 재관찰 단계의 실패는 자동 재시도하지 않는다 (제안).
+   12) 상자 대기 자리의 204는 LocateBox 응답의 box_type 이 비어 있으면 K1, 채워져 있으면 K2로
+       기록한다 (11/25 문강호 님 확인. D08 5.4에는 box_type 에 무엇이 담기는지 없다).
+       지그에 놓은 뒤의 확인이 틀리면 T6으로 기록한다 (D02 7절은 K3, D06 4.2·D10 3.3은 T6).
    11) 재관찰에서 집은 위치를 견주는 거리(task.yaml reobserve.same_xy_tol_mm)가 null 이면
        위치는 견주지 않고 개수와 윗면 높이만 본다 (제안, judge_reobserve).
     9) 재관찰 판정이 203(T2)일 때 블록을 들고 있는지는 Pick 결과의 GripState 로 정한다.
@@ -50,7 +53,11 @@ from typing import Any, Mapping, Sequence
 from kitting_task_manager.codes import GripStateValue, ResultCode, Verdict, code_group
 from kitting_task_manager.config import TaskConfig
 from kitting_task_manager.order import (
+    BOX_STEPS,
     HOLE_MANUAL,
+    STEP_BOX_LOCATE,
+    STEP_BOX_PICK,
+    STEP_BOX_PLACE,
     STEP_INSPECT,
     STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
@@ -387,6 +394,44 @@ def holding_after_reobserve_drop(grip_state: int, verified: bool) -> bool:
     return grip_state in (GripStateValue.HOLDING, GripStateValue.ABNORMAL)
 
 
+# ---------------- 상자 꺼내기 (D10 3.3 BoxPickTree, D06 4.2) ----------------
+#: 상자를 옮기는 중(Pick(SOURCE_BOX), Place(TARGET_JIG))에 오면 204로 바꾸는 코드 (D07 3절)
+BOX_MOVE_TO_204 = (
+    ResultCode.EMPTY_GRASP,
+    ResultCode.GRASP_WIDTH_ABNORMAL,
+    ResultCode.DROPPED_UNKNOWN,
+)
+
+
+def box_move_code(code: int) -> int:
+    """상자를 집거나 놓는 액션의 결과 코드를 C가 쓸 코드로 바꾼다.
+
+    [반환] 103, 104, 203 → 204 BOX_PROBLEM (K3). 다시 시도하지 않고 정지한다 (11/24 확정).
+           그 밖(0, 202, 207, 208 등)은 그대로
+    [주의] policy.decide 로 넘기지 않는다. 상자 꺼내기는 재시도하지 않는다 (D10 3.3).
+    """
+    return int(ResultCode.BOX_PROBLEM) if code in BOX_MOVE_TO_204 else int(code)
+
+
+def box_locate_case(box_type: str) -> str:
+    """상자 대기 자리의 LocateBox 가 204일 때 사례 번호를 정한다 (11/25 문강호 님 확인).
+
+    [인자] box_type: 응답의 box_type
+    [반환] 비어 있으면 "K1" (상자·마커 없음), 채워져 있으면 "K2" (마커와 2x2 구멍 수 불일치)
+    """
+    return "K2" if box_type else "K1"
+
+
+def box_resume_step(halt_step: str) -> str:
+    """상자 꺼내기에서 멈춘 뒤 RETRY 로 다시 시작할 단계를 정한다 (D10 6.3, 제안).
+
+    [반환] box_locate·box_pick 에서 멈췄으면 box_locate (상자 대기 자리에서 다시 찾는다).
+           box_place 에서 멈췄으면 box_place 의 확인(GoPose(BOX_VIEW) 와 LocateBox)부터.
+           관리자가 상자를 대기 자리나 지그의 제자리에 놓은 뒤 누른다
+    """
+    return STEP_BOX_PLACE if halt_step == STEP_BOX_PLACE else STEP_BOX_LOCATE
+
+
 def judge_transit(grip_state: int, verified: bool, held_code: int | None) -> int:
     """검사 지점 ② 이송 중간: GetGripState 와 CheckHeldBlock 결과로 판정한다.
 
@@ -661,12 +706,21 @@ _STEP_CASES: dict[tuple[int, str], str] = {
 }
 
 
-def case_id_for(code: int, step: str = "", verdict: int | None = None) -> str:
+#: 상자 꺼내기 단계의 204에 사례가 따로 정해지지 않았을 때 쓰는 값 (D10 5.2)
+_BOX_STEP_CASES: dict[str, str] = {
+    STEP_BOX_LOCATE: "K1",
+    STEP_BOX_PICK: "K3",
+    STEP_BOX_PLACE: "K3",
+}
+
+
+def case_id_for(code: int, step: str = "", verdict: int | None = None, box_case: str = "") -> str:
     """결과 코드와 단계로 예외 사례 번호를 찾는다.
 
     [호출] AttemptRecord.case_id, TaskEvent.case_id, OperatorPrompt.case_id 를 채울 때
     [인자] step: order.STEP_* (06 품질검사는 STEP_INSPECT). 모르면 ""
            verdict: 108일 때 색(Q1)과 크기(Q2)를 가르는 HoleInspection.verdict
+           box_case: 상자 꺼내기 중의 204에 트리가 정해 둔 사례 (K1, K2, K3, T6). 없으면 ""
     [반환] "P5", "T3" 같은 번호. 사례가 없는 코드(0, 209 등)는 ""
     """
     if code == ResultCode.WRONG_BLOCK_IN_HOLE:
@@ -674,5 +728,8 @@ def case_id_for(code: int, step: str = "", verdict: int | None = None) -> str:
     if (code, step) in _STEP_CASES:
         return _STEP_CASES[(code, step)]
     if code == ResultCode.BOX_PROBLEM:
-        return "T6"  # 06 품질검사가 아니면 T6 (04 순서 계획, 구멍 위)
+        if step in BOX_STEPS:
+            # 상자 꺼내기: 트리가 정해 둔 사례. 없으면 단계로 정한다 (D10 5.2)
+            return box_case or _BOX_STEP_CASES[step]
+        return "T6"  # 06 품질검사가 아니면 T6 (지그에서 확인할 때, 구멍 위)
     return _FIXED_CASES.get(code, "")

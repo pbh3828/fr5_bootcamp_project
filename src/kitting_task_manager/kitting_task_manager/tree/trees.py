@@ -5,7 +5,9 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
 
     build_self_check_tree   00 자가 점검
     build_scan_*_tree       재고파악 (전체 관찰 → UNKNOWN 자리만 다시 관찰)
-    build_plan_tree         04 순서 계획
+    build_plan_tree         04 순서 계획 (상자를 보지 않는다)
+    build_box_pick_tree     05 처음: 상자 대기 자리의 상자를 꺼내 지그에 놓기
+    build_order_overview_tree  05 처음: 높은 곳에서 재고 전체 보기 (주문마다 한 번)
     build_hole_tree         05 구멍 하나 (자리 관찰 ~ 끼운 직후 확인)
     build_manual_check_tree '확인 후 계속' 뒤 손으로 끼운 구멍 확인
     build_inspect_tree      06 품질검사
@@ -19,7 +21,7 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        W: /webcam/check_held_block (task.yaml use_webcam 이 true 일 때만)
 [설정] task.yaml: timeouts_s, post_insert_check, use_webcam
        products.yaml: grip_width_mm (Pick·Place Goal 의 expected_width_mm)
-[근거] D10 3.3 (트리 네 개), D06 4.1~4.3, D07 6~7절
+[근거] D10 3.3 (트리 다섯 개), D06 4.1~4.3, D07 6~7절
 [설계서와의 차이]
     1) D10 3.3의 OrderTree 를 Plan·Hole·Inspect 토막으로 나누고 node.py 가 차례로
        돌린다. 재시도와 버튼 뒤 재개 지점(restart_step)을 '그 단계부터 새 트리를
@@ -32,7 +34,16 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        품목을 넣고, 06의 남는 블록(Q5)을 치울 때는 품목을 몰라 item_code 를 비운다.
        두 경우 모두 top_pose 만 채우고 grasp_yaw 는 0으로 둔다 (제안, B 확인 필요).
        품목을 모르는 블록의 expected_width_mm 은 25로 둔다 (미정. 명세에 정한 곳이 없다).
-    5) 아직 없는 것 (TODO): CheckReach 에 자리·NG 트레이 목표 넣기 (D10 4.2의 3번).
+    5) 아직 없는 것 (TODO): CheckReach 에 자리(관찰 자세, 네 귀퉁이)와 NG 트레이 목표 넣기
+       (D10 4.2의 3번). cell.yaml 값이 채워지면 넣는다. 지금은 상자 대기 자리, 지그, 구멍만 넣는다.
+    6) 04 순서 계획이 구멍 목표를 계산할 때 cell.yaml box_jig·box_stage 와 boxes.yaml 의
+       가이드 벽 높이가 null 이면 0으로 본다 (제안, 임시. config.BoxPlace.xyz_or_zero).
+    7) 상자 꺼내기의 Goal: Pick(SOURCE_BOX) 은 top_pose = 대기 자리 LocateBox 의 box_pose,
+       item_code = 상자 종류, slot_id "", hole_index -1, grasp_yaw 0. Place(TARGET_JIG) 은
+       target_pose 를 비운다 (D07 7절). expected_width_mm 은 boxes.yaml 의 벽 두께이고
+       null 이면 0이다 (제안).
+    8) 상자 대기 자리에서 LocateBox 가 OK 인데 box_type 이 주문과 다르면 204(K2)로 본다 (제안).
+    9) 주문마다 하는 전체 보기는 UNKNOWN 자리를 다시 보러 가지 않는다 (D10 7.5).
 ==============================================================================
 """
 
@@ -43,7 +54,7 @@ from typing import Any, Callable, Sequence
 import py_trees
 
 from kitting_interfaces.action import GoPose, Pick, Place
-from kitting_interfaces.msg import OrderItem
+from kitting_interfaces.msg import HoleTarget, OrderItem
 from kitting_interfaces.srv import (
     CheckCalibration,
     CheckHeldBlock,
@@ -56,6 +67,7 @@ from kitting_interfaces.srv import (
 )
 from kitting_task_manager import policy
 from kitting_task_manager.codes import (
+    POSE_BOX_STAGE_VIEW,
     POSE_BOX_VIEW,
     POSE_HOME,
     POSE_SAFE_LIFT,
@@ -71,9 +83,13 @@ from kitting_task_manager.config import m_to_mm
 from kitting_task_manager.order import (
     HOLE_SKIPPED,
     HOLE_STEPS,
+    STEP_BOX_LOCATE,
+    STEP_BOX_PICK,
+    STEP_BOX_PLACE,
     STEP_INSPECT,
     STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
+    STEP_OVERVIEW,
     STEP_PICK,
     STEP_PLACE,
     STEP_POST_INSERT_CHECK,
@@ -81,7 +97,7 @@ from kitting_task_manager.order import (
     STEP_TRANSIT_CHECK,
     HoleJob,
 )
-from kitting_task_manager.planner import order_text, plan_order
+from kitting_task_manager.planner import hole_position, order_text, plan_order
 from kitting_task_manager.tree.behaviours import ActionCall, Check, ServiceCall
 
 OK = ResultCode.OK
@@ -230,8 +246,13 @@ def build_self_check_tree(node: Any) -> py_trees.composites.Sequence:
 
 
 # ---------------- 재고파악 (D10 3.3 ScanTree, 7.5, FR-205) ----------------
-def _estimate_stock(node: Any, view_name: str, slot_ids: Sequence[str]) -> ServiceCall:
-    """EstimateStock 한 번. 결과는 node.apply_scan 이 재고 표에 합친다."""
+def _estimate_stock(
+    node: Any, view_name: str, slot_ids: Sequence[str], step: str = ""
+) -> ServiceCall:
+    """EstimateStock 한 번. 결과는 node.apply_scan 이 재고 표에 합친다.
+
+    [인자] step: 이 호출이 시작될 때 적을 단계 이름 (주문 중 전체 보기면 "overview")
+    """
 
     def make_request() -> Any:
         req = EstimateStock.Request()
@@ -247,7 +268,7 @@ def _estimate_stock(node: Any, view_name: str, slot_ids: Sequence[str]) -> Servi
     timeout = node.cfg.task.timeouts.vision_s
     return ServiceCall(
         f"EstimateStock({view_name})", node, node.bb, node.cl_estimate_stock, timeout,
-        make_request, on_response,
+        make_request, on_response, step=step,
     )  # fmt: skip
 
 
@@ -286,48 +307,74 @@ def build_scan_slots_tree(
 
 
 # ---------------- 04 순서 계획 (D10 4.2, FR-307·308) ----------------
+def _pose_at(xyz_m: tuple[float, float, float]) -> Any:
+    """위치만 채운 Pose 를 만든다 (방향은 기본값). CheckReach 와 HoleTarget 에 쓴다."""
+    from geometry_msgs.msg import Pose  # ROS 메시지. 이 함수에서만 쓴다
+
+    pose = Pose()
+    pose.position.x, pose.position.y, pose.position.z = xyz_m
+    return pose
+
+
 def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
-    """GoPose(BOX_VIEW) → LocateBox → PlanOrder → CheckReach."""
+    """PlanOrder → CheckReach. 상자를 보지 않는다 (11/24 확정, D10 4.2, D06 4.1).
+
+    [순서] 1) 구멍마다 HoleJob.target 을 지그의 기준 자세(cell.yaml box_jig)와 boxes.yaml
+              구멍 표로 계산하고 순서(rank)를 정한다
+           2) CheckReach 로 상자 대기 자리, 지그, 구멍 위치를 한 번에 확인한다
+    [주의] 상자는 phase 5 처음의 상자 꺼내기에서 꺼내고, 지그에서 잰 LocateBox 결과로
+           HoleJob.target 을 바꾼다 (build_box_pick_tree).
+    """
     bb = node.bb
-
-    def make_locate() -> Any:
-        req = LocateBox.Request()
-        req.expected_box_type = bb.order.box_type
-        return req
-
-    def on_locate(res: Any) -> int:
-        if res.code != OK:
-            return res.code
-        # 종류가 주문과 다르거나 목표 구멍이 이미 차 있으면 T6 (D10 4.2의 1번)
-        if res.box_type != bb.order.box_type:
-            return ResultCode.BOX_PROBLEM
-        targets = {hole.hole_index: hole for hole in res.holes}
-        for job in bb.order.holes:
-            target = targets.get(job.hole_index)
-            if target is None or target.occupied:
-                return ResultCode.BOX_PROBLEM
-            job.target = target
-        return OK
+    cfg = node.cfg
 
     def plan() -> int:
+        jig_xyz, jig_yaw = cfg.box_jig.xyz_or_zero, cfg.box_jig.yaw_or_zero
+        # 구멍 높이의 기준은 가이드 벽 윗면이다 (D07 5.1 HoleTarget.pose). 실측 전에는 0 (제안)
+        wall = cfg.box_structure.guide_wall_m or 0.0
+        specs = {hole.hole_index: hole for hole in cfg.boxes[bb.order.box_type].holes}
+        for job in bb.order.holes:
+            spec = specs[job.hole_index]
+            target = HoleTarget()
+            target.hole_index = job.hole_index
+            target.hole_size = spec.hole_size
+            target.pose = _pose_at(hole_position(jig_xyz, jig_yaw, spec.xy_m, wall))
+            target.yaw = float(jig_yaw + spec.yaw_rad)
+            job.target = target
         plan_order(bb.order.holes)
         node.emit_info(order_text(bb.order.holes))  # 정한 순서를 INFO 이벤트로 남긴다
         return OK
 
     def make_reach() -> Any:
-        # TODO(C): 자리마다 맨 아래·맨 위 블록 위치와 NG 트레이 위치도 넣는다 (D10 4.2의 3번).
-        #          cell.yaml 실측값이 필요하다. 지금은 구멍 위치만 확인한다.
+        # 목표: 상자 대기 자리의 상자를 잡는 자세, 지그에 놓는 자세, 구멍 위치 (D10 4.2의 3번).
+        # 넘기는 값은 중심 위치와 긴 축 방향이다 (D09 7.2).
+        # TODO(C): 쓰는 자리마다 관찰 자세와 자리 안 네 귀퉁이, NG 트레이 위치도 넣는다.
+        #          cell.yaml 실측값이 필요하다.
+        stage = cfg.box_stage.get(bb.order.box_type)
         req = CheckReach.Request()
-        req.targets = [job.target.pose for job in bb.order.holes]
-        req.yaws = [float(job.target.yaw) for job in bb.order.holes]
+        labels: list[str] = []
+        if stage is not None:
+            req.targets.append(_pose_at(stage.xyz_or_zero))
+            req.yaws.append(float(stage.yaw_or_zero))
+            labels.append("상자 대기 자리")
+        req.targets.append(_pose_at(cfg.box_jig.xyz_or_zero))
+        req.yaws.append(float(cfg.box_jig.yaw_or_zero))
+        labels.append("지그")
+        for job in bb.order.holes:
+            req.targets.append(job.target.pose)
+            req.yaws.append(float(job.target.yaw))
+            labels.append(f"구멍 {job.hole_index}")
+        bb.data["reach_labels"] = labels  # 닿지 않는 목표를 창에 이름으로 보이려고 적어 둔다
         return req
 
     def on_reach(res: Any) -> int:
         if res.code != OK:
             return res.code
-        # reasons 가 reachable 보다 짧게 와도 죽지 않게 순번으로 꺼낸다.
+        labels = bb.data.get("reach_labels", [])
+        # reasons 와 이름이 reachable 보다 짧게 와도 죽지 않게 순번으로 꺼낸다.
         bad = [
-            f"{i}: {res.reasons[i] if i < len(res.reasons) else ''}"
+            f"{labels[i] if i < len(labels) else i}: "
+            f"{res.reasons[i] if i < len(res.reasons) else ''}"
             for i, ok in enumerate(res.reachable)
             if not ok
         ]
@@ -340,15 +387,184 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
     return _seq(
         "OrderTree.Plan",
         [
-            go_pose(node, POSE_BOX_VIEW),
-            ServiceCall("LocateBox", node, bb, node.cl_locate_box, timeout, make_locate, on_locate),
             Check("PlanOrder", bb, plan),
             ServiceCall("CheckReach", node, bb, node.cl_check_reach, timeout, make_reach, on_reach),
         ],
     )
 
 
-# ---------------- 05 구멍 하나 (D10 3.3 HoleTree, D06 4.2의 1~7) ----------------
+# ---------------- 05 처음: 상자 꺼내기 (D10 3.3 BoxPickTree, D06 4.2) ----------------
+def _locate_request(bb: Any) -> Any:
+    req = LocateBox.Request()
+    req.expected_box_type = bb.order.box_type
+    return req
+
+
+def _jig_check(node: Any) -> list[Any]:
+    """box_place 의 뒷부분: GoPose(BOX_VIEW) → LocateBox → HoleJob.target 을 잰 값으로 바꾼다.
+
+    [주의] 종류가 주문과 다르거나, 주문한 구멍이 응답에 없거나 이미 차 있으면 204(T6)다
+           (D10 3.3 "지그에서 잰 LocateBox 결과가 틀리면 T6(204)").
+    """
+    bb = node.bb
+
+    def on_locate(res: Any) -> int:
+        code = int(res.code)
+        if code == OK:
+            targets = {hole.hole_index: hole for hole in res.holes}
+            found = [targets.get(job.hole_index) for job in bb.order.holes]
+            if res.box_type != bb.order.box_type or any(t is None or t.occupied for t in found):
+                code = int(ResultCode.BOX_PROBLEM)
+            else:
+                for job, target in zip(bb.order.holes, found, strict=True):
+                    job.target = target  # 계산한 값을 잰 값으로 바꾼다
+        if code == ResultCode.BOX_PROBLEM:
+            bb.data["box_case"] = "T6"
+        return code
+
+    timeout = node.cfg.task.timeouts.vision_s
+    return [
+        go_pose(node, POSE_BOX_VIEW, step=STEP_BOX_PLACE),
+        ServiceCall(
+            "LocateBox(지그)",
+            node,
+            bb,
+            node.cl_locate_box,
+            timeout,
+            lambda: _locate_request(bb),
+            on_locate,
+            step=STEP_BOX_PLACE,
+        ),
+    ]
+
+
+def build_box_pick_tree(
+    node: Any, start_step: str = STEP_BOX_LOCATE
+) -> py_trees.composites.Sequence:
+    """상자 대기 자리에서 주문한 상자를 꺼내 지그에 놓는다 (phase 5 처음, 주문마다 한 번).
+
+    [인자] start_step: STEP_BOX_LOCATE 면 처음부터. STEP_BOX_PLACE 면 지그의 상자 확인
+           (GoPose(BOX_VIEW) → LocateBox)부터 — box_place 에서 멈춘 뒤의 RETRY (D10 6.3)
+    [순서] box_locate : GoPose(BOX_STAGE_VIEW) → LocateBox(주문한 종류)
+           box_pick   : Pick(SOURCE_BOX)
+           box_place  : Place(TARGET_JIG) → GoPose(BOX_VIEW) → LocateBox → HoleJob.target
+    [주의] 실패하면 재시도하지 않고 끝난다 (node.py 가 정지한다). Pick·Place 의 103·104·203은
+           204로 바꾼다 (K3). 사례 번호는 블랙보드 data["box_case"] 에 적어 둔다:
+           K1·K2 (대기 자리 LocateBox), K3 (옮기기), T6 (지그 확인).
+    """
+    bb = node.bb
+    if start_step == STEP_BOX_PLACE:
+        return _seq("BoxPickTree.jig_check", _jig_check(node))
+
+    def on_stage_locate(res: Any) -> int:
+        code = int(res.code)
+        if code == OK and res.box_type != bb.order.box_type:
+            code = int(ResultCode.BOX_PROBLEM)  # 다른 종류를 찾았다 (제안)
+        if code == ResultCode.BOX_PROBLEM:
+            # 응답의 box_type 이 비어 있으면 K1, 채워져 있으면 K2 (11/25 문강호 님 확인)
+            bb.data["box_case"] = policy.box_locate_case(res.box_type)
+        elif code == OK:
+            bb.data["box_pose"] = res.box_pose  # Pick(SOURCE_BOX) 의 top_pose 로 넘긴다
+        return code
+
+    def make_pick() -> Any:
+        goal = Pick.Goal()
+        goal.source_type = int(PickSource.BOX)
+        goal.slot_id = ""
+        goal.hole_index = -1
+        goal.item_code = bb.order.box_type
+        goal.top_pose = bb.data["box_pose"]
+        goal.grasp_yaw = 0.0
+        # 상자 긴 벽 두께. 실측 전(null)이면 0이다 (제안, config.BoxStructure.grip_width_mm)
+        goal.expected_width_mm = float(node.cfg.box_structure.grip_width_mm)
+        return goal
+
+    def on_pick(res: Any) -> int:
+        bb.data["grip"] = res.grip
+        # 빈손(103)이나 놓침(203)이 아니면 상자를 물고 있을 수 있다
+        gone = (ResultCode.EMPTY_GRASP, ResultCode.DROPPED_UNKNOWN)
+        bb.order.holding_box = res.code not in gone
+        code = policy.box_move_code(res.code)
+        if code == ResultCode.BOX_PROBLEM:
+            bb.data["box_case"] = "K3"
+        return code
+
+    def make_place() -> Any:
+        goal = Place.Goal()
+        goal.target_type = int(PlaceTarget.JIG)
+        goal.hole_index = -1
+        goal.slot_id = ""
+        # target_pose 는 비운다. B가 cell.yaml 의 box_jig 자세를 쓴다 (D07 7절)
+        goal.yaw = 0.0
+        goal.expected_width_mm = float(node.cfg.box_structure.grip_width_mm)
+        return goal
+
+    def on_place(res: Any) -> int:
+        bb.data["grip_above"] = res.grip_above_target
+        if res.code in (OK, ResultCode.DROPPED_UNKNOWN):
+            bb.order.holding_box = False  # 놓았거나, 지그 위에서 이미 손에 없었다
+        code = policy.box_move_code(res.code)
+        if code == ResultCode.BOX_PROBLEM:
+            bb.data["box_case"] = "K3"
+        return code
+
+    cfg = node.cfg.task
+    return _seq(
+        "BoxPickTree",
+        [
+            go_pose(node, POSE_BOX_STAGE_VIEW, step=STEP_BOX_LOCATE),
+            ServiceCall(
+                "LocateBox(상자 대기 자리)",
+                node,
+                bb,
+                node.cl_locate_box,
+                cfg.timeouts.vision_s,
+                lambda: _locate_request(bb),
+                on_stage_locate,
+                step=STEP_BOX_LOCATE,
+            ),
+            ActionCall(
+                "Pick(SOURCE_BOX)",
+                node,
+                bb,
+                node.ac_pick,
+                cfg.timeouts.pick_s,
+                make_pick,
+                on_pick,
+                STEP_BOX_PICK,
+            ),  # fmt: skip
+            ActionCall(
+                "Place(TARGET_JIG)",
+                node,
+                bb,
+                node.ac_place,
+                cfg.timeouts.place_s,
+                make_place,
+                on_place,
+                STEP_BOX_PLACE,
+            ),  # fmt: skip
+            *_jig_check(node),
+        ],
+    )
+
+
+# ---------------- 05 처음: 전체 보기 (D10 3.3 Overview, 7.5) ----------------
+def build_order_overview_tree(node: Any) -> py_trees.composites.Sequence:
+    """주문마다 한 번: GoPose(SHELF_VIEW_ALL) → EstimateStock(전체) → 재고 갱신.
+
+    [주의] 재고파악 모드와 달리 HOME 을 거치지 않고, UNKNOWN 인 자리를 다시 보러 가지 않는다.
+           그 품목을 집으러 갈 때 자리 위(SLOT_VIEW_Sn)에서 본다. full_scan 은 false 다 (D10 7.5).
+    """
+    return _seq(
+        "OrderTree.Overview",
+        [
+            go_pose(node, POSE_SHELF_VIEW_ALL, step=STEP_OVERVIEW),
+            _estimate_stock(node, POSE_SHELF_VIEW_ALL, [], step=STEP_OVERVIEW),
+        ],
+    )
+
+
+# ---------------- 05 구멍 하나 (D10 3.3 HoleTree, D06 4.2) ----------------
 def _detect_request(job: HoleJob) -> Any:
     req = DetectBlock.Request()
     req.slot_id = job.slot_id

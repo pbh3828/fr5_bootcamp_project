@@ -16,6 +16,7 @@ planner.py
 
 from __future__ import annotations
 
+import math
 from typing import Sequence
 
 from kitting_task_manager.order import HOLE_DONE, HOLE_MANUAL, HOLE_SKIPPED, HoleJob
@@ -60,3 +61,25 @@ def order_text(holes: Sequence[HoleJob]) -> str:
 #            2) 쓰는 자리마다 맨 아래 블록과 최대 단수일 때의 맨 위 블록 위치
 #            3) NG 트레이 위치
 #   막힌 것: cell.yaml slots·ng_tray 실측값(null), 목표가 블록 중심인지 윗면인지 B와 확인 (D09 7절)
+
+
+def hole_position(
+    box_xyz_m: tuple[float, float, float],
+    box_yaw_rad: float,
+    hole_xy_m: tuple[float, float],
+    z_above_m: float = 0.0,
+) -> tuple[float, float, float]:
+    """상자의 기준 자세와 구멍 표의 xy 로 구멍 중심의 base_link 위치를 계산한다 (D10 4.2의 1번).
+
+    [호출] 04 순서 계획: 상자를 보지 않고 cell.yaml box_jig 와 boxes.yaml 구멍 표로 목표를 정한다
+    [인자] box_xyz_m: 상자 좌표 원점(상자 안 마커 중심)의 위치 (m, base_link)
+           box_yaw_rad: 상자가 놓인 방향 (rad). 상자 x축(긴 변을 따라 1x1 쪽)의 base_link 각도
+           hole_xy_m: 상자 좌표의 구멍 중심 (m, boxes.yaml xy_mm)
+           z_above_m: 원점(마커 면)에서 구멍 높이 기준까지 (m). 가이드 벽 높이를 넣는다
+                      (HoleTarget.pose 는 구멍 중심이고 높이는 가이드 벽 윗면이다, D07 5.1)
+    [반환] (x, y, z) (m, base_link)
+    """
+    cos_a, sin_a = math.cos(box_yaw_rad), math.sin(box_yaw_rad)
+    x = box_xyz_m[0] + cos_a * hole_xy_m[0] - sin_a * hole_xy_m[1]
+    y = box_xyz_m[1] + sin_a * hole_xy_m[0] + cos_a * hole_xy_m[1]
+    return (x, y, box_xyz_m[2] + z_above_m)

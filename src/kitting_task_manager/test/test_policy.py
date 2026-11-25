@@ -532,3 +532,43 @@ def test_pt4_extra_block_flags_and_first_graspable():
 def test_pt4_case_ids(code, step, verdict, case_id):
     """PT-4: 결과 코드와 단계에서 찾은 사례 번호가 D02 7절과 같다."""
     assert policy.case_id_for(code, step, verdict) == case_id
+
+
+# ---------------- 상자 꺼내기 (D10 3.3, 5.2, 6.3) ----------------
+@pytest.mark.parametrize(
+    "code, expected",
+    [(0, 0), (103, 204), (104, 204), (203, 204), (202, 202), (207, 207), (208, 208), (210, 210)],
+)
+def test_box_move_code_turns_grasp_failures_into_204(code, expected):
+    """상자를 옮기는 중의 103·104·203은 204(K3)로 바꾸고, 그 밖은 그대로 둔다 (D07 3절)."""
+    assert policy.box_move_code(code) == expected
+
+
+def test_box_locate_case_by_box_type_in_response():
+    """대기 자리의 204: 응답의 box_type 이 비어 있으면 K1, 채워져 있으면 K2 (11/25 확인)."""
+    assert policy.box_locate_case("") == "K1"
+    assert policy.box_locate_case("PREMIUM") == "K2"
+
+
+def test_box_resume_step_after_retry():
+    """상자 꺼내기 정지 뒤 RETRY: box_place 에서 멈췄으면 지그 확인부터, 아니면 box_locate 부터."""
+    assert policy.box_resume_step("box_locate") == "box_locate"
+    assert policy.box_resume_step("box_pick") == "box_locate"
+    assert policy.box_resume_step("box_place") == "box_place"
+
+
+@pytest.mark.parametrize(
+    "step, box_case, expected",
+    [
+        ("box_locate", "K2", "K2"),  # 트리가 정해 둔 사례
+        ("box_locate", "", "K1"),  # 없으면 단계로 정한다
+        ("box_pick", "", "K3"),
+        ("box_place", "T6", "T6"),  # 지그에서 확인이 틀림
+        ("box_place", "", "K3"),
+        ("place", "K3", "T6"),  # 상자 꺼내기 단계가 아니면 box_case 를 보지 않는다
+        ("inspect", "", "Q6"),
+    ],
+)
+def test_case_id_for_box_problem(step, box_case, expected):
+    """204의 사례: 상자 꺼내기면 K1~K3·T6, 06 품질검사면 Q6, 그 밖은 T6 (D10 5.2)."""
+    assert policy.case_id_for(204, step, None, box_case) == expected

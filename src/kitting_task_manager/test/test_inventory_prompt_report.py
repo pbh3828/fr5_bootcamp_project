@@ -466,3 +466,50 @@ def test_config_cross_check_catches_bad_slot(cfg):
     del slots["S1"]
     with pytest.raises(ConfigError, match="S1"):
         check_config(replace(cfg, slots=slots))
+
+
+# ---------------- 상자 꺼내기의 설정, 기록, 창 문장 ----------------
+def test_config_reads_box_stage_and_jig_as_unmeasured(cfg):
+    """D09 9.1: cell.yaml 의 box_stage·box_jig 를 읽는다. 실측 전(null)은 0으로 계산한다."""
+    assert set(cfg.box_stage) == {"BASIC", "PREMIUM"}
+    assert not cfg.box_jig.measured and not cfg.box_stage["BASIC"].measured
+    assert cfg.box_jig.xyz_m == (None, None, None) and cfg.box_jig.yaw_rad is None
+    assert cfg.box_jig.xyz_or_zero == (0.0, 0.0, 0.0) and cfg.box_jig.yaw_or_zero == 0.0
+
+
+def test_config_parses_measured_box_places():
+    """box_stage·box_jig 에 값이 있으면 m 와 rad 로 읽는다."""
+    import math
+
+    from kitting_task_manager.config import parse_box_places
+
+    stage, jig = parse_box_places(
+        {
+            "box_stage": {"BASIC": {"xyz_m": [0.2, -0.3, 0.03], "yaw_deg": 90}},
+            "box_jig": {"xyz_m": [0.4, 0.0, 0.05], "yaw_deg": 0},
+        }
+    )
+    assert stage["BASIC"].measured and jig.measured
+    assert stage["BASIC"].yaw_rad == pytest.approx(math.pi / 2)
+    assert jig.xyz_or_zero == (0.4, 0.0, 0.05)
+    # 키가 아예 없어도 None 으로 읽는다 (옛 cell.yaml)
+    stage, jig = parse_box_places({})
+    assert stage == {} and not jig.measured
+
+
+def test_report_stage_for_box_steps():
+    """D10 8.1: box_locate·box_pick·box_place 의 기록 단계는 box_pick 이다."""
+    assert [stage_for(s) for s in ("box_locate", "box_pick", "box_place")] == ["box_pick"] * 3
+
+
+def test_box_halt_prompt_text():
+    """상자 꺼내기 정지 창: 재시도·주문 중단 둘이고, 상자 종류와 그리퍼 여는 방법을 적는다."""
+    assert prompt.ALLOWED[prompt.SIT_BOX_HALT] == ("RETRY", "ABORT")
+    assert prompt.after_reset_allowed(prompt.SIT_BOX_HALT) == ("RETRY", "ABORT")
+    text = prompt.build_text(
+        situation=prompt.SIT_BOX_HALT, code=204, case_id="K1", step="box_locate", box_type="BASIC"
+    )
+    assert text.where == "BASIC 상자 · 단계 상자 확인 (상자 대기 자리)(box_locate)"
+    assert "(K1, 204 BOX_PROBLEM)" in text.cause
+    assert "상자를 손으로 받친 다음 티칭 펜던트로 그리퍼를 열어" in text.todo
+    assert "[재시도]" in text.todo and "[주문 중단]" in text.todo and "건너뛰기" not in text.todo

@@ -109,6 +109,178 @@ def test_normal_order_completes(rig):
     assert all(accepted for _, _, accepted in rig.cell.goals)  # 거부된 Goal 이 없다
 
 
+# ---------------- 05 처음: 상자 꺼내기와 전체 보기 (D10 3.3, PT-8) ----------------
+def test_order_flow_is_plan_box_pick_overview_holes(rig):
+    """주문 흐름: 순서 계획 → 상자 꺼내기 → 전체 보기 → 구멍들. 04에서는 상자를 보지 않는다."""
+    before = len(rig.cell.goals)  # 시작 점검과 재고파악의 동작은 뺀다
+    rig.submit()
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    names = rig.cell.goal_names()[before:]
+    # 첫 동작이 상자 대기 자리 관찰이다 (04 순서 계획은 로봇을 움직이지 않는다)
+    assert names[:5] == [
+        "go_pose:BOX_STAGE_VIEW",
+        "box_pick",
+        "box_place",
+        "go_pose:BOX_VIEW",
+        "go_pose:SHELF_VIEW_ALL",
+    ]
+    assert names[5].startswith("go_pose:SLOT_VIEW_")
+    # 상자를 집고 놓는 Goal 의 내용 (D07 7절)
+    pick = next(goal for name, goal, _ in rig.cell.goals if name == "box_pick")
+    place = next(goal for name, goal, _ in rig.cell.goals if name == "box_place")
+    assert (pick.source_type, pick.item_code) == (action.Pick.Goal.SOURCE_BOX, "BASIC")
+    assert (pick.slot_id, pick.hole_index, pick.grasp_yaw) == ("", -1, 0.0)
+    assert pick.top_pose.position.x == pytest.approx(0.2)  # 대기 자리 LocateBox 의 box_pose
+    assert pick.expected_width_mm == 0.0  # 벽 두께가 null 인 동안 0 (제안)
+    assert place.target_type == action.Place.Goal.TARGET_JIG
+    assert (place.target_pose.position.x, place.expected_width_mm) == (0.0, 0.0)  # 비운다
+    # 구멍 목표는 지그에서 잰 값으로 바뀌었다 (가짜 셀은 x = 0.4 + 구멍 x 를 돌려준다)
+    hole_places = [g for name, g, _ in rig.cell.goals if name == "place"]
+    assert hole_places[0].target_pose.position.x == pytest.approx(0.4 - 0.095)
+
+
+def test_box_steps_are_published_with_phase_5_and_hole_minus_one(rig):
+    """상자 꺼내기와 전체 보기 동안 phase 는 5, current_hole 은 -1 이다 (D07 5.2)."""
+    rig.submit()
+    rig.wait_report()
+
+    seen = {}
+    for m in rig.states.messages:
+        if m.step in ("box_locate", "box_pick", "box_place", "overview"):
+            seen.setdefault(m.step, (m.phase, m.current_hole, m.current_item))
+    assert seen == {
+        "box_locate": (5, -1, ""),
+        "box_pick": (5, -1, ""),
+        "box_place": (5, -1, ""),
+        "overview": (5, -1, ""),
+    }
+
+
+def test_normal_order_report_has_one_box_pick_record(rig):
+    """정상 주문의 기록: 상자 꺼내기 하나(구멍 -1), 구멍마다 시도 하나와 검사 하나 (D10 8.1)."""
+    rig.submit()
+    report = rig.wait_report()
+
+    box = [a for a in report.attempts if a.stage == "box_pick"]
+    assert [(a.hole_index, a.item_code, a.attempt, a.code) for a in box] == [(-1, "BASIC", 1, 0)]
+    assert report.attempts[0].stage == "box_pick"  # 가장 먼저 남는다
+    assert len(report.attempts) == 9 + 9 + 1
+
+
+@pytest.mark.parametrize(
+    "setup, case_id",
+    [
+        (lambda cell: setattr(cell, "box_at", ""), "K1"),  # 대기 자리에 상자가 없다
+        (lambda cell: setattr(cell, "box_type", "PREMIUM"), "K2"),  # 다른 종류가 놓여 있다
+        (lambda cell: cell.fail.update(box_pick=[103]), "K3"),  # 상자를 집지 못했다 (빈손)
+        (lambda cell: cell.fail.update(box_pick=[104]), "K3"),
+        (lambda cell: cell.fail.update(box_place=[203]), "K3"),  # 놓다가 놓쳤다
+        (lambda cell: cell.fail.update(locate_box=[204]), "T6"),  # 지그에서 확인이 틀렸다
+    ],
+)
+def test_box_pick_failure_halts_with_204_and_case(rig, setup, case_id):
+    """상자 꺼내기 실패는 재시도 없이 204로 멈추고, 사례가 K1·K2·K3·T6 으로 남는다 (D10 3.3)."""
+    setup(rig.cell)
+    rig.submit()
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.case_id, prompt.allowed) == (204, case_id, ("RETRY", "ABORT"))
+    assert "BASIC 상자" in prompt.text and "티칭 펜던트로 그리퍼를 열어" in prompt.text
+    assert rig.state == S.WAITING_OPERATOR
+    picks = [name for name, _, _ in rig.cell.goals if name == "box_pick"]
+    assert len(picks) <= 1  # 다시 시도하지 않았다
+
+
+@pytest.mark.parametrize("code", [202, 207, 208])
+def test_box_move_keeps_2xx_codes_other_than_dropped(rig, code):
+    """상자를 옮기는 중의 202·207·208은 204로 바꾸지 않고 그 코드로 멈춘다 (D07 3절)."""
+    rig.cell.fault_codes = ()  # 로봇 오류 깃발 없이 코드만 본다
+    rig.cell.fail["box_pick"] = [code]
+    rig.submit()
+    assert rig.wait_prompt().code == code
+
+
+def test_box_locate_halt_retry_starts_again_from_the_stage(rig):
+    """box_locate 에서 멈춘 뒤 RETRY: SAFE_LIFT 뒤 상자 대기 자리에서 다시 찾고 주문을 끝낸다."""
+    rig.cell.box_at = ""  # 대기 자리에 상자가 없다 (K1)
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.cell.box_at = "stage"  # 관리자가 빈 상자를 놓았다
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.cell.goal_names()[before : before + 2] == [
+        "go_pose:SAFE_LIFT",
+        "go_pose:BOX_STAGE_VIEW",
+    ]
+    # 기록: 정지한 상자 꺼내기 하나(204, K1, RETRY)와 성공한 하나
+    box = [(a.hole_index, a.code, a.case_id, a.operator_action) for a in report.attempts[:2]]
+    assert box == [(-1, 204, "K1", "RETRY"), (-1, 0, "", "")]
+
+
+def test_box_place_halt_retry_checks_the_jig_without_picking_again(rig):
+    """box_place 에서 멈춘 뒤 RETRY: 상자를 다시 집지 않고 지그의 상자 확인부터 한다 (D10 6.3)."""
+    rig.cell.fail["box_place"] = [203]  # 지그에 놓다가 놓쳤다 (K3)
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.cell.box_at = "jig"  # 관리자가 상자를 지그에 바르게 놓았다
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    after = rig.cell.goal_names()[before:]
+    assert after[:3] == ["go_pose:SAFE_LIFT", "go_pose:BOX_VIEW", "go_pose:SHELF_VIEW_ALL"]
+    assert sum(1 for name, _, _ in rig.cell.goals if name == "box_pick") == 1
+
+
+def test_box_pick_halt_abort_goes_home_without_ng_tray(rig):
+    """상자를 든 채 멈춘 뒤 주문 중단: NG 트레이로 가지 않고 SAFE_LIFT → HOME 뒤 보고서를 낸다."""
+    rig.cell.fail["box_place"] = [208]  # 상자를 든 채 이동이 실패했다
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert "로봇이 상자를 물고 있을 수 있습니다" in prompt.text
+    before = len(rig.cell.goals)
+    rig.press("ABORT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert rig.cell.goal_names()[before:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
+    assert _ng_tray_places(rig) == 0
+    assert _actions(report) == [(-1, "box_pick", 208, "ABORT")]
+    assert all(
+        status == msg.TaskState.HOLE_FAILED for status in rig.states.messages[-2].hole_status
+    )
+
+
+def test_overview_failure_halts_with_retry_and_abort(rig):
+    """05 처음의 전체 보기가 실패하면 재시도·주문 중단 창을 열고, 재시도는 다시 본다 (제안)."""
+    rig.cell.fail_pose["SHELF_VIEW_ALL"] = [208]  # 주문의 전체 보기로 가는 이동이 실패한다
+    rig.submit()
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.allowed) == (208, ("RETRY", "ABORT"))
+    assert "재고 전체 보기" in prompt.text
+    rig.press("RETRY")
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_overview_does_not_revisit_unknown_slots(rig):
+    """주문마다 하는 전체 보기는 UNKNOWN 자리를 다시 보러 가지 않는다 (D10 7.5)."""
+    before = len(rig.cell.goals)
+    rig.submit()
+    rig.wait_report()
+
+    names = rig.cell.goal_names()[before:]
+    at = names.index("go_pose:SHELF_VIEW_ALL")
+    assert names[at + 1].startswith("go_pose:SLOT_VIEW_")  # 바로 첫 구멍의 자리로 간다
+    assert "go_pose:HOME" not in names[: at + 1]  # HOME 을 거치지 않는다
+
+
 # ---------------- 버그 1·2: 정지 해제 뒤 창의 버튼 ----------------
 def test_after_reset_in_inspect_offers_only_retry_and_abort(rig):
     """06 검사 중 화면 E-STOP → 정지 해제: 그 단계가 처리할 수 있는 RETRY, ABORT 만 보인다."""
@@ -125,13 +297,30 @@ def test_after_reset_in_inspect_offers_only_retry_and_abort(rig):
     assert rig.wait_report().result == msg.OrderReport.COMPLETE
 
 
-def test_after_reset_in_plan_offers_only_retry_and_abort(rig):
-    """04 순서 계획 중 화면 E-STOP → 정지 해제: RETRY, ABORT 만 보인다 (NEXT 없음)."""
+def test_after_reset_in_box_pick_offers_only_retry_and_abort(rig):
+    """05 상자 꺼내기 중 화면 E-STOP → 정지 해제: RETRY, ABORT 만 보인다 (건너뛸 구멍이 없다)."""
     rig.submit()
-    _estop_when(rig, lambda: rig.node._stage == "plan" and rig.cell.busy is not None)
+    _estop_when(rig, lambda: rig.node._stage == "box_pick" and rig.cell.busy is not None)
 
     rig.press("RESET")
     assert rig.wait_prompt().allowed == ("RETRY", "ABORT")
+    rig.press("RETRY")
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_plan_halt_when_a_target_is_unreachable(rig):
+    """04 순서 계획: CheckReach 가 닿지 않는 목표를 알리면 로봇을 움직이지 않고 208로 멈춘다."""
+    rig.cell.unreachable = {1: "IK_FAIL"}  # 목표 1번은 지그다 (0번 상자 대기 자리, 2번부터 구멍)
+    before = len(rig.cell.goals)
+    rig.submit()
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.case_id, prompt.allowed) == (208, "X3", ("RETRY", "ABORT"))
+    assert "지그: IK_FAIL" in prompt.text
+    assert len(rig.cell.goals) == before  # 로봇은 움직이지 않았다
+    # CheckReach 에 넘긴 목표: 상자 대기 자리, 지그, 구멍 9개 (D10 4.2)
+    assert len(rig.cell.reach_requests[-1].targets) == 2 + 9
+    rig.cell.unreachable = {}
     rig.press("RETRY")
     assert rig.wait_report().result == msg.OrderReport.COMPLETE
 
@@ -220,6 +409,7 @@ def test_next_order_right_after_idle_is_not_rejected_by_robot(rig):
     rig.submit()
     rig.wait_report()
     assert rig.run_until(lambda: rig.state == S.IDLE)
+    rig.cell.swap_box()  # 관리자가 완성 상자를 꺼내고 빈 상자를 대기 자리에 놓았다
 
     assert rig.submit().code == 0
     second = rig.wait_report()
@@ -329,7 +519,8 @@ def test_dropped_back_in_slot_is_retried_without_a_prompt(rig):
 
     assert report.result == msg.OrderReport.COMPLETE
     assert rig.prompts.messages == []  # 버튼 창 없이 이어 갔다
-    first = [(a.attempt, a.stage, a.code, a.case_id) for a in report.attempts][0]
+    hole0 = [a for a in report.attempts if a.hole_index == 0]
+    first = [(a.attempt, a.stage, a.code, a.case_id) for a in hole0][0]
     assert first == (1, "pick", 105, "T1")  # 재관찰 단계의 기록은 pick 으로 남는다
     blue = rig.cell._product("S5")
     assert rig.node.inventory.record("S5").count == blue.capacity - 1  # 재고는 한 개만 줄었다
@@ -680,7 +871,7 @@ def test_robot_fault_without_action_result_halts_with_207(rig):
 
 def test_robot_fault_code_from_action_keeps_207(rig):
     """B가 207을 돌려주며 fault 를 켜면 그대로 207(X2)이고, 멈춘 구멍의 기록에 남는다."""
-    rig.cell.fail["go_pose"] = [0, 207]  # 04의 BOX_VIEW 는 정상, 구멍 0의 첫 이동이 207
+    rig.cell.fail_pose["SLOT_VIEW_S5"] = [207]  # 구멍 0(자리 S5)의 첫 이동이 207
     rig.submit()
     prompt = _wait_fault_prompt(rig)
     assert (prompt.code, prompt.case_id) == (207, "X2")

@@ -28,9 +28,14 @@ STAGE_PICK = "pick"
 STAGE_TRANSIT_CHECK = "transit_check"
 STAGE_PLACE = "place"
 STAGE_INSPECT = "inspect"
+#: 05 처음의 상자 꺼내기. 이 기록의 hole_index 는 -1 이다 (D10 8.1, D07 5.2, 제안)
+STAGE_BOX_PICK = "box_pick"
 
 #: 단계 이름(TaskState.step) → 기록용 stage. 단계 이름은 order.py 의 STEP_* 와 같다.
 STEP_TO_STAGE = {
+    "box_locate": STAGE_BOX_PICK,
+    "box_pick": STAGE_BOX_PICK,
+    "box_place": STAGE_BOX_PICK,
     "observe_slot": STAGE_DETECT,
     "pick": STAGE_PICK,
     "reobserve": STAGE_PICK,

@@ -34,7 +34,8 @@ node.py
     돌아 셀 상태를 동시에 바꾸는 일이 없다 (D10 2.3).
 [!] C는 로봇을 직접 움직이지 않는다. B의 액션과 서비스만 부른다 (D05 3절).
 [설계서와의 차이]
-    1) 주문 트리를 Plan·Hole·Inspect 토막으로 나눠 이 파일이 차례로 돌린다 (trees.py 참고).
+    1) 주문 트리를 Plan·BoxPick·Overview·Hole·Inspect 토막으로 나눠 이 파일이 차례로 돌린다
+       (trees.py 참고).
     2) 07 복구는 '불합격 구멍을 PENDING 으로 되돌리고 구멍 트리를 다시 돌리는' 방식이다.
        그동안 그 구멍의 hole_status 는 PENDING → ACTIVE → DONE 으로 다시 바뀌고 done_holes 가
        줄어든다. 고칠 구멍과 정지 여부는 policy.plan_recovery 가 정한다 (제안, D06 4.3).
@@ -64,8 +65,15 @@ node.py
    13) 로봇 오류(RobotStatus 의 fault·estop)를 봤을 때, 진행 중 액션의 결과가 이미 2xx 로
        와 있으면 207이 아니라 그 코드로 정지한다 (보호 정지 202 → 사례 P7·I2). 결과가 아직
        없으면 한 tick 기다린 뒤 정한다 (제안, D07 3절·D02 7절은 코드와 사례만 정했다).
-   14) 뼈대 단계라 아직 없는 것: 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
+   14) 뼈대 단계라 아직 없는 것: 구멍 작업 중의 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
        TODO(C)로 표시했다.
+   16) 05 상자 꺼내기: 정지 창은 재시도·주문 중단 둘이고(D10 6.1), 화면 E-STOP 을 해제한
+       뒤에도 그 둘만 보인다 (제안. 건너뛸 구멍이 없다). 상자를 든 채 멈춰도 NG 트레이로
+       가지 않는다. 관리자가 상자를 내려놓는다 (11/25 임현진 님 답).
+   17) 상자 꺼내기의 기록(AttemptRecord): stage box_pick, hole_index -1, attempt 1 이고
+       item_code 에는 상자 종류를 적는다 (제안). 성공하면 하나, 정지하면 그때마다 하나 남긴다.
+   18) 05 처음의 전체 보기가 실패하면 정지해 재시도·주문 중단 창을 연다 (제안. D10 6.1에 없다).
+   19) cell.yaml box_jig·box_stage 가 null 인 동안 0으로 계산하고 시작할 때 경고한다 (제안, 임시).
    15) 정지 창이 열려 있는 동안(WAITING_OPERATOR) 화면 E-STOP 이 걸리면 그 창을 정지 해제
        하나로 바꾼다 (D07 6.3, D06 3.1, 11/19 확정). 이때 처음 정지의 원인과 다시 시작할
        단계는 그대로 두어, 해제 뒤의 창은 처음 원인을 다시 보인다 (제안. 명세는 해제 뒤 창의
@@ -134,12 +142,14 @@ from kitting_task_manager.order import (
     HOLE_MANUAL,
     HOLE_PENDING,
     HOLE_SKIPPED,
+    STEP_BOX_LOCATE,
     STEP_INSPECT,
     STEP_OBSERVE_SLOT,
     HoleJob,
     OrderContext,
 )
 from kitting_task_manager.planner import remaining_jobs
+from kitting_task_manager.report import STAGE_BOX_PICK as STAGE_BOX_PICK_RECORD
 from kitting_task_manager.report import STEP_TO_STAGE, AttemptRecord, build_report, stage_for
 from kitting_task_manager.tree import trees
 from kitting_task_manager.tree.behaviours import ActionCall, Blackboard
@@ -152,6 +162,8 @@ STAGE_SELF_CHECK = "self_check"  # 00 자가 점검
 STAGE_SCAN_OVERVIEW = "scan_overview"  # 재고파악 1단계: 전체 관찰
 STAGE_SCAN_SLOTS = "scan_slots"  # 재고파악 2단계: 자리별 관찰
 STAGE_PLAN = "plan"  # 04 순서 계획
+STAGE_BOX_PICK = "box_pick"  # 05 처음: 상자 대기 자리의 상자를 꺼내 지그에 놓기
+STAGE_OVERVIEW = "overview"  # 05 처음: 높은 곳에서 재고 전체 보기 (주문마다 한 번)
 STAGE_HOLE = "hole"  # 05 구멍 하나
 STAGE_MANUAL_CHECK = "manual_check"  # '확인 후 계속' 뒤 손으로 끼운 구멍 확인
 STAGE_INSPECT = "inspect"  # 06 품질검사
@@ -330,6 +342,15 @@ class KittingTaskManager(Node):
             self.get_logger().warn(
                 f"cell.yaml slots 의 floor_z_m 이 null 입니다: {', '.join(missing)}. "
                 "빈 자리의 높이를 0.0 으로 둡니다 (실측 전 임시 처리)."
+            )
+        # 04 순서 계획은 box_jig 로 구멍 위치를 계산한다 (D10 4.2). 재기 전에는 0으로 계산한다
+        places = {"box_jig": self.cfg.box_jig}
+        places |= {f"box_stage.{name}": place for name, place in self.cfg.box_stage.items()}
+        unmeasured = [name for name, place in places.items() if not place.measured]
+        if unmeasured:
+            self.get_logger().warn(
+                f"cell.yaml 의 {', '.join(unmeasured)} 이(가) null 입니다. 0 으로 계산합니다 "
+                "(실측 전 임시 처리). 실물에서는 값을 채워야 주문을 시작할 수 있습니다."
             )
         # 벽 두께를 재기 전에는 상자를 집고 놓는 Goal 에 어림값 대신 0을 보낸다 (제안)
         if self.cfg.box_structure.wall_thickness_m is None:
@@ -610,7 +631,7 @@ class KittingTaskManager(Node):
         self.bb.job = None
         self.bb.data.clear()
         response.order_id = order.order_id
-        self._go(Event.ORDER_ACCEPTED)  # 전이 5: phase 4부터
+        self._go(Event.ORDER_ACCEPTED)  # 전이 5: phase 4부터. 상자는 phase 5 처음에 꺼낸다
         self.emit_info(f"주문 {order.order_id} 수락 ({order.box_type}, 구멍 {len(order.holes)}개)")
         for text in check.warnings:
             self.emit(EventLevel.WARN, text)
@@ -930,10 +951,20 @@ class KittingTaskManager(Node):
                 self._halt(code, stage)
         elif stage == STAGE_PLAN:
             if ok:
-                self.bb.order.phase = 5
+                self._start_box_pick()  # phase 5 처음: 상자 꺼내기 (D10 3.3)
+            else:
+                self._halt(code, stage)  # 208 도달 불가
+        elif stage == STAGE_BOX_PICK:
+            if ok:
+                self._record_box_pick(ResultCode.OK, "")
+                self._start_overview()
+            else:
+                self._halt(code, stage)  # 204 (K1~K3, T6), 202, 207, 208
+        elif stage == STAGE_OVERVIEW:
+            if ok:
                 self._next_hole()
             else:
-                self._halt(code, stage)  # 204 상자 문제, 208 도달 불가
+                self._halt(code, stage)
         elif stage == STAGE_HOLE:
             self._on_hole_done(ok, code)
         elif stage == STAGE_MANUAL_CHECK:
@@ -968,6 +999,52 @@ class KittingTaskManager(Node):
                 self.emit(EventLevel.WARN, f"HOME 이동 실패 ({code})", code=code)
             if after is not None:
                 after()  # 보충 대기 중 받은 버튼의 처리를 이어 간다
+
+    # ==================== 05 처음: 상자 꺼내기와 전체 보기 ====================
+    def _start_box_pick(self, start_step: str = STEP_BOX_LOCATE) -> None:
+        """상자 꺼내기를 시작한다 (phase 5 처음, 주문마다 한 번. D10 3.3 BoxPickTree).
+
+        [호출] 04 순서 계획이 끝났을 때, 상자 꺼내기에서 멈춘 뒤의 RETRY
+        [인자] start_step: STEP_BOX_LOCATE 면 처음부터, STEP_BOX_PLACE 면 지그의 상자 확인부터
+        [주의] 이 단계 동안 TaskState.current_hole 은 -1 이다 (D07 5.2).
+        """
+        order = self.bb.order
+        order.phase = 5
+        self.bb.job = None
+        self.bb.data.pop("box_case", None)
+        self._state_text = f"{order.box_type} 상자를 꺼내 지그에 놓는 중"
+        self._start(STAGE_BOX_PICK, trees.build_box_pick_tree(self, start_step))
+
+    def _start_overview(self) -> None:
+        """주문마다 한 번 하는 재고 전체 보기를 시작한다 (D10 3.3 Overview, 7.5).
+
+        [호출] 상자 꺼내기가 끝났을 때, 전체 보기에서 멈춘 뒤의 RETRY
+        """
+        self.bb.order.phase = 5
+        self.bb.job = None
+        self._state_text = "재고 전체 보기"
+        self._start(STAGE_OVERVIEW, trees.build_order_overview_tree(self))
+
+    def _record_box_pick(self, code: int, case_id: str) -> AttemptRecord:
+        """상자 꺼내기의 기록 하나를 남긴다 (D10 8.1, D07 5.2).
+
+        [호출] 상자 꺼내기가 끝났을 때(code 0), 상자 꺼내기에서 정지했을 때(그 코드)
+        [반환] 남긴 기록. 정지했을 때 관리자 버튼을 여기에 적는다
+        [주의] hole_index 는 -1, stage 는 box_pick, attempt 는 1 이다 (상자 꺼내기는
+               재시도하지 않는다). item_code 에는 상자 종류를 적는다 (제안).
+        """
+        order = self.bb.order
+        record = AttemptRecord(
+            stamp=self.now(),
+            hole_index=-1,
+            item_code=order.box_type,
+            attempt=1,
+            stage=STAGE_BOX_PICK_RECORD,
+            code=int(code),
+            case_id=case_id,
+        )
+        order.attempts.append(record)
+        return record
 
     # ==================== 05 구멍 작업 ====================
     def _next_hole(self) -> None:
@@ -1342,6 +1419,8 @@ class KittingTaskManager(Node):
             STAGE_SCAN_OVERVIEW: prompt.SIT_SCAN_HALT,
             STAGE_SCAN_SLOTS: prompt.SIT_SCAN_HALT,
             STAGE_PLAN: prompt.SIT_PLAN_HALT,
+            STAGE_BOX_PICK: prompt.SIT_BOX_HALT,
+            STAGE_OVERVIEW: prompt.SIT_OVERVIEW_HALT,
             STAGE_INSPECT: prompt.SIT_INSPECT_FAILED,
             STAGE_FINISH: prompt.SIT_FINISH_HALT,
         }.get(self._halt_stage, prompt.SIT_HOLE_HALT)
@@ -1430,7 +1509,10 @@ class KittingTaskManager(Node):
             situation = prompt.SIT_ROBOT_FAULT  # 오류가 풀릴 때까지 버튼 없음
         else:
             situation = self._normal_situation()
-        case_id = policy.case_id_for(code, self.bb.step, self.bb.last_verdict)
+        # 상자 꺼내기 중의 204는 트리가 적어 둔 사례(K1~K3, T6)로 남긴다
+        case_id = policy.case_id_for(
+            code, self.bb.step, self.bb.last_verdict, self.bb.data.get("box_case", "")
+        )
         self._halt_record = record or self._new_halt_record(code, case_id, stage)
         self._remember_halt(code, case_id, detail)
         text = self._open_halt_prompt(situation)
@@ -1451,6 +1533,9 @@ class KittingTaskManager(Node):
                06 검사 중의 정지에서 누른 버튼은 기록에 적히지 않고 이벤트로만 남는다 (제안).
         """
         order, job, step = self.bb.order, self.bb.job, self.bb.step
+        if order is not None and self._halt_stage == STAGE_BOX_PICK and not order.aborted:
+            # 상자 꺼내기 중의 정지: 구멍 번호 -1 인 기록 하나 (D10 8.1)
+            return self._record_box_pick(code, case_id)
         if order is None or job is None or step not in STEP_TO_STAGE:
             return None
         if stage not in (STAGE_HOLE, STAGE_MANUAL_CHECK, STAGE_RESUME, STAGE_HOME):
@@ -1472,10 +1557,16 @@ class KittingTaskManager(Node):
             "step": self.bb.step or self._halt_stage,
             "hole_index": job.hole_index if job else None,
             "item_name": self.cfg.products[job.item_code].name if job else "",
+            "box_type": self.bb.order.box_type if self._halt_stage == STAGE_BOX_PICK else "",
             "attempt": job.attempt if job else 0,
             "attempt_limit": policy.attempt_limit(job, self.cfg.task) if job else 0,
             "detail": detail,
         }
+        order = self.bb.order
+        if self._halt_stage == STAGE_BOX_PICK and order is not None and order.holding_box:
+            # 상자를 든 채 멈췄을 수 있다. 관리자가 내려놓아야 한다 (11/25 임현진 님 답)
+            note = "로봇이 상자를 물고 있을 수 있습니다"
+            self._halt_info["detail"] = f"{detail} — {note}" if detail else note
 
     def _open_halt_prompt(self, situation: str) -> prompt.PromptText:
         """적어 둔 재료로 문장 세 줄을 만들어 버튼 창을 연다 (D11 6.3).
@@ -1566,7 +1657,8 @@ class KittingTaskManager(Node):
 
         [반환] 처리했으면 True. 그 단계에서 뜻이 없는 버튼이거나 전이가 거부되면 False
         [순서] 1) RESET 2) 보충 완료 3) 주문이 없는 정지 (자가 점검, 재고 스캔)
-               4) 08 기록의 HOME 복귀 5) 주문 중단 6) 04 순서 계획 7) 06 품질검사
+               4) 08 기록의 HOME 복귀 5) 주문 중단 6) 04 순서 계획, 05 상자 꺼내기와
+               전체 보기 7) 06 품질검사
                8) '확인 후 계속' 뒤 확인 중 9) 05 구멍 작업
         [주의] 블록을 들고 있는지는 OrderContext.holding 으로 본다.
                TODO(C): 처리 전에 GetGripState 를 한 번 더 불러 맞춰 본다 (D10 6.3, 제안).
@@ -1642,8 +1734,26 @@ class KittingTaskManager(Node):
         if stage == STAGE_PLAN:
             if command != codes.CMD_RETRY or not self._go(Event.OP_RETRY):
                 return False
-            # GoPose(BOX_VIEW) 부터 다시
+            # PlanOrder 부터 다시 (D10 6.3)
             self._resume_then(lambda: self._start(STAGE_PLAN, trees.build_plan_tree(self)))
+            return True
+
+        # --- 6-1) 05 상자 꺼내기 중 정지: 관리자가 상자를 제자리에 놓은 뒤 누른다 (D10 6.3) ---
+        if stage == STAGE_BOX_PICK:
+            if command != codes.CMD_RETRY or not self._go(Event.OP_RETRY):
+                return False
+            # box_locate·box_pick 에서 멈췄으면 box_locate 부터, box_place 에서 멈췄으면
+            # GoPose(BOX_VIEW) 와 LocateBox 부터 다시 한다. 그리퍼는 C가 열지 않는다
+            start_step = policy.box_resume_step(self._halt_step)
+            order.holding_box = False  # 관리자가 상자를 내려놓았다고 본다
+            self._resume_then(lambda: self._start_box_pick(start_step))
+            return True
+
+        # --- 6-2) 05 처음의 전체 보기 중 정지 (제안) ---
+        if stage == STAGE_OVERVIEW:
+            if command != codes.CMD_RETRY or not self._go(Event.OP_RETRY):
+                return False
+            self._resume_then(self._start_overview)
             return True
 
         # --- 7) 06 품질검사 정지 ---
