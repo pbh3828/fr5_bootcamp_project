@@ -85,6 +85,15 @@ def test_pt5_failed_abort_motion_can_halt_again():
     assert _machine_at(S.ABORTED).go(Event.SOFT_ESTOP) == S.WAITING_OPERATOR
 
 
+def test_pt5_failed_home_return_after_done_can_halt_and_retry():
+    """PT-5: 완료 뒤 HOME 복귀가 멈추면 DONE 에서 정지하고, 재시도는 DONE 으로 돌아간다 (제안)."""
+    machine = _machine_at(S.DONE)
+    assert machine.go(Event.HALT) == S.WAITING_OPERATOR
+    assert machine.go(Event.FINISH_RETRY) == S.DONE  # RUNNING 으로 되돌리지 않는다
+    assert machine.go(Event.REPORT_PUBLISHED) == S.IDLE  # 전이 15: HOME 에 닿았다
+    assert _machine_at(S.DONE).go(Event.SOFT_ESTOP) == S.WAITING_OPERATOR
+
+
 def test_pt5_extra_transitions_are_optional():
     """PT-5: 제안 전이(재고 스캔 중 정지 등)는 allow_extra=False 면 받지 않는다."""
     for (state, event), next_state in EXTRA_TRANSITIONS.items():

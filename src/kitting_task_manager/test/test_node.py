@@ -179,25 +179,37 @@ def _scan_request(rig):
     return rig.node._on_request_scan(request, srv.RequestInventoryScan.Response()).code
 
 
-def test_idle_only_after_home_arrival(rig):
-    """보고서를 낸 뒤에도 HOME 에 닿기 전에는 IDLE 이 아니다. 닿으면 DONE 을 거쳐 IDLE 이 된다.
+def test_done_before_report_and_idle_only_after_home_arrival(rig):
+    """검사가 끝나면 DONE → 보고서 → HOME 이동 순서이고, HOME 에 닿아야 IDLE 이 된다.
 
-    IDLE 은 '주문 대기. 로봇은 HOME' 이다 (D06 3.1). HOME 이동은 RUNNING(phase 8) 안에서 한다.
+    D06 전이 14(모든 구멍 처리와 최종 검사 끝 → DONE), 15(보고서 발행 뒤 → IDLE),
+    D10 3.4 (HOME 에 도착한 뒤 IDLE). IDLE 은 '주문 대기. 로봇은 HOME' 이다 (D06 3.1).
     """
     rig.cell.action_ticks = 4  # HOME 이동이 한참 걸리게 한다
     rig.submit()
     rig.wait_report()
+
+    # 1) 보고서가 나간 때에는 이미 DONE 이다 (전이 14가 보고서보다 먼저다)
+    assert rig.state == S.DONE
+    assert rig.states.messages[-1].state == S.DONE and rig.states.messages[-1].phase == 8
     rig.tick()  # 보고서를 낸 다음 tick 에 HOME 이동이 시작된다
 
-    # 1) HOME 으로 가는 동안: RUNNING, phase 8. 새 주문과 재고파악은 받지 않는다 (403)
-    assert rig.state == S.RUNNING and rig.cell.busy["goal"].pose_name == "HOME"
+    # 2) HOME 으로 가는 동안: DONE, phase 8. 새 주문과 재고파악은 받지 않는다 (403)
+    assert rig.state == S.DONE and rig.cell.busy["goal"].pose_name == "HOME"
     assert rig.states.messages[-1].phase == 8
     assert rig.submit().code == 403
     assert _scan_request(rig) == 403
-    # 2) HOME 에 닿으면 DONE → IDLE
-    assert rig.run_until(lambda: rig.state == S.IDLE)
+    # 3) HOME 에 닿으면 IDLE. DONE 은 HOME 이동이 걸리는 동안 유지된다
+    done_ticks = 0
+    while rig.state == S.DONE and done_ticks < 100:
+        rig.tick()
+        done_ticks += 1
+    assert rig.state == S.IDLE and done_ticks >= rig.cell.action_ticks
     assert rig.cell.busy is None and rig.node._tree is None  # 더 움직이지 않는다
-    assert [m.state for m in rig.states.messages][-2:] == [S.DONE, S.IDLE]
+    states = [m.state for m in rig.states.messages]
+    assert states[-2:] == [S.DONE, S.IDLE]
+    # DONE 이 된 뒤에는 RUNNING 으로 돌아가지 않는다
+    assert S.RUNNING not in states[states.index(S.DONE) :]
     assert rig.cell.goal_names()[-1] == "go_pose:HOME"
     assert len(rig.reports.messages) == 1
 
@@ -218,9 +230,9 @@ def test_next_order_right_after_idle_is_not_rejected_by_robot(rig):
 
 
 def test_home_failure_after_report_opens_retry_prompt(rig):
-    """보고서 뒤 HOME 이동이 실패하면 RETRY 하나인 창이 열린다.
+    """보고서 뒤 HOME 이동이 실패하면 DONE 에서 정지해 RETRY 하나인 창이 열린다 (제안).
 
-    누르면 SAFE_LIFT 뒤 HOME 으로 다시 가서 IDLE 이 된다.
+    누르면 DONE 으로 돌아가 SAFE_LIFT 뒤 HOME 으로 다시 가서 IDLE 이 된다.
     """
     rig.submit()
     rig.wait_report()
@@ -231,10 +243,14 @@ def test_home_failure_after_report_opens_retry_prompt(rig):
     assert rig.state == S.WAITING_OPERATOR  # IDLE 로 넘어가지 않았다
     assert rig.press("ABORT") == 404  # 보고서가 이미 나간 주문은 중단할 수 없다
     rig.press("RETRY")
+    assert rig.state == S.DONE  # 끝난 주문이라 RUNNING 이 아니라 DONE 으로 돌아간다
     assert rig.run_until(lambda: rig.state == S.IDLE)
 
     assert rig.cell.goal_names()[-2:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
     assert len(rig.reports.messages) == 1  # 보고서를 다시 내지 않는다
+    states = [m.state for m in rig.states.messages]
+    after_done = states[states.index(S.DONE) :]
+    assert S.RUNNING not in after_done and after_done[-2:] == [S.DONE, S.IDLE]
 
 
 def test_estop_during_home_return_offers_reset_then_retry(rig):
@@ -249,8 +265,28 @@ def test_estop_during_home_return_offers_reset_then_retry(rig):
     rig.press("RESET")
     assert rig.wait_prompt().allowed == ("RETRY",)
     rig.press("RETRY")
+    assert rig.state == S.DONE
     assert rig.run_until(lambda: rig.state == S.IDLE)
     assert rig.cell.busy is None
+
+
+def test_robot_fault_during_home_return_halts_in_done(rig):
+    """DONE 에서 HOME 으로 돌아가는 동안에도 로봇 상태를 본다: 오류가 켜지면 207로 정지한다."""
+    rig.cell.action_ticks = 50  # HOME 이동이 끝나기 전에 오류가 난다
+    rig.submit()
+    rig.wait_report()
+    assert rig.run_until(lambda: rig.cell.busy is not None)
+    assert rig.state == S.DONE and rig.cell.busy["goal"].pose_name == "HOME"
+    rig.cell.status.fault = True
+    prompt = _wait_fault_prompt(rig)
+
+    assert (prompt.code, prompt.case_id) == (207, "X2")
+    assert rig.state == S.WAITING_OPERATOR and rig.cell.busy is None
+    rig.cell.clear_fault()
+    assert rig.wait_prompt().allowed == ("RETRY",)  # 오류가 풀리면 재시도 하나인 창
+    rig.press("RETRY")
+    assert rig.run_until(lambda: rig.state == S.IDLE)
+    assert len(rig.reports.messages) == 1
 
 
 def test_abort_goes_home_once_and_reports_there(rig):

@@ -15,7 +15,8 @@ cell_state.py
        /task/state 로는 발행하지 않는다.
     2) D06 표에 없는 전이를 EXTRA_TRANSITIONS 에 따로 둔다 (모두 제안):
        재고 스캔 중 정지(D10 6.1), 그 뒤 RETRY, 그 뒤 ABORT,
-       주문 중단 동작(SAFE_LIFT, NG 트레이, HOME)이 실패했을 때 ABORTED 에서 다시 정지.
+       주문 중단 동작(SAFE_LIFT, NG 트레이, HOME)이 실패했을 때 ABORTED 에서 다시 정지,
+       주문 완료 뒤 HOME 복귀가 멈췄을 때 DONE 에서 정지와 그 뒤 RETRY 로 DONE 복귀.
 ==============================================================================
 """
 
@@ -46,13 +47,14 @@ class Event(Enum):
     OP_ABORT = auto()  # 11, 18 관리자 '주문 중단' (정지 뒤, 보충 대기 중)
     OUT_OF_STOCK = auto()  # 12 3xx 자리가 빔
     OP_RESTOCK_DONE = auto()  # 13 관리자 '보충 완료'
-    ORDER_FINISHED = auto()  # 14 모든 구멍 처리와 최종 검사, 08 기록(보고서, HOME 복귀) 끝
-    REPORT_PUBLISHED = auto()  # 15 보고서 발행 뒤. 이때 로봇은 HOME 에 있다
+    ORDER_FINISHED = auto()  # 14 모든 구멍 처리와 최종 검사 끝. 이 뒤에 보고서를 낸다
+    REPORT_PUBLISHED = auto()  # 15 보고서 발행 뒤 로봇이 HOME 에 닿았을 때 (D10 3.4)
     SOFT_ESTOP = auto()  # 16 화면 E-STOP (RobotStatus.soft_estop = true)
     OP_RESET = auto()  # 17 관리자 '정지 해제'
     # --- 아래는 D06 표에 없는 제안 전이에만 쓰는 사건 (D10 6.1) ---
     SCAN_RETRY = auto()  # 재고 스캔·자가 점검 정지 뒤 '재시도'
     SCAN_ABORT = auto()  # 재고 스캔 정지 뒤 '주문 중단' (= IDLE로 돌아감)
+    FINISH_RETRY = auto()  # 주문 완료 뒤 HOME 복귀가 멈춘 뒤 '재시도' (= DONE 으로 돌아감)
 
 
 S = TaskStateValue  # 아래 표를 짧게 쓰기 위한 별명
@@ -95,6 +97,13 @@ EXTRA_TRANSITIONS: dict[tuple[int, Event], int] = {
     # 창의 버튼은 주문 중단 하나이고, 누르면 전이 11로 그 동작을 다시 한다
     (S.ABORTED, Event.HALT): S.WAITING_OPERATOR,
     (S.ABORTED, Event.SOFT_ESTOP): S.WAITING_OPERATOR,
+    # 주문을 완료하고 보고서를 낸 뒤의 HOME 복귀가 실패하거나 화면 E-STOP 으로 멈췄을 때:
+    # 버튼 창을 연다. 이 전이가 없으면 DONE 에서 창 없이 멈춘 채 남고 IDLE 로 가지 못한다.
+    # 창의 버튼은 재시도 하나다. 누르면 DONE 으로 돌아가 HOME 복귀를 다시 하고,
+    # 닿으면 전이 15로 IDLE 이 된다. 주문은 이미 끝났으므로 RUNNING 으로 되돌리지 않는다
+    (S.DONE, Event.HALT): S.WAITING_OPERATOR,
+    (S.DONE, Event.SOFT_ESTOP): S.WAITING_OPERATOR,
+    (S.WAITING_OPERATOR, Event.FINISH_RETRY): S.DONE,
 }
 
 
