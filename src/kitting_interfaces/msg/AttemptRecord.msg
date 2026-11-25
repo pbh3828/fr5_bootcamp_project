@@ -14,7 +14,7 @@
 # 시도가 끝난 시각 (ROS 시간)
 builtin_interfaces/Time stamp
 
-# 구멍 번호. 0부터 센다
+# 구멍 번호. 0부터 센다. 상자 꺼내기(box_pick)는 -1 (제안)
 int8 hole_index
 
 # 품목 코드. 예: 1x2_purple
@@ -23,8 +23,8 @@ string item_code
 # 시도 번호. 1부터 센다. 06 품질검사 기록에서는 검사 횟수(kit_inspections)를 쓴다
 uint8 attempt
 
-# 단계. 다음 다섯 중 하나이다 (HoleTree 단계에서 바꾸는 표는 D10 8.1).
-#   detect, pick, transit_check, place, inspect
+# 단계. 다음 여섯 중 하나이다 (HoleTree 단계에서 바꾸는 표는 D10 8.1).
+#   box_pick (상자 꺼내기, hole_index -1, 제안), detect, pick, transit_check, place, inspect
 string stage
 
 # 결과 코드 (ResultCode.msg의 상수 값). 성공한 시도는 0
