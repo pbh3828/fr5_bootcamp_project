@@ -70,7 +70,7 @@ class Product:
     #: "1x1" | "1x2" | "2x2"
     size: str
     color: str
-    #: 화면과 보고서에 보일 이름. 예: "1x2 보라"
+    #: 기록과 보고서에 쓰는 품목 이름. 예: "1x2 보라" (D10 9.1)
     name: str
     #: 이 품목을 두는 보관 자리 (S1~S9). 품목 하나에 자리 하나 (FR-201)
     slot_id: str
@@ -84,6 +84,20 @@ class Product:
     stack_height_m: float
     #: 잡는 폭 (m). YAML은 grip_width_mm (모두 25)
     grip_width_m: float
+    #: 화면에 보이는 상품 이름. 예: "저염 햄" (D10 9.1, 7.4). YAML에 없으면 name 과 같다 (제안)
+    display_name: str = ""
+
+    @property  # @property: 괄호 없이 product.label 처럼 읽게 해 준다.
+    def label(self) -> str:
+        """문장에 쓰는 품목 표기: "저염 햄 1x2 보라" (상품 이름과 품목 이름, D11 6절 그림).
+
+        [반환] display_name 이 없거나 name 과 같으면 name 만 (제안)
+        [주의] 크기는 products.yaml 의 name 그대로 1x2, 2x2 로 적는다. 2×1, 4×1 은 화면이
+               품목 목록에 쓰는 표기다 (D11 4.1). C의 문장은 D10 7.4의 예처럼 1x1 꼴이다 (제안)
+        """
+        if not self.display_name or self.display_name == self.name:
+            return self.name
+        return f"{self.display_name} {self.name}"
 
 
 @dataclass(frozen=True)
@@ -346,6 +360,8 @@ def parse_products(data: Mapping[str, Any]) -> dict[str, Product]:
             critical_at=int(_need(row, "critical_at", where)),
             stack_height_m=mm_to_m(_need(row, "stack_height_mm", where)),
             grip_width_m=mm_to_m(_need(row, "grip_width_mm", where)),
+            # display_name 이 없는 품목은 name 을 쓴다 (제안)
+            display_name=str(row.get("display_name") or _need(row, "name", where)),
         )
     return products
 

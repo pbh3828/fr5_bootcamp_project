@@ -230,8 +230,9 @@ def test_pt7_open_with_explicit_buttons():
     text = prompt.build_text(
         situation=prompt.SIT_INSPECT_FAILED, code=210, case_id="X4", allowed=("RETRY", "ABORT")
     )
-    assert "[재시도]" in text.todo and "[주문 중단]" in text.todo
-    assert "[확인 후 계속]" not in text.todo
+    # 정지 해제 뒤의 창: 그 창의 버튼 설명만 나오고, [정지 해제] 안내는 나오지 않는다
+    assert "[재시도] 한 번 더 고치고 검사" in text.todo
+    assert "[확인 후 계속]" not in text.todo and "[정지 해제]" not in text.todo
 
 
 def test_pt7_abort_failed_prompt_has_abort_only():
@@ -267,28 +268,33 @@ def test_prompt_text_has_three_lines_for_hole_halt():
         case_id="T3",
         step="transit_check",
         hole_index=4,
-        item_name="1x1 주황",
+        item_name="야채 참치 1x1 주황",
         attempt=2,
         attempt_limit=3,
     )
     lines = text.window.split("\n")
-    assert len(lines) == 3
-    assert lines[0] == "구멍 4 · 1x1 주황 · 단계 이송 확인(transit_check) · 시도 2/3"
-    assert lines[1].startswith("원인: ") and "(T3, 203 DROPPED_UNKNOWN)" in lines[1]
-    # 셋째 줄에는 그 창의 버튼이 모두 화면 이름으로 나온다
-    for label in ("재시도", "다음으로 건너뛰기", "확인 후 계속", "주문 중단"):
-        assert f"[{label}]" in lines[2]
+    # D11 6.3의 보기와 같은 꼴이다
+    assert lines == [
+        "구멍 4 (야채 참치 1x1 주황) · 이송 중 확인 · 시도 2/3",
+        "원인: 블록을 놓쳤고 떨어진 위치를 모릅니다. (T3, 203)",
+        "할 일: 떨어진 블록을 찾아 치운 뒤 버튼을 누르세요.",
+    ]
     assert text.line == f"{lines[0]} — {lines[1]}"
 
 
 def test_prompt_text_names_only_buttons_of_that_prompt():
     """셋째 줄은 그 상황의 버튼만 말한다. 버튼이 없는 창은 해제 방법만 말한다."""
     restock = prompt.build_text(
-        situation=prompt.SIT_RESTOCK, code=301, case_id="P1", step="observe_slot", detail="자리 S7"
+        situation=prompt.SIT_RESTOCK,
+        code=301,
+        case_id="P1",
+        step="observe_slot",
+        item_name="저염 햄 1x2 보라",
+        slot_id="S7",
     )
     assert "[보충 완료]" in restock.todo and "[주문 중단]" in restock.todo
     assert "[재시도]" not in restock.todo
-    assert restock.cause.endswith("— 자리 S7")
+    assert restock.cause == "원인: 저염 햄 1x2 보라 자리(S7)가 비었습니다. (P1, 301)"
 
     fault = prompt.build_text(situation=prompt.SIT_ROBOT_FAULT, code=207, case_id="X2")
     assert "[" not in fault.todo and "티칭 펜던트" in fault.todo
@@ -300,10 +306,10 @@ def test_prompt_text_names_only_buttons_of_that_prompt():
 def test_prompt_text_without_hole_and_with_unknown_code():
     """구멍이 없는 정지는 단계만 적고, 표에 없는 코드도 문장이 만들어진다."""
     text = prompt.build_text(situation=prompt.SIT_SELF_CHECK_FAILED, code=211, step="self_check")
-    assert text.where == "단계 자가 점검(self_check)"
-    assert "(211 CALIBRATION_ERROR)" in text.cause
+    assert text.where == "자가 점검"
+    assert text.cause.endswith("(211)") and "[재시도]" in text.todo
     unknown = prompt.build_text(situation=prompt.SIT_HOLE_HALT, code=999)
-    assert unknown.where == "셀" and "999 UNKNOWN" in unknown.cause
+    assert unknown.where == "셀" and unknown.cause == "원인: 모르는 결과 코드입니다. (999)"
 
 
 def test_prompt_text_covers_every_halt_code():
@@ -509,7 +515,110 @@ def test_box_halt_prompt_text():
     text = prompt.build_text(
         situation=prompt.SIT_BOX_HALT, code=204, case_id="K1", step="box_locate", box_type="BASIC"
     )
-    assert text.where == "BASIC 상자 · 단계 상자 확인 (상자 대기 자리)(box_locate)"
-    assert "(K1, 204 BOX_PROBLEM)" in text.cause
+    assert text.where == "BASIC 상자 · 상자 확인 (상자 대기 자리)"
+    assert "BASIC 상자를 찾지 못했거나(K1)" in text.cause and text.cause.endswith("(K1, 204)")
+    assert "빈 BASIC 상자를 상자 대기 자리에 바르게 놓고" in text.todo
     assert "상자를 손으로 받친 다음 티칭 펜던트로 그리퍼를 열어" in text.todo
-    assert "[재시도]" in text.todo and "[주문 중단]" in text.todo and "건너뛰기" not in text.todo
+    assert "[재시도]" in text.todo and "건너뛰기" not in text.todo
+    # 지그에서 확인이 틀린 T6은 상자를 지그에 바르게 놓으라고 안내한다
+    jig = prompt.build_text(
+        situation=prompt.SIT_BOX_HALT, code=204, case_id="T6", step="box_place", box_type="BASIC"
+    )
+    assert jig.cause == "원인: 지그 위 상자가 없거나 어긋났거나 종류가 다릅니다. (T6, 204)"
+    assert "상자를 지그에 바르게 놓은 뒤 [재시도]를 누르세요." in jig.todo
+
+
+# ---------------- 창 문장: D11 6.3 표의 줄마다 ----------------
+def _text(situation, code, case_id="", **kwargs):
+    return prompt.build_text(situation=situation, code=code, case_id=case_id, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kwargs, cause, todo",
+    [
+        (  # P2
+            dict(situation=prompt.SIT_HOLE_HALT, code=201, case_id="P2", slot_id="S3"),
+            "S3 자리에 다른 품목이 놓여 있습니다.",
+            "자리를 바르게 채운 뒤 [재시도]를 누르세요.",
+        ),
+        (  # 1xx 시도 소진
+            dict(situation=prompt.SIT_HOLE_HALT, code=103, case_id="P5", attempt=3),
+            "빈손으로 3번 시도했지만 실패했습니다.",
+            "블록과 자리를 확인한 뒤 버튼을 고르세요.",
+        ),
+        (  # 끼운 뒤 빈 구멍
+            dict(situation=prompt.SIT_HOLE_HALT, code=203, step="post_insert_check"),
+            "끼운 뒤 확인에서 구멍이 비어 있고, 떨어진 블록을 찾지 못했습니다.",
+            "구멍과 주변을 확인한 뒤 버튼을 누르세요.",
+        ),
+        (  # Q5
+            dict(situation=prompt.SIT_INSPECT_FAILED, code=205, case_id="Q5"),
+            "상자 위에 집을 수 없는 블록이 있습니다.",
+            "블록을 치운 뒤 [재시도]를 누르세요.",
+        ),
+        (  # X1
+            dict(situation=prompt.SIT_HOLE_HALT, code=206, case_id="X1"),
+            "노드나 장치가 응답하지 않습니다.",
+            "노드와 카메라·그리퍼 연결을 확인한 뒤 [재시도]를 누르세요.",
+        ),
+        (  # X2
+            dict(situation=prompt.SIT_HOLE_HALT, code=207, case_id="X2"),
+            "로봇이 멈췄습니다(비상정지, 충돌 감지 또는 로봇 오류).",
+            "원인을 없애고 티칭 펜던트에서 오류를 해제한 뒤 버튼을 누르세요.",
+        ),
+        (  # X3
+            dict(situation=prompt.SIT_HOLE_HALT, code=208, case_id="X3"),
+            "로봇이 목표 자세로 움직이지 못했습니다.",
+            "로봇 주변에 걸리는 것이 없는지 확인한 뒤 [재시도]를 누르세요.",
+        ),
+        (  # 06 검사 3번 불합격
+            dict(situation=prompt.SIT_INSPECT_FAILED, code=108, case_id="Q1", inspections=3),
+            "품질검사를 3번 했지만 통과하지 못했습니다.",
+            "상자를 확인하고 [재시도]나 [확인 후 계속]을 누르세요.",
+        ),
+        (  # X4
+            dict(situation=prompt.SIT_SOFT_ESTOP, code=210, case_id="X4"),
+            "화면에서 E-STOP을 눌러 로봇을 멈췄습니다.",
+            "로봇 주변을 확인한 뒤 [정지 해제]를 누르세요.",
+        ),
+    ],
+)
+def test_prompt_sentences_follow_d11_table(kwargs, cause, todo):
+    """원인과 할 일 문장이 D11 6.3 표의 문장이다."""
+    text = prompt.build_text(**kwargs)
+    assert cause in text.cause and todo in text.todo
+
+
+def test_prompt_step_labels_follow_d11():
+    """단계의 화면 말이 D11 5.2 표와 같다. 새 단계도 이름이 있다."""
+    labels = prompt.STEP_LABELS
+    assert labels["observe_slot"] == "보관 자리 관찰"
+    assert labels["reobserve"] == "자리 다시 보기"
+    assert labels["transit_check"] == "이송 중 확인"
+    assert labels["post_insert_check"] == "끼운 뒤 확인"
+    assert labels["reinsert"] == "떨어진 블록 다시 끼우기"
+    assert labels["box_pick"] == "상자 꺼내기" and labels["overview"] == "재고 전체 보기"
+
+
+# ---------------- 상품 이름 (D10 7.4, 9.1) ----------------
+def test_product_display_name_and_labels(cfg):
+    """products.yaml 의 display_name 을 읽고, 문장에는 상품 이름과 품목 이름을 함께 쓴다."""
+    from dataclasses import replace
+
+    from kitting_task_manager.inventory import stock_name
+
+    orange = cfg.products["1x1_orange"]
+    assert (orange.display_name, orange.name) == ("야채 참치", "1x1 주황")
+    assert orange.label == "야채 참치 1x1 주황"
+    assert stock_name(orange) == "야채 참치 (1x1 주황, S3)"
+    # display_name 이 없는 품목은 name 만 쓴다 (제안)
+    plain = replace(orange, display_name="")
+    assert plain.label == "1x1 주황" and stock_name(plain) == "1x1 주황 (S3)"
+
+
+def test_stock_warning_text_uses_display_name(cfg):
+    """재고 경고 문장: "야채 참치 (1x1 주황, S3) 남은 개수 1/4" (D10 7.4)."""
+    table = InventoryTable(cfg.products)
+    table.observe("S3", count=2, top_height_m=0.025, source=SOURCE_SCAN, now=1.0)
+    notices = table.minus_one("S3", count_after=1, top_height_m=0.025, now=2.0)
+    assert notices[0].text == "야채 참치 (1x1 주황, S3) 남은 개수 1/4"

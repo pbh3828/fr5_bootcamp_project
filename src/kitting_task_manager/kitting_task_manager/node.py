@@ -1082,7 +1082,7 @@ class KittingTaskManager(Node):
         self.bb.last_verdict = None
         self._pre_count = len(pre_actions)
         product = self.cfg.products[job.item_code]
-        self._state_text = f"구멍 {job.hole_index}: {product.name} (시도 {job.attempt})"
+        self._state_text = f"구멍 {job.hole_index} ({product.label}) · 시도 {job.attempt}"
         self.get_logger().info(
             f"구멍 {job.hole_index} 시작: {job.item_code} ← 자리 {job.slot_id}, "
             f"단계 {start_step}, 시도 {job.attempt}/{policy.attempt_limit(job, self.cfg.task)}"
@@ -1266,7 +1266,7 @@ class KittingTaskManager(Node):
             extra_count = len(self.bb.data.get("extra_block_flags", ()))
             if extra_count:
                 notes.append(f"포장 위 남는 블록 {extra_count}개")
-            detail = "불합격: " + ", ".join(notes) if notes else ""
+            detail = "불합격: " + ", ".join(notes) + "." if notes else ""
             self._halt(plan.halt_code, STAGE_INSPECT, detail, record=halt_record)
         else:
             self._start_recovery(plan)
@@ -1550,13 +1550,17 @@ class KittingTaskManager(Node):
         job = self.bb.job
         if not detail and code == ResultCode.MOTION_FAILED and self._halt_stage == STAGE_PLAN:
             # CheckReach 가 알려 준, 닿지 않는 목표와 사유 (D09 7.2)
-            detail = "; ".join(self.bb.data.get("unreachable", []))
+            unreachable = self.bb.data.get("unreachable", [])
+            detail = "닿지 않는 목표: " + "; ".join(unreachable) + "." if unreachable else ""
         self._halt_info = {
             "code": int(code),
             "case_id": case_id,
             "step": self.bb.step or self._halt_stage,
             "hole_index": job.hole_index if job else None,
-            "item_name": self.cfg.products[job.item_code].name if job else "",
+            # 품목은 상품 이름과 품목 이름을 함께 적는다. 예: "저염 햄 1x2 보라" (D11 6.3)
+            "item_name": self.cfg.products[job.item_code].label if job else "",
+            "slot_id": job.slot_id if job else "",
+            "inspections": self.bb.order.kit_inspections if self.bb.order else 0,
             "box_type": self.bb.order.box_type if self._halt_stage == STAGE_BOX_PICK else "",
             "attempt": job.attempt if job else 0,
             "attempt_limit": policy.attempt_limit(job, self.cfg.task) if job else 0,
@@ -1566,7 +1570,7 @@ class KittingTaskManager(Node):
         if self._halt_stage == STAGE_BOX_PICK and order is not None and order.holding_box:
             # 상자를 든 채 멈췄을 수 있다. 관리자가 내려놓아야 한다 (11/25 임현진 님 답)
             note = "로봇이 상자를 물고 있을 수 있습니다"
-            self._halt_info["detail"] = f"{detail} — {note}" if detail else note
+            self._halt_info["detail"] = f"{detail} {note}." if detail else f"{note}."
 
     def _open_halt_prompt(self, situation: str) -> prompt.PromptText:
         """적어 둔 재료로 문장 세 줄을 만들어 버튼 창을 연다 (D11 6.3).
@@ -1604,8 +1608,8 @@ class KittingTaskManager(Node):
         self._halt_record = record
         if not self._go(Event.OUT_OF_STOCK):
             return
-        # 창에는 빈 자리 번호와, 채울 수 없을 때 주문을 끝내는 방법([주문 중단])을 함께 보인다
-        self._remember_halt(code, case_id, detail=f"채울 자리 {job.slot_id}")
+        # 창에는 품목과 빈 자리 번호, 채울 수 없을 때 주문을 끝내는 방법([주문 중단])을 함께 보인다
+        self._remember_halt(code, case_id)  # 원인 문장이 품목과 빈 자리 번호를 적는다
         text = self._open_halt_prompt(prompt.SIT_RESTOCK)
         self._state_text = text.line
         self.emit(EventLevel.HALT, text.line, code=code, case_id=case_id)

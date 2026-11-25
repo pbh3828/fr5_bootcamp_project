@@ -39,6 +39,7 @@ STEP_TO_STAGE = {
     "observe_slot": STAGE_DETECT,
     "pick": STAGE_PICK,
     "reobserve": STAGE_PICK,
+    "reinsert": STAGE_PICK,  # 떨어진 블록 다시 집기 (D10 8.1)
     "transit_check": STAGE_TRANSIT_CHECK,
     "place": STAGE_PLACE,
     "post_insert_check": STAGE_INSPECT,

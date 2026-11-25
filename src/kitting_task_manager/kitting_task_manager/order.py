@@ -53,6 +53,9 @@ STEP_REOBSERVE = "reobserve"  # DetectBlock → 재고 갱신
 STEP_TRANSIT_CHECK = "transit_check"  # GoPose(TRANSIT|WEBCAM_CHECK) → 검사 지점 ②
 STEP_PLACE = "place"  # Place(TARGET_HOLE) → 검사 지점 ③
 STEP_POST_INSERT_CHECK = "post_insert_check"  # GoPose(BOX_VIEW) → InspectBox([그 구멍])
+#: 끼운 직후 확인에서 구멍이 비었을 때, 상자 위에 떨어진 블록을 다시 집는 단계 (D10 3.3).
+#: Pick(SOURCE_POSE). 이어서 place 로 같은 구멍에 끼운다
+STEP_REINSERT = "reinsert"
 #: 06 품질검사 (구멍 트리 밖, OrderTree의 Inspect 단계)
 STEP_INSPECT = "inspect"
 #: '확인 후 계속' 뒤 손으로 끼운 구멍을 로봇이 확인하는 단계 (구멍 트리 밖, D06 전이 10)

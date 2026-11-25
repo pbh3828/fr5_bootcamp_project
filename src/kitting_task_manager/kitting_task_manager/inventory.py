@@ -33,6 +33,17 @@ from kitting_task_manager.config import Product
 
 
 # ---------------- 수준 계산 (D10 7.2) ----------------
+def stock_name(product: Product) -> str:
+    """재고 문장에 쓰는 품목 표기를 만든다 (D10 7.4).
+
+    [반환] "야채 참치 (1x1 주황, S3)": 상품 이름 (품목 이름, 자리).
+           display_name 이 없거나 name 과 같으면 "1x1 주황 (S3)" (제안)
+    """
+    if not product.display_name or product.display_name == product.name:
+        return f"{product.name} ({product.slot_id})"
+    return f"{product.display_name} ({product.name}, {product.slot_id})"
+
+
 def level_for(count: int, warn_at: int, critical_at: int) -> StockLevel:
     """개수에서 경고 단계를 정한다 (개수 기준, 11/23 확정).
 
@@ -83,7 +94,7 @@ class StockNotice:
 
     #: EventLevel.WARN 또는 CRITICAL
     level: int
-    #: 예: "1x2 보라 (S7) 남은 개수 1/4" (FR-203: 메시지마다 남은 개수)
+    #: 예: "야채 참치 (1x1 주황, S3) 남은 개수 1/4" (D10 7.4, FR-203: 메시지마다 남은 개수)
     text: str
     #: 그 품목이 위험 단계에 처음 들어설 때만 True (D07 5.2, 11/18 확정)
     popup: bool
@@ -175,7 +186,7 @@ class InventoryTable:
             notices.append(
                 StockNotice(
                     int(EventLevel.WARN),
-                    f"{product.name} ({slot_id}) 개수 {count}가 최대 {product.capacity}를 넘습니다",
+                    f"{stock_name(product)} 개수 {count}가 최대 {product.capacity}를 넘습니다",
                     False,
                     slot_id,
                 )
@@ -252,7 +263,7 @@ class InventoryTable:
         if new_level == old_level:
             return []
         product = self._product_of_slot[rec.slot_id]
-        text = f"{product.name} ({rec.slot_id}) 남은 개수 {rec.count}/{rec.capacity}"
+        text = f"{stock_name(product)} 남은 개수 {rec.count}/{rec.capacity}"
         if new_level == StockLevel.WARN:
             return [StockNotice(int(EventLevel.WARN), text, False, rec.slot_id)]
         if new_level in danger:

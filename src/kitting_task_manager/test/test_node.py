@@ -187,7 +187,11 @@ def test_box_pick_failure_halts_with_204_and_case(rig, setup, case_id):
     prompt = rig.wait_prompt()
 
     assert (prompt.code, prompt.case_id, prompt.allowed) == (204, case_id, ("RETRY", "ABORT"))
-    assert "BASIC 상자" in prompt.text and "티칭 펜던트로 그리퍼를 열어" in prompt.text
+    assert prompt.text.startswith("BASIC 상자 · ")
+    if case_id == "T6":
+        assert "상자를 지그에 바르게 놓은 뒤 [재시도]를 누르세요." in prompt.text
+    else:
+        assert "티칭 펜던트로 그리퍼를 열어" in prompt.text
     assert rig.state == S.WAITING_OPERATOR
     picks = [name for name, _, _ in rig.cell.goals if name == "box_pick"]
     assert len(picks) <= 1  # 다시 시도하지 않았다
@@ -913,6 +917,21 @@ def test_retry_after_reinsert_attempts_used_up_picks_the_dropped_block_again(rig
     report = rig.reports.messages[-1]
     assert report.result == msg.OrderReport.COMPLETE
     assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 4  # 3 + RETRY 1번
+
+
+def test_reinsert_step_is_published_while_picking_the_dropped_block(rig):
+    """떨어진 블록을 다시 집는 동안 /task/state 의 step 은 reinsert 다 (D10 3.3, D11 5.2).
+
+    그 정지 없이 끝난 주문에서도 기록의 stage 는 pick, place, inspect 뿐이다 (D10 8.1).
+    """
+    rig.cell.drops_after_place = 1  # 구멍 0: 처음 끼운 블록이 한 번 빠진다
+    rig.submit()
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE and len(_pose_picks(rig)) == 1
+    seen = [m for m in rig.states.messages if m.step == "reinsert"]
+    assert seen and {(m.phase, m.current_hole) for m in seen} == {(5, 0)}
+    assert "reinsert" not in {a.stage for a in report.attempts}
 
 
 def test_retry_after_reinsert_attempts_used_up_stops_again_if_it_still_drops(rig):

@@ -93,6 +93,7 @@ from kitting_task_manager.order import (
     STEP_PICK,
     STEP_PLACE,
     STEP_POST_INSERT_CHECK,
+    STEP_REINSERT,
     STEP_REOBSERVE,
     STEP_TRANSIT_CHECK,
     HoleJob,
@@ -861,7 +862,8 @@ def _pre_action(node: Any, job: HoleJob, action: str) -> Any:
             goal.item_code = job.item_code
             goal.top_pose = bb.data["extra_block_pose"]
 
-        return _pick(node, "Pick(SOURCE_POSE)", fill_pose)
+        # 떨어진 블록을 다시 집는 동안의 단계 이름은 reinsert 다 (D10 3.3, D11 5.2)
+        return _pick(node, "Pick(SOURCE_POSE)", fill_pose, step=STEP_REINSERT)
     raise ValueError(f"모르는 재시도 전 동작: {action}")
 
 
