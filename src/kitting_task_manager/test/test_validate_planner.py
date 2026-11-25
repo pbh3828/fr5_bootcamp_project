@@ -16,25 +16,25 @@ from kitting_task_manager.validate import validate_order
 #: D10 4.1 표의 PREMIUM 주문 예 (구멍 번호, 품목)
 PREMIUM_ITEMS = [
     (0, "2x2_red"),
-    (1, "1x2_purple"),
+    (1, "2x2_green"),
     (2, "1x2_yellow"),
-    (3, "2x2_green"),
+    (3, "1x2_purple"),
     (4, "1x2_orange"),
-    (5, "1x1_yellow"),
-    (6, "1x1_purple"),
-    (7, "1x2_purple"),
+    (5, "1x2_purple"),
+    (6, "1x1_yellow"),
+    (7, "1x1_purple"),
     (8, "1x1_orange"),
 ]
 
-#: BASIC 주문 예: 2x2 1 + 1x1 6 + 1x2 2 (boxes.yaml BASIC 구멍 표)
+#: BASIC 주문 예: 2x2 1 + 1x2 2 + 1x1 6 (boxes.yaml BASIC 구멍 표, 2x2 쪽부터)
 BASIC_ITEMS = [
     (0, "2x2_blue"),
-    (1, "1x1_yellow"),
-    (2, "1x1_purple"),
-    (3, "1x2_yellow"),
-    (4, "1x1_orange"),
-    (5, "1x1_yellow"),
-    (6, "1x2_orange"),
+    (1, "1x2_yellow"),
+    (2, "1x2_orange"),
+    (3, "1x1_yellow"),
+    (4, "1x1_purple"),
+    (5, "1x1_orange"),
+    (6, "1x1_yellow"),
     (7, "1x1_purple"),
     (8, "1x1_orange"),
 ]
@@ -97,7 +97,7 @@ def test_pt1_accept_with_shortage_warning(cfg):
     assert result.code == ResultCode.OK
     assert len(result.warnings) == 1
     assert len(result.holes) == 9
-    assert result.holes[1].slot_id == "S7"  # 1x2_purple 의 자리
+    assert result.holes[3].slot_id == "S7"  # 1x2_purple 의 자리
 
 
 # ---------------- PT-2 순서 계획 (D10 4.1) ----------------
@@ -106,7 +106,7 @@ def test_pt2_premium_order_follows_hole_index(cfg):
     jobs = plan_order(_check(cfg, PREMIUM_ITEMS).holes)
     assert [j.hole_index for j in jobs] == list(range(9))
     assert [j.rank for j in jobs] == list(range(9))
-    assert [j.slot_id for j in jobs] == ["S4", "S7", "S6", "S9", "S8", "S1", "S2", "S7", "S3"]
+    assert [j.slot_id for j in jobs] == ["S4", "S9", "S6", "S7", "S8", "S7", "S1", "S2", "S3"]
     assert order_text(jobs) == "순서: 구멍 0, 1, 2, 3, 4, 5, 6, 7, 8"
 
 

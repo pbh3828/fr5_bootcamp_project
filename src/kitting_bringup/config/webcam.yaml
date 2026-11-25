@@ -1,6 +1,6 @@
 # ==============================================================================
 # webcam.yaml
-# 고정 웹캠(Logitech C920)의 촬영 설정과, 이송 중 든 블록을 확인하는 판단 영역(ROI)·
+# 고정 웹캠(Logitech C922 Pro Stream)의 촬영 설정과, 이송 중 든 블록을 확인하는 판단 영역(ROI)·
 # 색 범위·기준값을 정한다.
 #
 # 주로 고치는 파트(문의처): D (박봉현)
@@ -17,7 +17,7 @@
 #              4) 노드는 시작할 때 한 번 읽는다. 바꾼 값은 노드를 다시 켜야 반영된다.
 #              5) 웹캠을 옮기거나 WEBCAM_CHECK 자세(cell.yaml, B)를 바꾸면 held_block_check 의
 #                 roi_px 와 넓이 기준을 다시 잰다 (D12 7.4).
-# [근거] D06 6절 (webcam.yaml: 판단 영역, 색 범위), D12 7.4 (C920, 설치 조건),
+# [근거] D06 6절 (webcam.yaml: 판단 영역, 색 범위), D12 7.4 (C922 Pro Stream, 설치 조건),
 #        D07 4절·6.2 (/webcam/image_raw, /webcam/check_held_block), D08 4.1 (색 범위 시작값),
 #        D11 2.3 (화면 영상 640×360 이하, 초당 10장 이하)
 # [주의] 이송 확인은 M3까지 끈다 (task.yaml use_webcam: false, 11/23 확정). 그동안
@@ -29,13 +29,13 @@
 # ---------------- 촬영 (D12 7.4, D11 2.3) ----------------
 camera:
   # 장치. 숫자면 /dev/video<숫자>, 글자면 장치 경로 그대로 쓴다.
-  # 예: 0 또는 "/dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_XXXX-video-index0"
+  # 예: 0 또는 "/dev/v4l/by-id/usb-046d_C922_Pro_Stream_Webcam_XXXX-video-index0"
   # default: 0
   # [실측 필요] 운영 PC에 D435 와 함께 꽂으면 번호가 바뀔 수 있다. `v4l2-ctl --list-devices`
   #             로 확인해 by-id 경로로 적는 것을 권한다 (담당 D)
   device: 0
 
-  # 받는 영상 크기 (픽셀). C920 이 지원하는 크기여야 한다 (640×360, 1280×720, 1920×1080 등).
+  # 받는 영상 크기 (픽셀). C922 Pro Stream 이 지원하는 크기여야 한다 (640×360, 1280×720, 1920×1080 등).
   # default: 640 × 360. 화면이 640×360 이하로 받으므로(D11 2.3) 그 크기로 찍어 PC 부담을
   # 줄인다 (제안). 색 판정이 불안하면 1280×720 으로 올리고 roi_px 를 다시 잰다.
   width_px: 640
@@ -45,7 +45,7 @@ camera:
   # 화면은 초당 10장 이하로 받는다 (D11 2.3)
   fps: 10
 
-  # 카메라에서 받는 압축 형식. C920 은 MJPG 여야 큰 화면에서도 fps 가 나온다. default: "MJPG"
+  # 카메라에서 받는 압축 형식. C922 Pro Stream 은 MJPG 여야 큰 화면에서도 fps 가 나온다. default: "MJPG"
   fourcc: "MJPG"
 
   # 발행하는 영상의 header.frame_id. default: "webcam" (TF 에는 쓰지 않는다)
@@ -58,15 +58,15 @@ camera:
   auto_exposure: false
   auto_white_balance: false
 
-  # 고정 초점 값. C920 은 0(먼 곳) ~ 250(가까운 곳), 5 단위. null 이면 건드리지 않는다.
+  # 고정 초점 값. C922 Pro Stream 은 0(먼 곳) ~ 250(가까운 곳), 5 단위. null 이면 건드리지 않는다.
   # [실측 필요] 설치한 뒤 작업대와 WEBCAM_CHECK 지점이 또렷한 값을 찾는다 (담당 D)
   focus: null
 
-  # 고정 노출 값 (V4L2 exposure_absolute, 100 µs 단위). C920 은 3 ~ 2047. null 이면 그대로.
+  # 고정 노출 값 (V4L2 exposure_absolute, 100 µs 단위). C922 Pro Stream 은 3 ~ 2047. null 이면 그대로.
   # [실측 필요] 셀 조명에서 블록 색이 날아가지 않는 값을 찾는다. 조명을 바꾸면 다시 잰다
   exposure: null
 
-  # 고정 화이트밸런스 색온도 (K). C920 은 2000 ~ 6500. null 이면 그대로.
+  # 고정 화이트밸런스 색온도 (K). C922 Pro Stream 은 2000 ~ 6500. null 이면 그대로.
   # [실측 필요] 셀 조명에서 흰 종이가 흰색으로 보이는 값을 찾는다
   white_balance_k: null
 

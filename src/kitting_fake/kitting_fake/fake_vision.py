@@ -258,7 +258,7 @@ class FakeVision(FakeNodeBase):
                 target = HoleTarget()
                 target.hole_index = hole.hole_index
                 target.hole_size = hole.hole_size
-                # 상자 좌표(윗판 마커 원점)의 구멍 위치를 base_link로 돌려 옮긴다.
+                # 상자 좌표(상자 안 마커 원점)의 구멍 위치를 base_link로 돌려 옮긴다.
                 x = origin_x + cos_yaw * hole.x_m - sin_yaw * hole.y_m
                 y = origin_y + sin_yaw * hole.x_m + cos_yaw * hole.y_m
                 target.pose = _pose(x, y, origin_z)

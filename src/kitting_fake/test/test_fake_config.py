@@ -61,14 +61,45 @@ def test_boxes_units_and_order():
     assert basic.marker_id == 10
     assert [h.hole_index for h in basic.holes] == list(range(9))
     assert basic.hole(0).hole_size == "2x2"
-    assert basic.hole(0).x_m == pytest.approx(-0.165)
-    assert basic.hole(0).y_m == pytest.approx(-0.0865)
-    assert basic.hole(0).depth_m == pytest.approx(0.040)
+    assert basic.hole(0).x_m == pytest.approx(-0.095)
+    assert basic.hole(0).y_m == pytest.approx(0.0)
+    assert basic.hole(3).y_m == pytest.approx(-0.0465)
+    # 깊이와 끼운 높이는 structure 블록의 값을 구멍 크기로 찾아 넣는다 (D10 9.2)
+    assert basic.hole(0).depth_m == pytest.approx(0.040)  # 2x2
+    assert basic.hole(1).depth_m == pytest.approx(0.015)  # 1x2
     assert basic.hole(1).seated_top_m == pytest.approx(0.010)
     assert basic.hole(99) is None
     # PREMIUM 구성: 1x1 3개, 1x2 4개, 2x2 2개 (D07 2절, 11/23 확정)
     sizes = [h.hole_size for h in boxes["PREMIUM"].holes]
     assert (sizes.count("1x1"), sizes.count("1x2"), sizes.count("2x2")) == (3, 4, 2)
+
+
+def test_boxes_structure_null_values_become_zero_and_are_listed():
+    """boxes.yaml structure의 null(실측 전)은 0.0으로 읽고 키 이름을 null_keys에 모은다."""
+    data = boxes_data()
+    data["structure"]["seated_top_mm"] = None
+    data["structure"]["depth_by_size_mm"] = {"1x1": None, "1x2": None, "2x2": None}
+    null_keys: list[str] = []
+    boxes = parse_boxes(data, null_keys)
+
+    assert boxes["BASIC"].hole(0).depth_m == 0.0
+    assert boxes["PREMIUM"].hole(8).seated_top_m == 0.0
+    # 크기마다 한 번씩만 적는다 (구멍 18개마다 되풀이하지 않는다)
+    assert sorted(null_keys) == [
+        "boxes.yaml structure.depth_by_size_mm.1x1",
+        "boxes.yaml structure.depth_by_size_mm.1x2",
+        "boxes.yaml structure.depth_by_size_mm.2x2",
+        "boxes.yaml structure.seated_top_mm",
+    ]
+
+
+def test_boxes_without_structure_block_reads_zero():
+    """structure 블록이 없어도 가짜 노드는 켜진다. 높이는 0.0으로 읽는다."""
+    data = boxes_data()
+    del data["structure"]
+    boxes = parse_boxes(data)  # null_keys를 넘기지 않아도 된다
+    assert boxes["BASIC"].hole(0).depth_m == 0.0
+    assert boxes["BASIC"].hole(0).seated_top_m == 0.0
 
 
 def test_cell_null_values_become_zero_and_are_listed():
@@ -126,3 +157,10 @@ def test_load_real_config_files():
     for product in cfg.products.values():
         assert product.slot_id in cfg.slots
         assert product.stack_height_m > 0
+    # 구멍 표는 2x2 쪽부터 번호를 매긴다 (D10 9.2)
+    assert [h.hole_size for h in cfg.boxes["BASIC"].holes[:3]] == ["2x2", "1x2", "1x2"]
+    assert [h.hole_size for h in cfg.boxes["PREMIUM"].holes[:2]] == ["2x2", "2x2"]
+    # 상자 높이는 실측 전이라 null이다. 0.0으로 읽고 cell.yaml의 null과 함께 알린다
+    assert cfg.boxes["BASIC"].hole(0).seated_top_m == 0.0
+    assert "boxes.yaml structure.seated_top_mm" in cfg.null_keys
+    assert "slots.S1.floor_z_m" in cfg.null_keys

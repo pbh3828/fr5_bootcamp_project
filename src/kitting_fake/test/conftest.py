@@ -16,6 +16,7 @@ kitting_fake 시험이 함께 쓰는 준비물이다. pytest가 시험 전에 �
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
@@ -49,29 +50,39 @@ _PRODUCTS = [
     ("2x2_green", "S9", 2, 50),
 ]
 
-#: 시험용 상자 구멍: (hole_size, x_mm, y_mm). 번호는 순서대로 0부터. D12 6.3
+#: 시험용 상자 구멍: (hole_size, x_mm, y_mm). 번호는 순서대로 0부터, 2x2 쪽부터 (D10 9.2, D12 6.3)
 _BASIC_HOLES = [
-    ("2x2", -165, -86.5),
-    ("1x1", -165, -41),
-    ("1x1", -165, -8),
-    ("1x2", -110, -86.5),
-    ("1x1", -110, -41),
-    ("1x1", -110, -8),
-    ("1x2", -55, -86.5),
-    ("1x1", -55, -41),
-    ("1x1", 0, -86.5),
+    ("2x2", -95, 0),
+    ("1x2", -36, -35),
+    ("1x2", -36, 35),
+    ("1x1", 34, -46.5),
+    ("1x1", 34, 0),
+    ("1x1", 34, 46.5),
+    ("1x1", 76, -46.5),
+    ("1x1", 76, 0),
+    ("1x1", 76, 46.5),
 ]
 _PREMIUM_HOLES = [
-    ("2x2", -165, -86.5),
-    ("1x2", -165, -28.5),
-    ("1x2", -110, -86.5),
-    ("2x2", -110, -28.5),
-    ("1x2", -55, -86.5),
-    ("1x1", -55, -41),
-    ("1x1", -55, -8),
-    ("1x2", 0, -86.5),
-    ("1x1", 0, -41),
+    ("2x2", -95, -35),
+    ("2x2", -95, 35),
+    ("1x2", -36, -35),
+    ("1x2", -36, 35),
+    ("1x2", 34, -35),
+    ("1x2", 34, 35),
+    ("1x1", 76, -46.5),
+    ("1x1", 76, 0),
+    ("1x1", 76, 46.5),
 ]
+
+#: 시험용 상자 구조 (boxes.yaml structure). 저장소 파일은 실측 전이라 null 이지만,
+#: 단위 변환을 시험하려고 여기서는 숫자를 넣는다
+_STRUCTURE = {
+    "plate_above_floor_mm": 25,
+    "guide_wall_mm": 10,
+    "depth_by_size_mm": {"1x1": 15, "1x2": 15, "2x2": 40},
+    "seated_top_mm": 10,
+    "grip": {"at": "long_wall_center", "wall_thickness_mm": 5},
+}
 
 
 def products_data() -> dict:
@@ -105,18 +116,18 @@ def boxes_data() -> dict:
                 "hole_size": size,
                 "xy_mm": [x, y],
                 "yaw_deg": 0,
-                "depth_mm": 40 if size == "2x2" else 15,
-                "seated_top_mm": 10,
                 "camera_side": None,
             }
             for index, (size, x, y) in enumerate(rows)
         ]
 
     return {
+        # deepcopy: 시험이 값을 바꿔도 다른 시험에 번지지 않게 사본을 준다
+        "structure": copy.deepcopy(_STRUCTURE),
         "boxes": {
-            "BASIC": {"marker_id": 10, "holes": holes(_BASIC_HOLES)},
-            "PREMIUM": {"marker_id": 11, "holes": holes(_PREMIUM_HOLES)},
-        }
+            "BASIC": {"marker_id": 10, "n_2x2": 1, "holes": holes(_BASIC_HOLES)},
+            "PREMIUM": {"marker_id": 11, "n_2x2": 2, "holes": holes(_PREMIUM_HOLES)},
+        },
     }
 
 

@@ -1,7 +1,7 @@
 # ==============================================================================
 # cell.yaml
 # 셀의 위치와 로봇 동작 값을 정한다: 속도, 도착 기준, tcp, 높이, 이름 붙은 자세,
-# 보관 자리 S1~S9, NG 트레이, 기준 마커, 충돌 물체, MoveIt 확인 기준.
+# 보관 자리 S1~S9, NG 트레이, 상자 대기 자리와 지그, 기준 마커, 충돌 물체, MoveIt 확인 기준.
 #
 # 주로 고치는 파트(문의처): B (임현진)
 # 읽는 노드: kitting_motion(B, 모든 키. kitting_motion/config.py),
@@ -144,7 +144,7 @@ tcp:
 heights:
   # 자리 사이 이송 높이 (m, base_link z). 이 높이 위에서만 옆으로 움직인다 (D06 8절 9번).
   # null 이면 모든 이동 액션이 208로 끝난다.
-  # TODO(B): [실측 필요] 보관 판 윗면 + 0.20 m (최고 더미 100 mm + 0.10 m). 작업대의 상자가
+  # TODO(B): [실측 필요] 보관 테이블에서 가장 높은 블록 + 0.10 m (D09 9.1). 작업대의 상자가
   #          더 높으면 높은 쪽을 기준으로 한다 (D12 3.2, D13 8.2의 8번)
   safe_height_m: null
   # 목표 바로 위 접근 높이 (mm). 범위 30 ~ 150 (default: 60, 제안)
@@ -152,10 +152,10 @@ heights:
   # 끼울 때 느리게 내려가는 구간 (mm). 범위 5 ~ 50 (default: 15, 제안)
   # CheckReach 에서 손가락과 물체의 접촉을 허용하는 구간이기도 하다 (D09 7.4)
   slow_zone_mm: 15
-  # 상자 구멍에 놓을 때 손가락 끝을 상자 윗판 위에 두는 높이 (mm). default: 3
-  # 바닥에서 43 mm. 여기서 놓으면 블록이 약 5 mm(2x2는 약 8 mm) 떨어진다 (D12 6.1, 11/19 확정)
-  # 구멍에서 다시 뺄 때도 손가락 끝을 이 높이까지만 내린다 (잡는 깊이 약 7 mm, D09 5.3)
-  release_above_plate_mm: 3
+  # 상자 구멍에 놓을 때 손가락 끝을 가이드 벽 윗면과 이웃 블록 윗면 중 높은 쪽보다 이 높이
+  # 위에 두고 놓는다 (mm). 범위 1 ~ 3 (default: 2). 11/24 확정 (D09 5.1, D12 6.1)
+  # [이력] 11-24 임현진 3 → 2 (떨어뜨려 넣는 높이 11/24 확정, D09 9.1)
+  release_above_plate_mm: 2
   # 보관 자리로 되돌릴 때(TARGET_SHELF_SLOT) target_pose 위 높이 (mm). default: 2 (제안)
   release_above_slot_mm: 2
   # NG 트레이 바닥 위 놓는 높이 (mm). default: 30 (제안. 트레이 벽 15 mm 보다 높다, D12 7.2)
@@ -171,9 +171,11 @@ poses_deg:
   HOME: null
   # 보관 테이블과 작업대 사이를 지나는 중간 자세
   TRANSIT: null
+  # 상자 대기 자리를 내려다보는 자세 (11/24 확정, 이름은 제안. D09 9.1)
+  BOX_STAGE_VIEW: null
   # 상자와 기준 마커를 내려다보는 자세. 카메라가 상자 윗면에서 0.3 ~ 0.4 m (D12 3.3)
   BOX_VIEW: null
-  # 고정 웹캠(C920) 앞 이송 중간 검사 지점 (D06 4.2). 웹캠 위치가 정해진 뒤 잡는다 (D09 11절 5번 미정)
+  # 고정 웹캠(C922 Pro Stream) 앞 이송 중간 검사 지점 (D06 4.2). 웹캠 위치가 정해진 뒤 잡는다 (D09 11절 5번 미정)
   WEBCAM_CHECK: null
   # 보관 테이블 전체를 보는 자세. 카메라가 보관 판 중심에서 약 0.5 m (D12 3.3)
   SHELF_VIEW_ALL: null
@@ -220,6 +222,19 @@ slots:
 # TODO(B): [실측 필요] 바닥 중심에 TCP 끝을 맞춰 읽는다 (D13 8.2의 4번)
 ng_tray: {center_xy_m: [null, null], floor_z_m: null}
 
+# ---------------- 상자 대기 자리와 지그 (D09 9.1, 5.3, 5.4) ----------------
+# 로봇이 05 처음에 대기 자리의 빈 상자를 집어 지그에 놓는다 (11/24 확정). 키 이름은 제안이다.
+#   xyz_m    상자 기준 자세의 위치 [x, y, z] (m, base_link)
+#   yaw_deg  상자가 놓인 방향 (도, base_link)
+# TODO(B): [실측 필요] 값이 null 인 동안 실물에서는 주문을 시작할 수 없다
+#          (04 순서 계획이 box_jig 로 구멍 위치를 계산한다, D10 4.2)
+# 상자 대기 자리: 보관 테이블 위, 로봇 앞과 가까운 쪽 (11/24 확정)
+box_stage:
+  BASIC:   {xyz_m: [null, null, null], yaw_deg: null}
+  PREMIUM: {xyz_m: [null, null, null], yaw_deg: null}
+# 작업대 지그: Place(TARGET_JIG)와 04 CheckReach의 상자 기준 자세
+box_jig: {xyz_m: [null, null, null], yaw_deg: null}
+
 # ---------------- 기준 마커 (D08, D12 7.3) ----------------
 # A가 00 자가 점검에서 이 위치와 카메라로 잰 위치를 비교한다 (오차 3 mm 이내, D06 2.4).
 # B는 값을 재서 적기만 한다.
@@ -240,7 +255,7 @@ ref_marker:
 #   attach  붙일 링크. "tcp.parent_link" 는 위 tcp.parent_link 값으로 바뀐다
 # 값이 null 인 물체는 장면에 넣지 않고 경고를 낸다.
 # 쌓인 블록 더미와 잡은 블록은 넣지 않는다. 더미는 camera_side 규칙으로 피한다 (D09 7.4).
-# 웹캠(C920)은 로봇 도달 범위 밖에 두므로 넣지 않는다. 범위 안에 두게 되면 한 줄 더한다
+# 웹캠(C922 Pro Stream)은 로봇 도달 범위 밖에 두므로 넣지 않는다. 범위 안에 두게 되면 한 줄 더한다
 # (D12 7.4, D09 11절 5번 미정).
 # TODO(B): [실측 필요] 크기는 줄자로, 윗면 높이는 TCP로 잰다. 가장자리에 여유 20 mm 를 더한다
 #          (D13 8.2의 5·6번)
@@ -251,6 +266,8 @@ collision_objects:
   - {name: shelf_table, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 상자 지그 + 상자 바깥 형상(윗면까지). 상자 250 × 150 × 50 mm (11/19 확정)에 지그 턱을 더한 크기
   - {name: box_jig, size_m: [0.260, 0.160, 0.050], xyz_m: [null, null, null], yaw_deg: 0.0}
+  # 상자 대기 자리 (11/24, D09 9.1)
+  - {name: box_stage, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # NG 트레이 바깥 형상. 높이는 안쪽 벽 위를 짚은 값 (D13 8.2의 4번)
   - {name: ng_tray, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 손목 카메라 D435 외형 90 × 25 × 25 mm 와 브래킷. 손목 끝 링크에 붙인다.

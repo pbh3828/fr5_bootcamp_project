@@ -1,6 +1,6 @@
 # ==============================================================================
 # products.yaml
-# 품목 9종의 크기, 색, 보관 자리, 최대 개수, 재고 경고 기준을 정한다.
+# 품목 9종의 크기, 색, 상품 이름, 보관 자리, 최대 개수, 재고 경고 기준을 정한다.
 #
 # 주로 고치는 파트(문의처): D (박봉현)
 #   [주의] 이 파일은 C가 패키지 뼈대를 만들면서 D10 9.1의 예시를 옮겨 둔 초안이다.
@@ -12,44 +12,55 @@
 #              값만 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (COMMIT_RULES 2절, CONVENTIONS 3절).
 #              slot_id는 cell.yaml slots의 이름과 같아야 한다 (다르면 C 노드가 시작하지 않는다).
 # [근거] D10 9.1, D12 4절 (품목 9종과 자리 S1~S9, 11/19 확정), FR-201
+# [설계서와의 차이] display_name 은 D10 9.1의 크기별 3개(참치, 햄, 식용유 / 참기름)가 아니라
+#     색별 9개다 (11/25 박봉현 확정).
 # ==============================================================================
 
 # 키 설명 (모든 품목 공통)
 #   item_code        품목 코드 <크기>_<색> 소문자 (D07 2절)
 #   size             1x1 (25×25 mm) | 1x2 (25×50 mm) | 2x2 (50×50 mm 바탕 + 손잡이)
 #   color            yellow | orange | purple | red | blue | green
-#   name             화면과 보고서에 보일 상품 이름
+#   name             기록과 보고서에 쓰는 품목 이름 (D10 9.1)
+#   display_name     화면에 보이는 상품 이름 (키 이름 제안, D10 9.1). 메시지에는 품목 코드만 담는다
 #   slot_id          보관 자리 S1~S9. 품목 하나에 자리 하나
-#   capacity         자리에 쌓는 최대 개수. 1x1·1x2는 4단, 2x2는 2단
-#                    (2x2 2단 쌓기가 V8을 통과하지 못하면 1로 바꾼다, D12 11절 10번 미정)
+#   capacity         자리 안 최대 개수 (펼쳐 두기, 겹침 포함, 11/24). 1x1·1x2는 4, 2x2는 2
 #   warn_at          이 개수 이하이면 경고(노랑)
 #   critical_at      이 개수 이하이면 위험(빨강 + 팝업)
 #                    경고·위험은 비율이 아니라 개수 기준으로 정한다 (11/23 확정)
-#   stack_height_mm  한 개를 쌓을 때 늘어나는 높이. 2x2는 손잡이까지 50 (50 mm면 1개, 100 mm면 2개)
+#   stack_height_mm  블록 높이. 겹친 곳의 아래 블록 수를 셀 때 쓴다 (D08 4.4). 2x2는 손잡이까지 50
 #   grip_width_mm    잡는 폭. 2x2는 손잡이 폭이라 모두 25
+# 품목은 크기별로 묶어 적는다. 읽는 노드는 줄 순서에 기대지 않는다.
+# 자리가 어느 줄에 있는지(안쪽 줄 S1~S5, 바깥 줄 S6~S9, D12 4.2)는 줄마다 주석으로 적었다.
 products:
-  # ---------------- 안쪽 줄: 1x1 세 색 (D12 4.2) ----------------
-  - {item_code: 1x1_yellow, size: 1x1, color: yellow, name: "1x1 노랑", slot_id: S1,
-     capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
-  - {item_code: 1x1_purple, size: 1x1, color: purple, name: "1x1 보라", slot_id: S2,
-     capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
-  - {item_code: 1x1_orange, size: 1x1, color: orange, name: "1x1 주황", slot_id: S3,
-     capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
+  # ---------------- 1x1 세 색: 참치 ----------------
+  # 안쪽 줄 S1
+  - {item_code: 1x1_yellow, size: 1x1, color: yellow, name: "1x1 노랑", display_name: "살코기 참치",
+     slot_id: S1, capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
+  # 안쪽 줄 S2
+  - {item_code: 1x1_purple, size: 1x1, color: purple, name: "1x1 보라", display_name: "고추참치",
+     slot_id: S2, capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
+  # 안쪽 줄 S3
+  - {item_code: 1x1_orange, size: 1x1, color: orange, name: "1x1 주황", display_name: "야채 참치",
+     slot_id: S3, capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
 
-  # ---------------- 안쪽 줄: 2x2 두 색 (손잡이를 잡아 내려 넣음, 11/19 확정) ----------------
-  - {item_code: 2x2_red, size: 2x2, color: red, name: "2x2 빨강", slot_id: S4,
-     capacity: 2, warn_at: 1, critical_at: 1, stack_height_mm: 50, grip_width_mm: 25}
-  - {item_code: 2x2_blue, size: 2x2, color: blue, name: "2x2 파랑", slot_id: S5,
-     capacity: 2, warn_at: 1, critical_at: 1, stack_height_mm: 50, grip_width_mm: 25}
+  # ---------------- 1x2 세 색: 햄 ----------------
+  # 바깥 줄 S6
+  - {item_code: 1x2_yellow, size: 1x2, color: yellow, name: "1x2 노랑", display_name: "오리지널 햄",
+     slot_id: S6, capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
+  # 바깥 줄 S7
+  - {item_code: 1x2_purple, size: 1x2, color: purple, name: "1x2 보라", display_name: "저염 햄",
+     slot_id: S7, capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
+  # 바깥 줄 S8
+  - {item_code: 1x2_orange, size: 1x2, color: orange, name: "1x2 주황", display_name: "치즈 햄",
+     slot_id: S8, capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
 
-  # ---------------- 바깥 줄: 1x2 세 색 ----------------
-  - {item_code: 1x2_yellow, size: 1x2, color: yellow, name: "1x2 노랑", slot_id: S6,
-     capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
-  - {item_code: 1x2_purple, size: 1x2, color: purple, name: "1x2 보라", slot_id: S7,
-     capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
-  - {item_code: 1x2_orange, size: 1x2, color: orange, name: "1x2 주황", slot_id: S8,
-     capacity: 4, warn_at: 2, critical_at: 1, stack_height_mm: 25, grip_width_mm: 25}
-
-  # ---------------- 바깥 줄: 2x2 한 색 ----------------
-  - {item_code: 2x2_green, size: 2x2, color: green, name: "2x2 초록", slot_id: S9,
-     capacity: 2, warn_at: 1, critical_at: 1, stack_height_mm: 50, grip_width_mm: 25}
+  # ---------------- 2x2 세 색: 기름 (손잡이를 잡아 내려 넣음, 11/19 확정) ----------------
+  # 안쪽 줄 S4
+  - {item_code: 2x2_red, size: 2x2, color: red, name: "2x2 빨강", display_name: "참기름",
+     slot_id: S4, capacity: 2, warn_at: 1, critical_at: 1, stack_height_mm: 50, grip_width_mm: 25}
+  # 안쪽 줄 S5
+  - {item_code: 2x2_blue, size: 2x2, color: blue, name: "2x2 파랑", display_name: "들기름",
+     slot_id: S5, capacity: 2, warn_at: 1, critical_at: 1, stack_height_mm: 50, grip_width_mm: 25}
+  # 바깥 줄 S9
+  - {item_code: 2x2_green, size: 2x2, color: green, name: "2x2 초록", display_name: "식용유",
+     slot_id: S9, capacity: 2, warn_at: 1, critical_at: 1, stack_height_mm: 50, grip_width_mm: 25}

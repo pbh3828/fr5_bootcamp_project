@@ -6,13 +6,13 @@ fake_config.py
 [하는 일]
   - 세 파일을 한 번 읽어 가짜 노드에 필요한 값만 dataclass로 돌려준다.
   - 단위가 붙은 키(_mm, _deg)는 읽을 때 SI(m, rad)로 바꾼다.
-  - cell.yaml의 null(실측 전 값)은 0.0으로 읽고, 어떤 키였는지 null_keys에 모은다.
-    노드는 이 목록을 WARN 로그로 한 번 남긴다.
+  - cell.yaml과 boxes.yaml structure의 null(실측 전 값)은 0.0으로 읽고, 어떤 키였는지
+    null_keys에 모은다. 노드는 이 목록을 WARN 로그로 한 번 남긴다.
 [사용] cfg = load_fake_config("<kitting_bringup>/config")
 [설정] products.yaml (D10 9.1), boxes.yaml (D10 9.2), cell.yaml (D09 9.1).
        모두 kitting_bringup/config. 이 모듈은 읽기만 한다.
 [근거] D06 6절 (가짜 모드와 실물 모드는 같은 설정 파일), CONVENTIONS 3절 (단위)
-[설계서와의 차이] cell.yaml의 null을 0.0으로 읽는다 (제안).
+[설계서와의 차이] cell.yaml과 boxes.yaml structure의 null을 0.0으로 읽는다 (제안).
                   실측 전에도 가짜 모드로 전체 흐름을 돌리기 위해서다.
 ==============================================================================
 """
@@ -69,14 +69,16 @@ class FakeHole:
     hole_index: int
     #: 구멍 크기 "1x1" | "1x2" | "2x2"
     hole_size: str
-    #: 상자 좌표에서의 위치 (m). 원점은 윗판 마커 중심, x는 긴 변 (D12 6.3)
+    #: 상자 좌표에서의 위치 (m). 원점은 상자 안 마커 중심, x는 긴 변을 따라 1x1 쪽 (D06 2.1)
     x_m: float
     y_m: float
     #: 구멍 긴 축 방향 (rad)
     yaw_rad: float
-    #: 구멍 깊이 (m)
+    #: 가이드 벽 윗면에서 블록이 놓이는 면까지 (m). boxes.yaml structure.depth_by_size_mm의
+    #: 이 구멍 크기 값이다. 실측 전(null)이면 0.0
     depth_m: float
-    #: 제대로 끼웠을 때 윗판에서 블록 윗면까지 높이 (m)
+    #: 제대로 끼웠을 때 블록 윗면 높이 (m, 마커 면 기준, 세 크기 같음).
+    #: boxes.yaml structure.seated_top_mm. 실측 전(null)이면 0.0
     seated_top_m: float
 
 
@@ -85,7 +87,7 @@ class FakeBox:
     """상자 종류 하나 (BASIC 또는 PREMIUM)."""
 
     box_type: str
-    #: 상자 마커 번호 (D08 마커 표)
+    #: 상자 안 마커 번호 (D08 마커 표)
     marker_id: int
     #: hole_index 순서로 정렬한 구멍 목록
     holes: tuple[FakeHole, ...]
@@ -128,7 +130,7 @@ class FakeConfig:
     poses_rad: dict[str, tuple[float, ...] | None]
     #: /joint_states에 쓰는 관절 이름
     joint_names: tuple[str, ...]
-    #: null이라 0.0으로 읽은 cell.yaml 키 목록 (WARN 로그용)
+    #: null이라 0.0으로 읽은 키 목록 (WARN 로그용). boxes.yaml의 키는 파일 이름을 앞에 붙인다
     null_keys: tuple[str, ...]
 
     def product_for_slot(self, slot_id: str) -> FakeProduct | None:
@@ -155,9 +157,11 @@ def load_fake_config(config_dir: str | Path) -> FakeConfig:
     """
     folder = Path(config_dir)
     products = parse_products(_read_yaml(folder / PRODUCTS_FILE))
-    boxes = parse_boxes(_read_yaml(folder / BOXES_FILE))
+    box_null_keys: list[str] = []
+    boxes = parse_boxes(_read_yaml(folder / BOXES_FILE), box_null_keys)
     slot_ids = sorted({p.slot_id for p in products.values()})
     slots, ng_tray, poses, joints, null_keys = parse_cell(_read_yaml(folder / CELL_FILE), slot_ids)
+    null_keys = null_keys + box_null_keys
     return FakeConfig(
         products=products,
         boxes=boxes,
@@ -195,12 +199,25 @@ def parse_products(data: Any) -> dict[str, FakeProduct]:
     return products
 
 
-def parse_boxes(data: Any) -> dict[str, FakeBox]:
+def parse_boxes(data: Any, null_keys: list[str] | None = None) -> dict[str, FakeBox]:
     """boxes.yaml 내용을 상자 사전으로 바꾼다 (D10 9.2).
 
     [인자] data: yaml.safe_load 결과. 최상위에 boxes 맵(BASIC, PREMIUM)이 있어야 한다.
+           null_keys: structure 블록에서 null이라 0.0으로 읽은 키를 여기에 더한다 (없으면 버림)
     [예외] FakeConfigError: boxes가 없거나 구멍 항목에 필요한 키가 없음
+    [주의] 구멍 깊이와 끼운 높이는 구멍마다가 아니라 structure 블록에 한 번 적혀 있다
+           (두 상자 같은 구조, 11/24 확정). 실측 전 null은 오류가 아니고 0.0으로 읽는다 (제안).
     """
+    nulls: list[str] = [] if null_keys is None else null_keys
+    structure = data.get("structure") if isinstance(data, dict) else None
+    structure = structure if isinstance(structure, dict) else {}
+    depth_by_size = structure.get("depth_by_size_mm")
+    depth_by_size = depth_by_size if isinstance(depth_by_size, dict) else {}
+    where_structure = f"{BOXES_FILE} structure"
+    seated_top_m = _num(structure.get("seated_top_mm"), f"{where_structure}.seated_top_mm", nulls)
+    seated_top_m /= 1000.0
+    #: 구멍 크기 → 깊이 (m). 쓰는 크기만 한 번씩 읽어 null_keys에 겹쳐 적지 않는다
+    depth_m: dict[str, float] = {}
     raw_boxes = _get(data, "boxes", BOXES_FILE)
     if not isinstance(raw_boxes, dict) or not raw_boxes:
         raise FakeConfigError(f"{BOXES_FILE}: boxes는 비어 있지 않은 맵이어야 한다")
@@ -210,15 +227,19 @@ def parse_boxes(data: Any) -> dict[str, FakeBox]:
         holes: list[FakeHole] = []
         for raw in _get(raw_box, "holes", where):
             xy_mm = _get(raw, "xy_mm", where)
+            hole_size = str(_get(raw, "hole_size", where))
+            if hole_size not in depth_m:
+                key = f"{where_structure}.depth_by_size_mm.{hole_size}"
+                depth_m[hole_size] = _num(depth_by_size.get(hole_size), key, nulls) / 1000.0
             holes.append(
                 FakeHole(
                     hole_index=int(_get(raw, "hole_index", where)),
-                    hole_size=str(_get(raw, "hole_size", where)),
+                    hole_size=hole_size,
                     x_m=float(xy_mm[0]) / 1000.0,
                     y_m=float(xy_mm[1]) / 1000.0,
                     yaw_rad=math.radians(float(raw.get("yaw_deg", 0.0))),
-                    depth_m=float(raw.get("depth_mm", 0.0)) / 1000.0,
-                    seated_top_m=float(raw.get("seated_top_mm", 0.0)) / 1000.0,
+                    depth_m=depth_m[hole_size],
+                    seated_top_m=seated_top_m,
                 )
             )
         # lambda: 이름 없는 한 줄 함수. 여기서는 정렬 기준(구멍 번호)을 준다.

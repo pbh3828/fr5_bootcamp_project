@@ -269,7 +269,9 @@ def judge_reobserve(
 ) -> int:
     """자리 재관찰: 집기 전후의 더미 높이를 비교한다 (판정 기준은 제안).
 
-    Δ = 집기 전 top_height − 재관찰 top_height, h = 그 품목의 stack_height.
+    Δ = 집기 전 top_height − 재관찰 top_height, h = 그 품목의 stack_height,
+    tol = task.yaml reobserve.same_height_tol (0.5).
+    |Δ| < tol·h 이면 그대로, tol·h ≤ Δ < (1 + tol)·h 이면 한 개 줄어든 것으로 본다.
     [인자] before_top_m, after_top_m: m (base_link z)
            stack_height_m: m (1x1·1x2는 0.025, 2x2는 0.050)
            grip_state: GripState.state (verified 가 false 면 UNKNOWN 이 온다)
@@ -278,8 +280,9 @@ def judge_reobserve(
            after_top_m 에 자리 바닥 높이를 넣는다 (D10 5.2, 제안).
     """
     delta = before_top_m - after_top_m
-    same_below = cfg.reobserve_same_below * stack_height_m  # 기본 0.5h
-    one_below = cfg.reobserve_one_block_below * stack_height_m  # 기본 1.5h
+    same_below = cfg.reobserve_same_height_tol * stack_height_m  # 기본 0.5h
+    # 한 개(h) 줄어든 높이에도 같은 허용치를 둔다: h ± tol·h 의 위쪽 끝
+    one_below = (1.0 + cfg.reobserve_same_height_tol) * stack_height_m  # 기본 1.5h
     if abs(delta) < same_below:
         return ResultCode.DROPPED_BACK_IN_SLOT  # 105: 들다가 자리에 놓침
     if same_below <= delta < one_below:

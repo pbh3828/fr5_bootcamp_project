@@ -62,7 +62,7 @@ OP_TAKE_FROM_BOX = "take_from_box"
 
 #: 상자 위 블록을 늘어놓는 가짜 간격 (m). 블록마다 자리 번호(spot)를 받아 이 간격으로 놓인다
 BOX_BLOCK_PITCH_M = 0.03
-#: 상자 위 블록의 윗면이 상자 원점(윗판 마커)보다 높은 정도 (m). 가짜 값
+#: 상자 위 블록의 윗면이 상자 원점(상자 안 마커)보다 높은 정도 (m). 가짜 값
 BOX_BLOCK_TOP_M = 0.02
 #: Pick(SOURCE_POSE)의 top_pose 가 블록 위치와 이 거리 안이면 그 블록으로 본다 (m)
 BOX_BLOCK_MATCH_TOL_M = 0.01
@@ -103,7 +103,7 @@ class Scenario:
     box_present: bool
     #: 지그에 놓인 상자 종류 (boxes.yaml의 키)
     box_type: str
-    #: 상자 윗판 마커 중심의 가짜 위치 (m, base_link). 실제 지그 위치와 무관하다
+    #: 상자 안 마커 중심의 가짜 위치 (m, base_link). 실제 지그 위치와 무관하다
     box_origin_xyz_m: tuple[float, float, float]
     #: 상자가 놓인 방향 (rad)
     box_yaw_rad: float
@@ -522,7 +522,7 @@ def box_block_xyz(
     """상자 위 블록의 윗면 중심 위치를 돌려준다 (m, base_link). 가짜 값이다.
 
     [호출] fake_vision 이 InspectBox 의 extra_block_poses 를 채울 때
-    [인자] origin_xyz_m: 상자 원점(윗판 마커 중심), spot: 블록의 자리 번호 (0부터)
+    [인자] origin_xyz_m: 상자 원점(상자 안 마커 중심), spot: 블록의 자리 번호 (0부터)
     [반환] (x, y, z). 원점에서 x 방향으로 BOX_BLOCK_PITCH_M 간격으로 늘어놓는다
     """
     x, y, z = origin_xyz_m

@@ -197,7 +197,7 @@ class KittingTaskManager(Node):
         self.machine = CellStateMachine()
         floors = {slot_id: self.floor_z(slot_id) for slot_id in self.cfg.slots}
         #: 재고 표. 시작할 때는 모든 자리가 UNKNOWN 이다
-        self.inventory = InventoryTable(self.cfg.products, floors, self.cfg.task.stock_fraction_tol)
+        self.inventory = InventoryTable(self.cfg.products, floors)
         #: 버튼 창 관리
         self.prompts = prompt.PromptBook()
         #: 행동들이 함께 쓰는 블랙보드
@@ -319,12 +319,19 @@ class KittingTaskManager(Node):
         return 0.0 if value is None else value
 
     def _warn_unmeasured(self) -> None:
-        """cell.yaml 에 null 이 남은 자리를 한 번 알린다."""
+        """설정에 null 로 남은 실측 값을 시작할 때 한 번 알린다."""
         missing = [s for s, spec in self.cfg.slots.items() if spec.floor_z_m is None]
         if missing:
             self.get_logger().warn(
                 f"cell.yaml slots 의 floor_z_m 이 null 입니다: {', '.join(missing)}. "
                 "0.0 으로 계산합니다 (실측 전 임시 처리)."
+            )
+        # 벽 두께를 재기 전에는 상자를 집고 놓는 Goal 에 어림값 대신 0을 보낸다 (제안)
+        if self.cfg.box_structure.wall_thickness_m is None:
+            self.get_logger().warn(
+                "boxes.yaml structure.grip.wall_thickness_mm 이 null 입니다. "
+                "Pick(SOURCE_BOX)·Place(TARGET_JIG)의 expected_width_mm 에 0을 보냅니다 "
+                "(실측 전 임시 처리)."
             )
 
     def _go(self, event: Event) -> bool:

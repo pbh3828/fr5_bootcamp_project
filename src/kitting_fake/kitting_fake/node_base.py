@@ -85,7 +85,8 @@ class FakeNodeBase(Node):
         self.cfg: FakeConfig = load_fake_config(config_dir)
         if self.cfg.null_keys:
             self.get_logger().warn(
-                "cell.yaml 실측 전 값(null)을 0.0으로 읽음 (임시): " + ", ".join(self.cfg.null_keys)
+                "cell.yaml·boxes.yaml 실측 전 값(null)을 0.0으로 읽음 (임시): "
+                + ", ".join(self.cfg.null_keys)
             )
         #: 시나리오 (시작 상태)
         self.scenario: Scenario = load_scenario(scenario_file)

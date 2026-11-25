@@ -312,12 +312,12 @@ def _ng_tray_places(rig):
 
 
 def _halt_with_two_blocks_gone(rig):
-    """구멍 1(1x1_yellow, 자리 S1)을 집을 때 자리 높이가 두 개만큼 줄게 해 203으로 멈춘다."""
-    rig.cell.lose_extra["S1"] = 1
+    """구멍 1(1x2_yellow, 자리 S6)을 집을 때 자리 높이가 두 개만큼 줄게 해 203으로 멈춘다."""
+    rig.cell.lose_extra["S6"] = 1
     rig.submit()
     prompt = rig.wait_prompt()
     assert (prompt.code, prompt.case_id) == (203, "T2")
-    assert rig.node.bb.job.hole_index == 1 and rig.cell.held == "1x1_yellow"
+    assert rig.node.bb.job.hole_index == 1 and rig.cell.held == "1x2_yellow"
     return prompt
 
 
@@ -482,7 +482,7 @@ def test_restock_done_is_not_recorded_as_operator_action(rig):
 
     적는 버튼은 RETRY, NEXT, ABORT, MANUAL_DONE 넷이다.
     """
-    rig.cell.counts["S1"] = 0  # 구멍 1의 품목 1x1_yellow 자리가 비어 있다
+    rig.cell.counts["S1"] = 0  # 구멍 3의 품목 1x1_yellow 자리가 비어 있다
     rig.submit()
     assert rig.wait_prompt().allowed == ("RESTOCK_DONE", "ABORT")
     rig.cell.counts["S1"] = 4  # 관리자가 채웠다

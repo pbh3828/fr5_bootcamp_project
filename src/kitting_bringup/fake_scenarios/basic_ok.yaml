@@ -25,7 +25,7 @@
 # box:          지그 위 상자.
 #   present:        상자가 있나. false면 LocateBox가 204 (T6). (default: true)
 #   box_type:       놓인 상자 종류. boxes.yaml의 키 (BASIC | PREMIUM).
-#   origin_xyz_m:   윗판 마커 중심의 가짜 위치 [x, y, z] (m, base_link).
+#   origin_xyz_m:   상자 안 마커 중심의 가짜 위치 [x, y, z] (m, base_link).
 #   yaw_deg:        상자가 놓인 방향 (deg). (default: 0)
 #   occupied_holes: 이미 블록이 든 구멍 (T6). 구멍 번호만 적거나
 #                   {hole_index: 2, item_code: 1x1_yellow}처럼 품목까지 적는다. (default: [])

@@ -6,8 +6,8 @@ kitting_bringup/config 의 YAML을 읽어 검사하고, SI 단위로 바꿔 돌�
 노드는 시작할 때 load_config()를 한 번 부르고, 그 뒤로는 여기서 만든 객체만
 읽는다. 실행 중에 YAML을 고쳐도 노드를 다시 켜야 반영된다(D06 6절).
 
-[설정] kitting_bringup/config 의 products.yaml, boxes.yaml, cell.yaml(slots·ng_tray만 읽음),
-       task.yaml
+[설정] kitting_bringup/config 의 products.yaml, boxes.yaml(structure·boxes),
+       cell.yaml(slots·ng_tray만 읽음), task.yaml
 [사용] cfg = load_config("/path/to/kitting_bringup/config")
 [근거] D10 9절, D06 6절, CONVENTIONS 3절(설정 키 단위), NFR-08(설정 분리)
 [!] YAML 키는 _mm, _deg, _s 로 끝나고, 이 파일이 읽을 때 한 번만 m, rad, s 로 바꾼다.
@@ -16,6 +16,11 @@ kitting_bringup/config 의 YAML을 읽어 검사하고, SI 단위로 바꿔 돌�
     1) task.yaml에 robot_disconnect_timeout_s 키를 더했다. D06 8절 5번의 '1초'를
        코드에 숫자로 쓰지 않기 위해서다(제안).
     2) cell.yaml의 실측 전 값(null)은 None으로 둔다. 쓰는 쪽(node.py)이 임시 처리한다.
+    3) task.yaml reobserve.same_xy_tol_mm 이 null 이면 재관찰에서 위치 비교를 하지 않는다
+       (제안). D10 9.3은 이 값을 null 로 두고 C가 정한다고 적었다.
+    4) boxes.yaml structure 의 벽 두께(grip.wall_thickness_mm)가 null 인 동안 상자를 집고
+       놓는 Goal 의 expected_width_mm 에는 0을 넣는다 (제안, BoxStructure.grip_width_mm).
+    5) boxes.yaml 의 n_2x2 가 구멍 표의 2x2 구멍 수와 다르면 노드를 시작하지 않는다 (제안).
 ==============================================================================
 """
 
@@ -89,16 +94,44 @@ class HoleSpec:
     hole_index: int
     #: "1x1" | "1x2" | "2x2"
     hole_size: str
-    #: 상자 좌표(윗판 마커 중심 원점) 위치 (m). YAML은 xy_mm
+    #: 상자 좌표(상자 안 마커 중심 원점, x는 긴 변을 따라 1x1 쪽) 위치 (m). YAML은 xy_mm
     xy_m: tuple[float, float]
     #: 구멍의 긴 축 방향 (rad). YAML은 yaw_deg
     yaw_rad: float
-    #: 구멍 깊이 (m). YAML은 depth_mm
-    depth_m: float
-    #: 제대로 끼웠을 때 윗판에서 블록 윗면까지 (m). YAML은 seated_top_mm (모두 10)
-    seated_top_m: float
     #: 카메라 방향 제약. 상자 구멍은 null → None (D12 6.3)
     camera_side: str | None
+
+
+@dataclass(frozen=True)
+class BoxStructure:
+    """두 상자가 함께 쓰는 구조 (boxes.yaml structure, D10 9.2, 11/24 확정).
+
+    윗판이 없다. 2x2는 상자 바닥, 1x1·1x2는 받침판 위에 놓이고 받침판 위 가이드 벽이
+    구멍을 나눈다 (D12 6.1). 높이와 벽 두께는 실측 전에 None 이 남는다.
+    """
+
+    #: 받침판 윗면 높이 (m, 상자 바닥 위). YAML은 plate_above_floor_mm. 실측 전 None
+    plate_above_floor_m: float | None
+    #: 받침판 위 가이드 벽 높이 (m). YAML은 guide_wall_mm. 실측 전 None
+    guide_wall_m: float | None
+    #: 구멍 크기 → 가이드 벽 윗면에서 블록이 놓이는 면까지 (m). YAML은 depth_by_size_mm.
+    #: 크기마다 실측 전 None
+    depth_by_size_m: Mapping[str, float | None]
+    #: 제대로 끼웠을 때 블록 윗면 높이 (m, 마커 면 기준, 세 크기 같음). YAML은 seated_top_mm
+    seated_top_m: float | None
+    #: 상자를 잡는 곳. YAML은 grip.at ("long_wall_center": 긴 벽 가운데, 11/24 확정)
+    grip_at: str
+    #: 상자 긴 벽 두께 (m). YAML은 grip.wall_thickness_mm. 실측 전 None
+    wall_thickness_m: float | None
+
+    @property
+    def grip_width_mm(self) -> float:
+        """Pick(SOURCE_BOX)·Place(TARGET_JIG) Goal 의 expected_width_mm 에 넣을 값 (mm).
+
+        [반환] 벽 두께 (D07 7절). 실측 전(null)이면 0.0 (제안): B가 잰 값을 넣기 전까지
+               어림값을 보내지 않기 위해서다. 노드는 시작할 때 이 상태를 한 번 경고한다.
+        """
+        return 0.0 if self.wall_thickness_m is None else m_to_mm(self.wall_thickness_m)
 
 
 @dataclass(frozen=True)
@@ -107,8 +140,11 @@ class BoxSpec:
 
     #: "BASIC" | "PREMIUM"
     box_type: str
-    #: 상자 윗판 ArUco 마커 번호 (D08 6절)
+    #: 상자 안 ArUco 마커 번호 (D08 6절, 11/23 확정)
     marker_id: int
+    #: 2x2 구멍 수. A가 마커와 함께 상자 종류를 확인하는 데 쓴다 (K2, D08 5.4).
+    #: 구멍 표의 2x2 구멍 수와 같아야 한다 (check_config)
+    n_2x2: int
     #: hole_index 순서로 정렬된 구멍 목록
     holes: tuple[HoleSpec, ...]
 
@@ -154,20 +190,20 @@ class TaskConfig:
     recovery_attempts: int
     #: 끼운 직후 확인을 구멍마다 할지 (11/23 확정: 켬)
     post_insert_check: bool
-    #: 이송 중 웹캠(C920) 확인을 쓸지. M3까지 끈다 (11/23 확정)
+    #: 이송 중 웹캠(C922 Pro Stream) 확인을 쓸지. M3까지 끈다 (11/23 확정)
     use_webcam: bool
     #: 행동 트리 tick 주기 (Hz)
     tick_hz: float
     #: 바뀌지 않아도 /task/state 를 다시 발행하는 간격 (s)
     state_period_s: float
     timeouts: Timeouts
-    #: 재관찰 판정: |Δ| < 이 값 × h 이면 높이가 그대로(105) (D10 5.2)
-    reobserve_same_below: float
-    #: 재관찰 판정: Δ < 이 값 × h 이면 한 개 줄어든 것 (D10 5.2)
-    reobserve_one_block_below: float
-    #: 개수가 정수에서 이만큼 넘게 벗어나면 UNKNOWN (D10 7.1)
-    stock_fraction_tol: float
-    #: 더미가 자리 중심에서 이만큼 넘게 어긋나면 WARN (m). YAML은 stock_offset_warn_mm
+    #: 재관찰 판정: 집은 위치에 ±이 값 × h 안의 윗면이 있으면 블록이 그대로(105) (D10 5.2).
+    #: YAML은 reobserve.same_height_tol (0.5)
+    reobserve_same_height_tol: float
+    #: 재관찰 판정: 집은 위치로 볼 거리 (m). YAML은 reobserve.same_xy_tol_mm.
+    #: 정하기 전(null)에는 None 이고, 그동안은 위치 비교를 하지 않는다 (제안)
+    reobserve_same_xy_tol_m: float | None
+    #: SlotStock.offset_mm 이 이만큼을 넘으면 WARN (m). YAML은 stock_offset_warn_mm (D10 7.5)
     stock_offset_warn_m: float
     #: 포장 위 남는 블록을 집을 수 있다고 보는 최대 기울기 (rad). YAML은 _deg
     extra_block_max_tilt_rad: float
@@ -193,6 +229,8 @@ class KittingConfig:
     products: Mapping[str, Product]
     #: box_type → BoxSpec
     boxes: Mapping[str, BoxSpec]
+    #: 두 상자가 함께 쓰는 구조 (boxes.yaml structure)
+    box_structure: BoxStructure
     #: slot_id → SlotSpec
     slots: Mapping[str, SlotSpec]
     ng_tray: NgTray
@@ -230,9 +268,21 @@ def _need(data: Mapping[str, Any], key: str, where: str) -> Any:
     return data[key]
 
 
+def _key(data: Mapping[str, Any], key: str, where: str) -> Any:
+    """값은 null 이어도 되지만 키는 꼭 있어야 하는 항목을 꺼낸다 (실측 후 기입하는 값)."""
+    if key not in data:
+        raise ConfigError(f"{where}: '{key}' 키가 없습니다")
+    return data[key]
+
+
 def _opt_float(value: Any) -> float | None:
     """실측 전 null을 허용하는 숫자. null이면 None."""
     return None if value is None else float(value)
+
+
+def _opt_mm(value_mm: Any) -> float | None:
+    """실측 전 null을 허용하는 길이. mm 를 m 로 바꾸고, null이면 None."""
+    return None if value_mm is None else mm_to_m(value_mm)
 
 
 # ---------------- 파일별 해석 ----------------
@@ -280,8 +330,6 @@ def parse_boxes(data: Mapping[str, Any]) -> dict[str, BoxSpec]:
                     hole_size=hole_size,
                     xy_m=(mm_to_m(xy_mm[0]), mm_to_m(xy_mm[1])),
                     yaw_rad=deg_to_rad(_need(row, "yaw_deg", hwhere)),
-                    depth_m=mm_to_m(_need(row, "depth_mm", hwhere)),
-                    seated_top_m=mm_to_m(_need(row, "seated_top_mm", hwhere)),
                     camera_side=row.get("camera_side"),
                 )
             )
@@ -293,9 +341,39 @@ def parse_boxes(data: Mapping[str, Any]) -> dict[str, BoxSpec]:
         boxes[str(box_type)] = BoxSpec(
             box_type=str(box_type),
             marker_id=int(_need(box, "marker_id", where)),
+            n_2x2=int(_need(box, "n_2x2", where)),
             holes=tuple(holes),
         )
     return boxes
+
+
+def parse_box_structure(data: Mapping[str, Any]) -> BoxStructure:
+    """boxes.yaml 의 structure 블록을 BoxStructure 로 바꾼다 (D10 9.2).
+
+    [주의] 키는 꼭 있어야 하고 값은 null 이어도 된다 (실측 후 기입, D12 6.3).
+           키가 빠졌으면 파일이 옛 형식이라는 뜻이므로 ConfigError 를 낸다.
+    """
+    where = "boxes.yaml structure"
+    structure = _need(data, "structure", "boxes.yaml")
+    keys = ("plate_above_floor_mm", "guide_wall_mm", "depth_by_size_mm", "seated_top_mm", "grip")
+    for key in keys:
+        if key not in structure:
+            raise ConfigError(f"{where}: '{key}' 키가 없습니다")
+    depth = _need(structure, "depth_by_size_mm", where)
+    grip = _need(structure, "grip", where)
+    for size in SIZES:
+        if size not in depth:
+            raise ConfigError(f"{where}.depth_by_size_mm: '{size}' 키가 없습니다")
+    if "wall_thickness_mm" not in grip:
+        raise ConfigError(f"{where}.grip: 'wall_thickness_mm' 키가 없습니다")
+    return BoxStructure(
+        plate_above_floor_m=_opt_mm(structure["plate_above_floor_mm"]),
+        guide_wall_m=_opt_mm(structure["guide_wall_mm"]),
+        depth_by_size_m={size: _opt_mm(depth[size]) for size in SIZES},
+        seated_top_m=_opt_mm(structure["seated_top_mm"]),
+        grip_at=str(_need(grip, "at", f"{where}.grip")),
+        wall_thickness_m=_opt_mm(grip["wall_thickness_mm"]),
+    )
 
 
 def parse_cell(data: Mapping[str, Any]) -> tuple[dict[str, SlotSpec], NgTray]:
@@ -344,9 +422,8 @@ def parse_task(data: Mapping[str, Any]) -> TaskConfig:
             place_s=float(_need(t, "place", "task.yaml timeouts_s")),
             scan_s=float(_need(t, "scan", "task.yaml timeouts_s")),
         ),
-        reobserve_same_below=float(_need(r, "same_below", "task.yaml reobserve")),
-        reobserve_one_block_below=float(_need(r, "one_block_below", "task.yaml reobserve")),
-        stock_fraction_tol=float(_need(data, "stock_fraction_tol", where)),
+        reobserve_same_height_tol=float(_need(r, "same_height_tol", "task.yaml reobserve")),
+        reobserve_same_xy_tol_m=_opt_mm(_key(r, "same_xy_tol_mm", "task.yaml reobserve")),
         stock_offset_warn_m=mm_to_m(_need(data, "stock_offset_warn_mm", where)),
         extra_block_max_tilt_rad=deg_to_rad(_need(data, "extra_block_max_tilt_deg", where)),
         robot_disconnect_timeout_s=float(_need(data, "robot_disconnect_timeout_s", where)),
@@ -362,7 +439,8 @@ def check_config(cfg: KittingConfig) -> None:
            2) 자리 하나에 품목이 둘 이상 놓이지 않는지 (FR-201)
            3) 상자 구멍 크기마다 맞는 품목이 하나는 있는지
            4) warn_at 이 critical_at 보다 작지 않은지
-           5) task.yaml 값의 범위
+           5) 상자마다 n_2x2 가 구멍 표의 2x2 구멍 수와 같은지 (제안)
+           6) task.yaml 값의 범위
     """
     problems: list[str] = []
     used_slots: dict[str, str] = {}
@@ -382,6 +460,13 @@ def check_config(cfg: KittingConfig) -> None:
     # {…}: 집합(set). 품목들이 가진 크기를 겹치지 않게 모은다.
     product_sizes = {p.size for p in cfg.products.values()}
     for box in cfg.boxes.values():
+        # A는 n_2x2 로 상자 종류를 확인한다 (K2). 구멍 표와 다르면 맞는 상자도 204가 된다
+        count_2x2 = sum(1 for hole in box.holes if hole.hole_size == "2x2")
+        if box.n_2x2 != count_2x2:
+            problems.append(
+                f"{box.box_type}: n_2x2({box.n_2x2})가 "
+                f"구멍 표의 2x2 구멍 수({count_2x2})와 다릅니다"
+            )
         for hole in box.holes:
             if hole.hole_size not in product_sizes:
                 problems.append(
@@ -398,8 +483,11 @@ def check_config(cfg: KittingConfig) -> None:
         problems.append("task.yaml recovery_attempts는 0 이상이어야 합니다")
     if task.tick_hz <= 0:
         problems.append("task.yaml tick_hz는 0보다 커야 합니다")
-    if not 0 < task.reobserve_same_below < task.reobserve_one_block_below:
-        problems.append("task.yaml reobserve: 0 < same_below < one_block_below 이어야 합니다")
+    # 1 이상이면 '그대로'와 '한 개 줄어듦'의 높이 범위가 겹친다 (policy.judge_reobserve)
+    if not 0 < task.reobserve_same_height_tol < 1:
+        problems.append("task.yaml reobserve: 0 < same_height_tol < 1 이어야 합니다")
+    if task.reobserve_same_xy_tol_m is not None and task.reobserve_same_xy_tol_m <= 0:
+        problems.append("task.yaml reobserve: same_xy_tol_mm은 null 이거나 0보다 커야 합니다")
 
     if problems:
         raise ConfigError("설정이 맞지 않습니다:\n  - " + "\n  - ".join(problems))
@@ -413,9 +501,11 @@ def load_config(config_dir: str) -> KittingConfig:
     [예외] ConfigError — 노드는 이유를 로그로 남기고 시작하지 않는다 (D10 9.3)
     """
     slots, ng_tray = parse_cell(_read_yaml(config_dir, "cell.yaml"))
+    boxes_data = _read_yaml(config_dir, "boxes.yaml")
     cfg = KittingConfig(
         products=parse_products(_read_yaml(config_dir, "products.yaml")),
-        boxes=parse_boxes(_read_yaml(config_dir, "boxes.yaml")),
+        boxes=parse_boxes(boxes_data),
+        box_structure=parse_box_structure(boxes_data),
         slots=slots,
         ng_tray=ng_tray,
         task=parse_task(_read_yaml(config_dir, "task.yaml")),

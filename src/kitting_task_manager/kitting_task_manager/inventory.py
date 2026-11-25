@@ -29,6 +29,10 @@ from kitting_task_manager.codes import (
 )
 from kitting_task_manager.config import Product
 
+#: 높이로 센 개수가 정수에서 이만큼 넘게 벗어나면 그 자리를 UNKNOWN 으로 둔다 (개).
+#: task.yaml 에는 이 키가 없다 (D10 9.3). 높이로 세는 계산에만 쓰는 값이라 여기에 둔다 (제안)
+COUNT_FRACTION_TOL = 0.3
+
 
 # ---------------- 개수와 수준 계산 (D10 7.1, 7.2) ----------------
 def count_from_height(
@@ -111,13 +115,13 @@ class InventoryTable:
         self,
         products: Mapping[str, Product],
         floor_z_m: Mapping[str, float],
-        fraction_tol: float,
+        fraction_tol: float = COUNT_FRACTION_TOL,
     ) -> None:
         """
         [인자] products: item_code → Product (products.yaml)
                floor_z_m: slot_id → 자리 바닥 높이 (m). 실측 전 null 처리는 node.py 가 한다
                fraction_tol: 개수가 정수에서 이만큼 넘게 벗어나면 UNKNOWN
-                             (task.yaml stock_fraction_tol, 기본 0.3)
+                             (기본 COUNT_FRACTION_TOL)
         """
         self._floor_z_m = dict(floor_z_m)
         self._fraction_tol = fraction_tol

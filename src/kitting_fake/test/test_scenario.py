@@ -81,7 +81,7 @@ def test_parse_defaults_and_options():
         "S3": {"hidden_in_full_view": True},
         "S6": {"count": 2, "tilted": True},
     }
-    data["box"]["occupied_holes"] = [1, {"hole_index": 3, "item_code": "1x2_purple"}]
+    data["box"]["occupied_holes"] = [3, {"hole_index": 1, "item_code": "1x2_purple"}]
     data["inject"] = {"case": "P5", "at_attempt": 2}
     scenario = parse_scenario(data)
 
@@ -89,7 +89,7 @@ def test_parse_defaults_and_options():
     assert scenario.wrong_top == {"S1": "1x1_purple"}
     assert scenario.hidden_in_full_view == frozenset({"S3"})
     assert scenario.tilted == frozenset({"S6"})
-    assert scenario.occupied_holes == {1: "", 3: "1x2_purple"}
+    assert scenario.occupied_holes == {3: "", 1: "1x2_purple"}
     assert (scenario.inject_case, scenario.inject_at_attempt) == ("P5", 2)
     # timing을 적지 않으면 기본 가짜 시간을 쓴다.
     assert scenario.timing_s["go_pose_s"] == pytest.approx(0.5)
@@ -137,10 +137,11 @@ def test_build_world_cross_checks(cfg):
 def test_occupied_hole_gets_matching_item(cfg):
     """품목을 적지 않은 occupied_holes는 구멍 크기에 맞는 첫 품목으로 채운다 (T6)."""
     data = _basic()
-    data["box"]["occupied_holes"] = [0, 1]
+    data["box"]["occupied_holes"] = [0, 1, 3]
     world = build_world(parse_scenario(data), cfg)
     assert world.holes[0].item_code == "2x2_red"  # 구멍 0은 2x2
-    assert world.holes[1].item_code == "1x1_yellow"  # 구멍 1은 1x1
+    assert world.holes[1].item_code == "1x2_yellow"  # 구멍 1은 1x2
+    assert world.holes[3].item_code == "1x1_yellow"  # 구멍 3은 1x1
 
 
 # ---------------- 가짜 세계 ----------------
@@ -154,10 +155,10 @@ def test_pick_and_place_one_block(cfg):
     assert world.slots["S1"].count == 3
     assert world.held_item == "1x1_yellow"
 
-    world.put_in_hole(1)
+    world.put_in_hole(3)
     assert world.held_item == ""
-    assert world.holes[1].item_code == "1x1_yellow"
-    assert world.holes[1].seated is True
+    assert world.holes[3].item_code == "1x1_yellow"
+    assert world.holes[3].seated is True
 
 
 def test_recovery_moves(cfg):
@@ -166,11 +167,11 @@ def test_recovery_moves(cfg):
 
     # I1: 덜 끼운 블록을 다시 빼서 끼운다.
     world.take_from_slot("S1")
-    world.put_in_hole(1, seated=False)
-    assert world.holes[1].seated is False
-    assert world.take_from_hole(1) == "1x1_yellow"
-    world.put_in_hole(1)
-    assert world.holes[1].seated is True
+    world.put_in_hole(3, seated=False)
+    assert world.holes[3].seated is False
+    assert world.take_from_hole(3) == "1x1_yellow"
+    world.put_in_hole(3)
+    assert world.holes[3].seated is True
 
     # P6: 폭이 이상하면 자리로 되돌려 놓는다. 개수가 원래대로 돌아온다.
     world.take_from_slot("S2")
@@ -210,10 +211,10 @@ def test_impossible_moves_raise(cfg):
     world.take_from_slot("S2")
     with pytest.raises(WorldError, match="이미"):
         world.take_from_slot("S3")
-    world.put_in_hole(1)
+    world.put_in_hole(3)
     world.take_from_slot("S3")
     with pytest.raises(WorldError, match="이미"):
-        world.put_in_hole(1)
+        world.put_in_hole(3)
     with pytest.raises(WorldError, match="없는 구멍"):
         world.put_in_hole(99)
 
@@ -245,17 +246,17 @@ def test_block_drops_from_hole_onto_box_and_can_be_picked(cfg):
     """끼운 블록이 빠지면 구멍이 비고 상자 위에 놓인다. 집을 수 있으면 다시 집어 끼운다."""
     world = build_world(parse_scenario(_basic()), cfg)
     world.take_from_slot("S1")
-    world.put_in_hole(1)
+    world.put_in_hole(3)
 
-    spot = world.drop_from_hole(1, graspable=True)
+    spot = world.drop_from_hole(3, graspable=True)
 
-    assert world.holes[1].item_code == ""
+    assert world.holes[3].item_code == ""
     assert [(b.item_code, b.graspable, b.spot) for b in world.on_box] == [("1x1_yellow", True, 0)]
     # 상자 위 블록을 집어(SOURCE_POSE) 같은 구멍에 다시 끼운다
     assert world.take_from_box(spot) == "1x1_yellow"
     assert world.on_box == [] and world.held_item == "1x1_yellow"
-    world.put_in_hole(1)
-    assert world.holes[1].item_code == "1x1_yellow"
+    world.put_in_hole(3)
+    assert world.holes[3].item_code == "1x1_yellow"
 
 
 def test_block_on_box_that_cannot_be_grasped_stays(cfg):
@@ -273,7 +274,7 @@ def test_take_from_box_errors(cfg):
     with pytest.raises(WorldError, match="블록이 없다"):
         world.take_from_box(0)
     with pytest.raises(WorldError, match="떨어질 블록이 없다"):
-        world.drop_from_hole(1)
+        world.drop_from_hole(3)
     world.put_on_box("1x1_yellow")
     world.take_from_slot("S2")
     with pytest.raises(WorldError, match="이미"):
@@ -315,8 +316,8 @@ def test_box_block_events_keep_two_worlds_in_sync(cfg):
 
     events = [
         make_event(OP_TAKE_FROM_SLOT, slot_id="S1"),
-        make_event(OP_PUT_IN_HOLE, hole_index=1, seated=True),
-        make_event(OP_DROP_FROM_HOLE, hole_index=1, graspable=True),
+        make_event(OP_PUT_IN_HOLE, hole_index=3, seated=True),
+        make_event(OP_DROP_FROM_HOLE, hole_index=3, graspable=True),
         make_event(OP_PUT_ON_BOX, item_code="1x2_purple", graspable=False),
         make_event(OP_TAKE_FROM_BOX, spot=0),
     ]
@@ -340,8 +341,8 @@ def test_events_keep_two_worlds_in_sync(cfg):
 
     events = [
         make_event(OP_TAKE_FROM_SLOT, slot_id="S1"),
-        make_event(OP_PUT_IN_HOLE, hole_index=1, seated=True),
-        make_event(OP_SET_HOLE, hole_index=1, item_code="1x1_purple", seated=False),
+        make_event(OP_PUT_IN_HOLE, hole_index=3, seated=True),
+        make_event(OP_SET_HOLE, hole_index=3, item_code="1x1_purple", seated=False),
         make_event(OP_DROP_HELD),
     ]
     for event in events:
@@ -353,8 +354,8 @@ def test_events_keep_two_worlds_in_sync(cfg):
 
     assert vision_world == motion_world
     assert vision_world.slots["S1"].count == 3
-    assert vision_world.holes[1].item_code == "1x1_purple"
-    assert vision_world.holes[1].seated is False
+    assert vision_world.holes[3].item_code == "1x1_purple"
+    assert vision_world.holes[3].seated is False
 
 
 def test_unknown_event_is_error(cfg):

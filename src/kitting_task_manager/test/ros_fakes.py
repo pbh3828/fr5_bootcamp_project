@@ -342,12 +342,12 @@ class FakeCell:
 #: BASIC 주문 예 (구멍 번호, 품목). boxes.yaml BASIC 구멍 표와 맞는다
 BASIC_ITEMS = [
     (0, "2x2_blue"),
-    (1, "1x1_yellow"),
-    (2, "1x1_purple"),
-    (3, "1x2_yellow"),
-    (4, "1x1_orange"),
-    (5, "1x1_yellow"),
-    (6, "1x2_orange"),
+    (1, "1x2_yellow"),
+    (2, "1x2_orange"),
+    (3, "1x1_yellow"),
+    (4, "1x1_purple"),
+    (5, "1x1_orange"),
+    (6, "1x1_yellow"),
     (7, "1x1_purple"),
     (8, "1x1_orange"),
 ]

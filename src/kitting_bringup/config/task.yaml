@@ -35,7 +35,7 @@ recovery_attempts: 1
 # default: true. 11/23 확정 (켬)
 post_insert_check: true
 
-# 이송 중 웹캠(C920) 확인을 쓸지. false면 CheckHeldBlock을 건너뛰고 그리퍼 간격만 본다.
+# 이송 중 웹캠(C922 Pro Stream) 확인을 쓸지. false면 CheckHeldBlock을 건너뛰고 그리퍼 간격만 본다.
 # default: false. 이송 확인은 M3까지 끈다 (11/23 확정)
 # [이력] 11-23 박준영 true → false (이송 확인 M3까지 끔)
 use_webcam: false
@@ -62,18 +62,21 @@ timeouts_s:
 # 제안 (D06 8절 5번, D07 9절 6번 미정)
 robot_disconnect_timeout_s: 1.0
 
-# ---------------- 자리 재관찰 판정 (D10 5.2, 제안) ----------------
-# Δ = 집기 전 높이 − 재관찰 높이, h = 그 품목의 stack_height_mm
+# ---------------- 자리 재관찰 판정 (D10 5.2) ----------------
+# 집은 뒤 같은 자리를 다시 보고, 집은 위치와 count_estimate 를 집기 전과 비교한다
+# (11/24 펼쳐 두기). h = 그 품목의 stack_height_mm
 reobserve:
-  same_below: 0.5        # |Δ| < 0.5h 이면 높이가 그대로 → 105 (T1)
-  one_block_below: 1.5   # 0.5h ≤ Δ < 1.5h 이면 한 개 줄어든 것 → 통과, 재고 −1
+  # 집은 위치에 ±이 값 × h 안의 윗면이 있으면 블록이 그대로 있다고 본다 → 105 (T1).
+  # 범위 0 초과 1 미만 (default: 0.5)
+  same_height_tol: 0.5
+  # 집은 위치로 볼 거리 (mm). 다시 본 블록의 중심이 집은 위치에서 이 안에 있으면 같은 위치다.
+  # C가 정한다 (D10 9.3). null 이면 위치 비교를 하지 않는다 (제안).
+  # [실측 필요] 실물에서 다시 본 블록의 위치가 얼마나 흔들리는지 본 뒤 넣는다
+  same_xy_tol_mm: null
 
 # ---------------- 재고 (D10 7절, 제안) ----------------
-# 높이로 센 개수가 정수에서 이만큼 넘게 벗어나면 그 자리를 UNKNOWN 으로 둔다 (개).
-# 범위 0.1 ~ 0.5 (default: 0.3)
-stock_fraction_tol: 0.3
-
-# 더미가 자리 중심에서 이만큼 넘게 어긋나면 WARN 이벤트로 알린다 (mm). default: 5
+# SlotStock.offset_mm (자리 경계를 벗어난 블록의 최대 거리)이 이 값을 넘으면 개수는 쓰되
+# WARN 이벤트로 블록이 자리 경계를 벗어났음을 알린다 (mm). default: 5 (D10 7.5)
 # [실측 필요] 재고파악 시험(V6) 뒤 조정
 stock_offset_warn_mm: 5
 

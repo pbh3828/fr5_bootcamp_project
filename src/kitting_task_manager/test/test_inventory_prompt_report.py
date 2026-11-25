@@ -63,7 +63,7 @@ def test_pt6_level_for(count, warn_at, critical_at, level):
 def _table(cfg):
     """자리 바닥 높이를 0으로 둔 재고 표 (cell.yaml 실측 전과 같은 조건)."""
     floors = {slot_id: 0.0 for slot_id in cfg.slots}
-    return InventoryTable(cfg.products, floors, cfg.task.stock_fraction_tol)
+    return InventoryTable(cfg.products, floors)
 
 
 def test_pt6_starts_unknown_and_scan_fills(cfg):
@@ -329,7 +329,9 @@ def test_config_loads_real_files(cfg):
     assert cfg.task.timeouts.place_s == 90
     assert cfg.products["2x2_red"].stack_height_m == pytest.approx(0.050)
     assert cfg.task.stock_offset_warn_m == pytest.approx(0.005)
-    assert cfg.boxes["BASIC"].holes[0].xy_m == pytest.approx((-0.165, -0.0865))
+    assert cfg.boxes["BASIC"].holes[0].xy_m == pytest.approx((-0.095, 0.0))  # 2x2 쪽부터 (D10 9.2)
+    assert cfg.task.reobserve_same_height_tol == pytest.approx(0.5)
+    assert cfg.task.reobserve_same_xy_tol_m is None  # 정하기 전 (D10 9.3)
 
 
 def test_config_missing_dir_fails(tmp_path):
@@ -359,6 +361,83 @@ def test_config_requires_recovery_attempts_key(config_dir):
     assert parse_task(data).recovery_attempts == 1
     del data["recovery_attempts"]
     with pytest.raises(ConfigError, match="recovery_attempts"):
+        parse_task(data)
+
+
+def test_config_box_structure_reads_null_as_none(cfg):
+    """D10 9.2: boxes.yaml structure 를 읽는다. 실측 전 값(null)은 None 으로 남는다."""
+    structure = cfg.box_structure
+    assert structure.grip_at == "long_wall_center"  # 긴 벽 가운데 (11/24 확정)
+    assert set(structure.depth_by_size_m) == {"1x1", "1x2", "2x2"}
+    assert structure.seated_top_m is None and structure.wall_thickness_m is None
+    assert [box.n_2x2 for box in (cfg.boxes["BASIC"], cfg.boxes["PREMIUM"])] == [1, 2]
+
+
+def test_config_box_grip_width_is_zero_until_measured(cfg):
+    """벽 두께가 null 이면 상자 Goal 의 expected_width_mm 은 0, 재서 넣으면 그 값이다 (제안)."""
+    from dataclasses import replace  # 사본을 만들며 일부 값만 바꾼다
+
+    assert cfg.box_structure.grip_width_mm == 0.0
+    measured = replace(cfg.box_structure, wall_thickness_m=0.005)
+    assert measured.grip_width_mm == pytest.approx(5.0)
+
+
+def test_config_requires_structure_block(config_dir):
+    """D10 9.2: boxes.yaml 에 structure 블록이나 그 키가 없으면 노드를 시작하지 않는다."""
+    import yaml
+
+    from kitting_task_manager.config import parse_box_structure
+
+    with open(f"{config_dir}/boxes.yaml", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    assert parse_box_structure(data).plate_above_floor_m is None  # 값은 null 이어도 된다
+    del data["structure"]["grip"]["wall_thickness_mm"]
+    with pytest.raises(ConfigError, match="wall_thickness_mm"):
+        parse_box_structure(data)
+    del data["structure"]["depth_by_size_mm"]["2x2"]
+    with pytest.raises(ConfigError, match="2x2"):
+        parse_box_structure(data)
+    del data["structure"]
+    with pytest.raises(ConfigError, match="structure"):
+        parse_box_structure(data)
+
+
+def test_config_rejects_n_2x2_that_differs_from_hole_table(cfg):
+    """n_2x2 가 구멍 표의 2x2 구멍 수와 다르면 이유를 알려 준다 (A는 이 값으로 상자를 확인한다)."""
+    from dataclasses import replace
+
+    boxes = {**cfg.boxes, "BASIC": replace(cfg.boxes["BASIC"], n_2x2=2)}
+    with pytest.raises(ConfigError, match="n_2x2"):
+        check_config(replace(cfg, boxes=boxes))
+
+
+def test_config_rejects_bad_reobserve_tolerances(cfg):
+    """D10 9.3: 0 < same_height_tol < 1 이고, same_xy_tol_mm 은 null 이거나 0보다 크다."""
+    from dataclasses import replace
+
+    for bad in (0.0, 1.0):
+        with pytest.raises(ConfigError, match="same_height_tol"):
+            check_config(replace(cfg, task=replace(cfg.task, reobserve_same_height_tol=bad)))
+    with pytest.raises(ConfigError, match="same_xy_tol_mm"):
+        check_config(replace(cfg, task=replace(cfg.task, reobserve_same_xy_tol_m=0.0)))
+    # null(정하기 전)과 0보다 큰 값은 된다
+    check_config(replace(cfg, task=replace(cfg.task, reobserve_same_xy_tol_m=None)))
+    check_config(replace(cfg, task=replace(cfg.task, reobserve_same_xy_tol_m=0.0125)))
+
+
+def test_config_reads_same_xy_tol_and_requires_the_key(config_dir):
+    """D10 9.3: same_xy_tol_mm 은 null 이면 None, 숫자면 m 로 읽고, 키가 없으면 시작하지 않는다."""
+    import yaml
+
+    from kitting_task_manager.config import parse_task
+
+    with open(f"{config_dir}/task.yaml", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    assert parse_task(data).reobserve_same_xy_tol_m is None
+    data["reobserve"]["same_xy_tol_mm"] = 12.5
+    assert parse_task(data).reobserve_same_xy_tol_m == pytest.approx(0.0125)
+    del data["reobserve"]["same_xy_tol_mm"]
+    with pytest.raises(ConfigError, match="same_xy_tol_mm"):
         parse_task(data)
 
 
