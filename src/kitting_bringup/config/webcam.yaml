@@ -1,0 +1,23 @@
+# C922 고정 영상 전용 설정이다. 블록 확인 서비스는 M3까지 비활성이다 (D06).
+kitting_webcam:
+  ros__parameters:
+    # [이력] 11-25 Codex 신규 → C922 by-id 자동 선택, 영상 index0만 사용
+    device: auto
+    device_pattern: 'usb-*C922*video-index0'
+    # [이력] 11-25 Codex 신규 → VirtualBox 부하를 줄이는 640x360, 10fps 기본값
+    capture_width: 640
+    capture_height: 360
+    capture_fps: 10.0
+    fourcc: MJPG
+    output_width: 640
+    output_height: 360
+    publish_fps: 10.0
+    reconnect_interval_s: 2.0
+    frame_timeout_s: 2.0
+    frame_id: webcam_optical_frame
+    image_topic: /webcam/image_raw
+web_video_server:
+  ros__parameters:
+    # [이력] 11-25 Codex 신규 → 브라우저와 같은 PC/로컬 네트워크에서 영상 제공
+    address: '0.0.0.0'
+    port: 8080

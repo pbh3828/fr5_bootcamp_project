@@ -10,12 +10,14 @@
 <!-- 공통 상단 바를 유지한다. 연결 표시와 정지 버튼은 실제 장치 연결 전 시안이다. -->
 <header class="topbar">
 <nav class="navigation" aria-label="화면 이동"><a href="./index.html">main</a><a href="./camera.html" aria-current="page">camera</a><a href="./record.html">record</a></nav>
-<ul class="connections" aria-label="연결 상태 시안: 실제 연결 전">
-<li><span class="status-dot"></span>서버</li><li><span class="status-dot"></span>로봇</li><li><span class="status-dot"></span>리얼센스</li><li><span class="status-dot"></span>cctv</li>
+<ul class="connections" aria-label="서버 및 관절 수신 상태">
+<li id="server-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">서버</span></li><li id="joint-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">관절 대기</span></li><li data-state="WAITING"><span class="status-dot"></span>리얼센스</li><li id="webcam-connection" data-state="WAITING"><span class="status-dot"></span>cctv</li>
 </ul>
 <button class="estop" type="button" disabled title="화면 시안: 정지 명령 미연결">E-stop</button>
 </header>
-<!-- 서버 연결 전에는 배치와 페이지 이동만 제공한다. -->
-<main class="dashboard" aria-label="Camera 대시보드"><div class="panels"><section class="panel camera-panel"><h1>리얼 센스 카메라</h1></section><section class="panel camera-panel"><h2>로봇 움직임 =urdf로</h2></section><section class="panel camera-panel"><h2>웹캠 카메라</h2></section><section class="panel camera-panel"><h2>로봇 정보</h2></section></div><section class="log-panel"><h2>로그</h2></section></main>
+<!-- 로봇 모델과 읽기 전용 관절 수신을 표시한다. 영상 및 E-stop은 미연결이다. -->
+<main class="dashboard" aria-label="Camera 대시보드"><div class="panels"><section class="panel camera-panel"><h1>리얼 센스 카메라</h1></section><section class="panel camera-panel robot-panel"><div class="robot-panel-heading"><h2>로봇 움직임</h2><button id="reset-robot-view" type="button">시점 초기화</button></div><div id="robot-viewport" class="robot-viewport"><p id="robot-model-status" role="status">FR5 모델 로딩 중…</p></div><p id="robot-stream-status" class="robot-stream-status" data-state="WAITING" role="status">관절 데이터 대기</p></section><section class="panel camera-panel webcam-panel"><div class="webcam-panel-heading"><h2>웹캠 카메라</h2><span>C922</span></div><div class="webcam-viewport"><img id="webcam-image" alt="C922 고정 웹캠 실시간 영상" hidden><div id="webcam-placeholder"><strong>C922 영상 대기</strong><span>웹캠 연결과 실행 상태를 확인해 주세요</span></div></div><p id="webcam-stream-status" class="webcam-stream-status" role="status">웹캠 설정 확인 중…</p></section><section class="panel camera-panel robot-info-panel"><h2>로봇 정보</h2><p id="robot-source">ROS 토픽: 확인 중</p><p class="robot-info-note">관절 수신 상태이며 실제 로봇 연결 확인은 아닙니다.</p><dl id="robot-joints" class="robot-joints" aria-label="관절 각도"></dl><div class="robot-age">마지막 관절 수신 <strong id="robot-age">—</strong></div></section></div><section class="log-panel"><h2>로그</h2></section></main>
+<script type="module" src="./js/robot_viewer.bundle.js"></script>
+<script src="./js/webcam.js" defer></script>
 </body>
 </html>

@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<!-- 표시 서버는 관절 상태를 읽기만 한다. 로봇 제어는 B 모션 노드가 담당한다 (D06). -->
+<package format="3">
+  <name>kitting_dashboard</name><version>0.1.0</version>
+  <description>FR5 웹 화면과 관절 상태 수신 서버</description>
+  <maintainer email="pbh3828@mju.ac.kr">박봉현</maintainer>
+  <license>TODO</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rclpy</exec_depend><exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>ament_index_python</exec_depend><exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-fastapi</exec_depend><exec_depend>python3-uvicorn</exec_depend>
+  <exec_depend>launch</exec_depend><exec_depend>launch_ros</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

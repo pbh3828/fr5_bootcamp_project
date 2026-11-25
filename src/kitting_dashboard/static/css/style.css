@@ -128,3 +128,155 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .confirm-selection:disabled { background: #dce2e9; color: #687789; cursor: not-allowed; }
 .confirm-selection:focus-visible { outline: 3px solid #125dad; outline-offset: 3px; }
 .selection-confirmation { margin: 10px 0 0; padding: 10px; border: 1px solid #76a898; border-radius: 8px; background: #eef8f2; color: #17644c; font-size: 12px; line-height: 1.6; }
+
+/* 작업현황: 서버 연결 전에는 대기 상태로 표시한다. */
+.task-panel { padding: 22px clamp(18px,1.6vw,30px) 20px; text-align: left; min-height: 280px; max-height: max(280px,calc(100dvh - 440px)); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8290a2 transparent; color: #26394f; }
+.task-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid rgba(38,57,79,.18); }
+.task-heading h2 { font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
+.task-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #c6d1dd; border-radius: 20px; background: #eef2f6; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.task-badge > span { width: 7px; height: 7px; border-radius: 50%; background: #7a8b9e; }
+.task-content { margin-top: 16px; padding: 16px; border: 1px solid rgba(255,255,255,.7); border-radius: 14px; background: rgba(255,255,255,.87); }
+.task-order-meta { display: flex; justify-content: space-between; gap: 10px; color: #536174; font-size: 12px; }
+.task-order-meta strong { margin-left: 5px; color: #26394f; }
+.task-current { margin: 16px 0; padding: 14px; border-left: 3px solid #8299b1; border-radius: 0 9px 9px 0; background: #eef3f8; }
+.task-eyebrow { color: #536174; font-size: 11px; font-weight: 600; }
+.task-current h3 { margin: 7px 0; font-size: clamp(17px,1.2vw,21px); line-height: 1.4; letter-spacing: -.03em; }
+.task-current p { margin: 0; color: #536174; font-size: 12px; line-height: 1.6; }
+.task-progress-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+.task-progress-heading > span { font-size: 16px; font-weight: 700; }
+.task-progress-heading small { font-size: 11px; font-weight: 400; color: #536174; }
+.task-progress-track { height: 9px; margin: 9px 0 14px; border-radius: 20px; background: #dfe6ee; overflow: hidden; }
+.task-progress-track > span { display: block; width: 0; height: 100%; background: #315e89; border-radius: inherit; }
+.task-items { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.task-items > div { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid #d5dde6; border-radius: 9px; background: #f7f9fc; }
+.task-items > div > span { font-size: 12px; color: #536174; }
+.task-items strong { font-size: 17px; }
+.task-items small { font-size: 11px; font-weight: 400; color: #536174; }
+.task-stages { display: flex; align-items: start; padding: 0; margin: 18px 0; list-style: none; }
+.task-stages li { position: relative; flex: 1; display: flex; align-items: center; flex-direction: column; gap: 6px; color: #536174; font-size: 11px; }
+.task-stages li:not(:last-child)::after { content: ''; position: absolute; top: 12px; left: calc(50% + 17px); width: calc(100% - 34px); height: 1px; background: #c4cfdb; }
+.task-stages li > span { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid #c4cfdb; border-radius: 50%; background: #eef2f6; font-size: 11px; }
+.task-elapsed { display: flex; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid #d5dde6; font-size: 12px; }
+.task-elapsed strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.task-demo-note { margin: 10px 0 0; font-size: 11px; color: #536174; }
+@media(max-width:700px) { .task-panel { max-height: none; } }
+
+.task-metrics { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap: 10px; padding-top: 12px; border-top: 1px solid #d5dde6; }
+.task-success,.task-metrics .task-elapsed { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 7px; padding: 11px; border: 1px solid #d5dde6; border-radius: 9px; background: #f4f7fa; }
+.task-success > span { color: #536174; font-size: 12px; }
+.task-success > strong { font-size: 23px; line-height: 1.2; color: #26394f; }
+.task-success small { margin-left: 3px; font-size: 13px; font-weight: 400; }
+.task-success p { margin: 0; font-size: 10px; color: #536174; line-height: 1.5; }
+.task-metrics .task-elapsed > span { color: #536174; }
+
+/* 세트 선택 여부와 관계없이 메인 화면 세 패널 높이를 맞춘다. */
+.main-page .panels > .panel { height: max(280px,calc(100dvh - 440px)); min-height: 0; max-height: none; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8290a2 transparent; }
+@media(max-width:700px) { .main-page .panels > .panel { height: 420px; } }
+
+/* 여섯 공정 단계를 한 줄에 균등하게 표시한다. */
+.task-stages { gap: 0; }
+.task-stages li { min-width: 0; text-align: center; font-size: 10px; line-height: 1.5; word-break: keep-all; }
+.task-stages li > span { flex-shrink: 0; }
+
+/* 선반 재고: 비전 연결 전 미확인 수량은 0 대신 대시로 표시한다. */
+.inventory-panel { padding: 22px clamp(18px,1.6vw,30px) 20px; text-align: left; color: #26394f; }
+.inventory-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid rgba(38,57,79,.18); }
+.inventory-heading h2 { font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
+.inventory-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #c6d1dd; border-radius: 20px; background: #eef2f6; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.inventory-badge > span { width: 7px; height: 7px; border-radius: 50%; background: #7a8b9e; }
+.inventory-content { margin-top: 16px; padding: 16px; border: 1px solid rgba(255,255,255,.7); border-radius: 14px; background: rgba(255,255,255,.87); }
+.inventory-intro h3 { margin: 0; font-size: 16px; }
+.inventory-intro p { margin: 6px 0 16px; font-size: 12px; color: #536174; line-height: 1.5; }
+.inventory-list { display: grid; gap: 10px; margin: 0; }
+.inventory-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 14px; border: 1px solid #d5dde6; border-radius: 10px; background: #f4f7fa; }
+.inventory-item dt { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 700; }
+.inventory-code { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: #e1e9f2; color: #526b87; font-size: 12px; font-weight: 600; }
+.inventory-item small { display: block; margin-top: 5px; color: #536174; font-size: 11px; font-weight: 400; }
+.inventory-item dd { margin: 0; white-space: nowrap; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.inventory-item dd > span { margin-left: 7px; color: #536174; font-size: 13px; font-weight: 400; }
+.inventory-updated { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #d5dde6; color: #536174; font-size: 12px; }
+.inventory-updated strong { color: #26394f; font-weight: 600; }
+.inventory-note { margin: 10px 0 0; color: #536174; font-size: 11px; line-height: 1.6; }
+
+/* 각 분류 안에서 세 상품의 재고를 따로 표시한다. */
+.inventory-categories { display: grid; gap: 10px; }
+.inventory-category { padding: 11px 12px; border: 1px solid #d5dde6; border-radius: 10px; background: #f4f7fa; }
+.inventory-category h4 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 5px; padding-bottom: 7px; border-bottom: 1px solid #dce3eb; font-size: 14px; }
+.inventory-category h4 > span { color: #536174; font-size: 11px; font-weight: 400; }
+.inventory-category dl { margin: 0; }
+.inventory-product { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
+.inventory-product dt { color: #3d5066; font-size: 13px; }
+.inventory-product dd { margin: 0; color: #26394f; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.inventory-product dd > span { margin-left: 6px; color: #536174; font-size: 12px; font-weight: 400; }
+
+/* 재고 아홉 상품은 스크롤 없이 표시하고 내용 높이에 맞춰 패널을 확보한다. */
+.main-page .panels > .inventory-panel { height: auto; min-height: max(280px,calc(100dvh - 440px)); overflow: visible; }
+.inventory-panel .inventory-content { margin-top: 12px; padding: 12px; }
+.inventory-panel .inventory-intro h3 { font-size: 14px; }
+.inventory-panel .inventory-intro p { margin: 4px 0 10px; font-size: 11px; }
+.inventory-categories { gap: 8px; }
+.inventory-category { padding: 8px 10px; }
+.inventory-category h4 { margin-bottom: 6px; padding-bottom: 6px; font-size: 13px; }
+.inventory-category dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.inventory-product { flex-direction: column; align-items: flex-start; gap: 4px; padding: 2px 0; min-width: 0; }
+.inventory-product dt { font-size: 11px; line-height: 1.4; word-break: keep-all; }
+.inventory-product dd { font-size: 21px; }
+.inventory-panel .inventory-updated { margin-top: 10px; padding-top: 9px; font-size: 11px; }
+.inventory-panel .inventory-note { margin-top: 7px; font-size: 10px; }
+
+/* 3D 표시 영역은 패널 크기에 맞추고 카메라/제어 상태와 구분한다. */
+.connections li[data-state] .status-dot { background: #8492a3; }
+.connections li[data-state="RECEIVING"] .status-dot { background: #1bb778; }
+.camera-page .robot-panel { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 14px; gap: 10px; overflow: hidden; }
+.robot-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.robot-panel-heading h2,.robot-info-panel h2 { font-size: 18px; font-weight: 700; color: #26394f; }
+.robot-panel-heading button { min-height: 30px; border: 1px solid #bdc9d6; border-radius: 6px; padding: 5px 8px; background: #f4f7fb; color: #26394f; cursor: pointer; font-size: 11px; }
+.robot-panel-heading button:focus-visible { outline: 3px solid #125dad; outline-offset: 2px; }
+.robot-viewport { position: relative; flex: 1; min-height: 150px; border-radius: 10px; overflow: hidden; background: #eaf0f6; }
+.robot-viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#robot-model-status { position: absolute; left: 8px; right: 8px; bottom: 7px; margin: 0; padding: 5px; border-radius: 5px; background: rgba(255,255,255,.85); color: #536174; font-size: 10px; pointer-events: none; }
+.robot-stream-status { flex-shrink: 0; margin: 0; color: #536174; font-size: 12px; line-height: 1.4; }
+.robot-stream-status[data-state="RECEIVING"] { color: #17644c; }
+.robot-stream-status[data-state="STALE"] { color: #85460c; }
+.camera-page .robot-info-panel { display: block; padding: 18px; text-align: left; overflow-y: auto; color: #26394f; }
+#robot-source { margin: 12px 0 5px; font-size: 12px; overflow-wrap: anywhere; }
+.robot-info-note { margin: 0 0 12px; font-size: 11px; color: #536174; line-height: 1.5; }
+.robot-joints { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; margin: 0; }
+.robot-joints > div { padding: 7px 9px; background: rgba(255,255,255,.8); border: 1px solid #d5dde6; border-radius: 8px; }
+.robot-joints dt { font-size: 11px; color: #536174; }
+.robot-joints dd { margin: 5px 0 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.robot-age { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 11px; }
+
+.robot-viewport svg { display: block; width: 100%; height: 100%; touch-action: none; }
+
+/* 연결 상태를 작은 점과 두 줄 배지로 묶어 메뉴 옆에서 빠르게 읽게 한다. */
+.connections { gap: 8px; }
+.connections li { display: grid; grid-template-columns: 9px auto; align-items: center; column-gap: 8px; row-gap: 3px; min-width: 92px; padding: 9px 13px; border: 1px solid rgba(255,255,255,.65); border-radius: 12px; background: rgba(247,250,253,.78); box-shadow: inset 0 1px 0 rgba(255,255,255,.75),0 2px 7px rgba(25,43,64,.06); color: #33465c; font-size: 13px; font-weight: 600; line-height: 1.25; }
+.connections .status-dot { grid-column: 1; grid-row: 1 / 3; width: 9px; height: 9px; background: #8492a3; box-shadow: 0 0 0 4px rgba(132,146,163,.1); }
+.connections li::after { content: '대기'; grid-column: 2; color: #64758a; font-size: 10px; font-weight: 400; letter-spacing: .02em; }
+.connections li[data-state="RECEIVING"] { border-color: rgba(92,164,132,.45); background: rgba(239,250,244,.9); }
+.connections li[data-state="RECEIVING"] .status-dot { background: #20996b; box-shadow: 0 0 0 4px rgba(32,153,107,.1); }
+.connections li[data-state="RECEIVING"]::after { content: '연결됨'; color: #237456; }
+.connections #joint-connection[data-state="RECEIVING"]::after { content: '데이터 수신 중'; }
+.connections li[data-state="STALE"] { border-color: rgba(188,142,73,.5); background: rgba(255,248,235,.9); }
+.connections li[data-state="STALE"] .status-dot { background: #b78232; box-shadow: 0 0 0 4px rgba(183,130,50,.1); }
+.connections li[data-state="STALE"]::after { content: '수신 지연'; color: #8c621f; }
+.connections li[data-state="UNAVAILABLE"]::after { content: '연결 끊김'; }
+@media(max-width:1100px) { .connections { gap: 6px; } .connections li { min-width: 85px; padding: 7px 10px; font-size: 12px; } }
+@media(max-width:700px) { .connections { gap: 6px; } .connections li { min-width: 78px; padding: 7px 8px; } }
+
+/* 영상 프레임은 박스 안에서 비율을 유지한다. 끊긴 영상은 대기 안내로 대체한다. */
+.camera-page .webcam-panel { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; padding: 14px; overflow: hidden; }
+.webcam-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.webcam-panel-heading h2 { font-size: 18px; font-weight: 700; color: #26394f; }
+.webcam-panel-heading > span { padding: 4px 7px; border: 1px solid #bdc9d6; border-radius: 6px; background: #f4f7fb; color: #536174; font-size: 11px; }
+.webcam-viewport { position: relative; flex: 1; min-height: 150px; border-radius: 10px; overflow: hidden; background: #eaf0f6; }
+.webcam-viewport img { display: block; width: 100%; height: 100%; position: absolute; inset: 0; object-fit: contain; background: #152436; }
+.webcam-viewport img[hidden],#webcam-placeholder[hidden] { display: none; }
+#webcam-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; min-height: 150px; padding: 15px; color: #536174; text-align: center; }
+#webcam-placeholder strong { font-size: 16px; color: #26394f; }
+#webcam-placeholder span { font-size: 11px; line-height: 1.6; }
+.webcam-stream-status { margin: 0; min-height: 17px; font-size: 11px; color: #536174; line-height: 1.5; }
+.webcam-stream-status[data-state="RECEIVING"] { color: #17644c; }
+.webcam-stream-status[data-state="STALE"] { color: #85460c; }
+.connections #webcam-connection[data-state="RECEIVING"]::after { content: '영상 수신 중'; }

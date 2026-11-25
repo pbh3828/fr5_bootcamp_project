@@ -1,0 +1,16 @@
+{
+  "name": "kitting-dashboard-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild static/js/robot_viewer.js --bundle --format=esm --minify --outfile=static/js/robot_viewer.bundle.js"
+  },
+  "dependencies": {
+    "three": "0.180.0",
+    "urdf-loader": "0.12.6"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.11"
+  }
+}

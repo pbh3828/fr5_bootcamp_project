@@ -1,0 +1,20 @@
+# 대시보드 표시 설정이다. 관절 데이터는 rad이며 로봇 제어 IP는 사용하지 않는다 (D06).
+# [이력] 11-25 Codex 신규 → 로컬 표시 서버 및 FR5 관절 수신 기본값
+host: '127.0.0.1'
+port: 8000
+joint_topic: /joint_states
+broadcast_hz: 10
+stale_timeout_s: 2.0
+joint_names: [j1, j2, j3, j4, j5, j6]
+model_url: /assets/robots/fr5/fairino_description/urdf/fairino5_v6.urdf
+model_packages:
+  fairino_description: /assets/robots/fr5/fairino_description
+
+# [이력] 11-25 Codex 신규 → C922 ROS 영상 수신 상태와 영상 서버 연결 설정
+webcam_topic: /webcam/image_raw
+video_port: 8080
+webcam_timeout_s: 2.0
+webcam_publish_fps: 10
+webcam_jpeg_quality: 80
+webcam_request_timeout_s: 2.5
+webcam_status_interval_s: 1.0
