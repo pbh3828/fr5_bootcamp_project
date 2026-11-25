@@ -269,12 +269,14 @@ def cause_text(
     slot_id: str = "",
     box_type: str = "",
     attempt: int = 0,
+    attempt_limit: int = 0,
     inspections: int = 0,
 ) -> str:
     """버튼 창 둘째 줄의 원인 문장을 고른다 (D11 6.3 표). 상태를 바꾸지 않는다.
 
     [인자] item: 품목 표기 (config.Product.label), slot_id: 그 품목의 자리
-           box_type: 주문한 상자 종류, attempt: 지금 시도 번호, inspections: 한 06 검사 횟수
+           box_type: 주문한 상자 종류, attempt: 지금 시도 번호, attempt_limit: 그 구멍의 시도 한도
+           (모르면 0), inspections: 한 06 검사 횟수
     [반환] 마침표로 끝나는 한 문장. 표에 없는 경우는 CODE_TEXT 의 문장이다
     """
     code = int(code)
@@ -293,8 +295,11 @@ def cause_text(
         if situation == SIT_INSPECT_FAILED:
             count = inspections if inspections > 0 else 3
             return f"품질검사를 {count}번 했지만 통과하지 못했습니다."
-        # D11 6.3의 {max}: 시도를 다 써서 멈추므로 지금 시도 번호가 곧 한도다
-        if attempt > 0 and code in _RETRY_REASON:
+        # D11 6.3 '1xx 시도 소진'의 문장은 시도를 다 썼을 때만 쓴다. {max} 자리에는 지금 시도
+        # 번호를 넣는다 (다 썼으므로 한도와 같다). 시도가 남았는데 1xx 로 멈춘 경우(재관찰에서
+        # 블록을 못 찾음, 재시도 전 동작 실패)는 코드의 원인 문장을 쓴다 (제안)
+        used_up = attempt_limit <= 0 or attempt >= attempt_limit
+        if attempt > 0 and used_up and code in _RETRY_REASON:
             return f"{_RETRY_REASON[code]}으로 {attempt}번 시도했지만 실패했습니다."
     return CODE_TEXT.get(code, "모르는 결과 코드입니다.")
 
@@ -402,6 +407,7 @@ def build_text(
         slot_id=slot_id,
         box_type=box_type,
         attempt=attempt,
+        attempt_limit=attempt_limit,
         inspections=inspections,
     )
     tag = f"{case_id}, {int(code)}" if case_id else f"{int(code)}"

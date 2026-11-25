@@ -589,6 +589,16 @@ def test_prompt_sentences_follow_d11_table(kwargs, cause, todo):
     assert cause in text.cause and todo in text.todo
 
 
+def test_retry_count_sentence_only_when_attempts_are_used_up():
+    """'N번 시도했지만 실패했습니다'는 시도를 다 썼을 때만 쓴다. 남았으면 코드의 원인 문장이다."""
+    used_up = _text(prompt.SIT_HOLE_HALT, 101, "P3", attempt=3, attempt_limit=3)
+    assert "블록을 찾지 못함으로 3번 시도했지만 실패했습니다." in used_up.cause
+    # 시도가 남았는데 멈춘 경우: 예) 집은 뒤 자리 다시 보기에서 블록을 못 찾음
+    early = _text(prompt.SIT_HOLE_HALT, 101, "P3", step="reobserve", attempt=1, attempt_limit=3)
+    assert early.cause == "원인: 자리에서 블록을 찾지 못했습니다. (P3, 101)"
+    assert "블록과 자리를 확인한 뒤 버튼을 고르세요." in early.todo
+
+
 def test_prompt_step_labels_follow_d11():
     """단계의 화면 말이 D11 5.2 표와 같다. 새 단계도 이름이 있다."""
     labels = prompt.STEP_LABELS
