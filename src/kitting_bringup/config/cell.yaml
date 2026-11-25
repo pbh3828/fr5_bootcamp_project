@@ -128,12 +128,10 @@ tcp:
   #     hand_eye.yaml parent_link도 값을 같이 해 준다. 초기값 null.
   #! [이력] 11-25 문강호 null -> wrist3_link (실물 URDF의 마지막 링크 이름)
   parent_link: wrist3_link
-  # 손목 끝 링크에서 본 tcp 위치 [x, y, z] (mm).
-  # TODO(B): [실측 필요] D13 5.2로 구하고 5.3(CT-2, 기준 핀)으로 확인한 값 (D06 11절 3번 미정)
-  #! [이력] 11-25 문강호  [null, null, null] -> [0.0, 0.0, 155.0] 
+  # 손목 끝 링크에서 본 tcp 위치 [x, y, z] (mm). 초기값 [null, null, null]
+  #! [이력] 11-25 문강호  [null, null, null] -> [0.0, 0.0, 155.0] (D13 5.2로 실측한 값. 계산 153·직접 155. 5.3(CT-2, 기준 핀) 미확인)
   xyz_mm: [0.0, 0.0, 155.0]
-  # 손목 끝 링크에서 본 tcp 방향 [rx, ry, rz] (도). rx, ry 는 0, rz 는 그리퍼를 붙인 각도 (D13 5.2)
-  # default: [0.0, 0.0, 0.0]
+  # 손목 끝 링크에서 본 tcp 방향 [rx, ry, rz] (도). rx, ry 는 0, rz 는 그리퍼를 붙인 각도 (D13 5.2). default: [0.0, 0.0, 0.0]
   rpy_deg: [0.0, 0.0, 0.0]
   # tcp 좌표에서 손목 카메라(D435)가 튀어나온 축: "+x" | "-x" | "+y" | "-y".
   # 잡는 방향 두 후보 가운데 카메라가 자리 바깥(camera_side)을 향하는 쪽을 고를 때 쓴다 (D09 4.4).
@@ -272,9 +270,9 @@ collision_objects:
   - {name: box_stage, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # NG 트레이 바깥 형상. 높이는 안쪽 벽 위를 짚은 값 (D13 8.2의 4번)
   - {name: ng_tray, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
-  # 손목 카메라 D435 외형 90 × 25 × 25 mm 와 브래킷. 손목 끝 링크에 붙인다.
-  # TODO(B): [실측 필요] 크기와 위치는 D13 4.3의 G6으로 잰다 (붙일 링크는 D09 11절 4번 미정)
-  - {name: wrist_camera, attach: tcp.parent_link, size_m: [0.090, 0.025, 0.025],
+  # 손목 카메라 D435 외형 90 × 25 × 25 mm 와 브래킷. 손목 끝 링크에 붙인다. 초기값 [0.090, 0.025, 0.025]
+  #! [이력] 11-25 문강호. [0.090, 0.025, 0.025] -> [0.106, 0.064, 0.035] (실측: 흰 판 106 × 64 × 9 + 카메라 85 × 22 × 26)
+  - {name: wrist_camera, attach: tcp.parent_link, size_m: [0.106, 0.064, 0.035],
      xyz_m: [null, null, null], yaw_deg: 0.0}
 
 # ---------------- MoveIt 확인 기준 (D09 7절) ----------------
