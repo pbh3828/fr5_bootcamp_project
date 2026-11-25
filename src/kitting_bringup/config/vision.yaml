@@ -1,0 +1,229 @@
+# ==============================================================================
+# vision.yaml
+# 비전 노드(A)가 쓰는 모든 수치를 정한다: 카메라 토픽, 영상 처리 기준, 블록·재고·검사
+# 판정 기준, 마커 규격, 색 범위(HSV).
+#
+# 주로 고치는 파트(문의처): A (문강호)
+# 읽는 노드: kitting_vision (kitting_vision/config.py 의 parse_vision)
+# 단위 규칙: 키 끝에 단위를 붙인다 (_mm 밀리미터, _deg 도, _s 초, _px 픽셀).
+#            읽는 노드가 불러올 때 한 번 SI(m, rad, 초)로 바꾼다 (CONVENTIONS 3절).
+#            단위가 없는 키는 비율(0 ~ 1)이나 개수다.
+# 고치는 절차: 1) 값을 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (CONVENTIONS 3절).
+#                 예: # [이력] 11-24 문강호 6 → 4 (1x1 4단에서 옆면이 섞임)
+#                     top_band_mm: 4
+#              2) 실물에서 잰 값도 같은 [이력] 줄로 잰 날짜와 사람을 남긴다.
+#              3) 키를 더하거나 빼거나 이름·단위를 바꾸면 PR에서 4명 모두에게 알린다.
+#                 값만 바꾸면 그 키 바로 위에 [이력] 줄을 남긴다 (COMMIT_RULES 2절, CONVENTIONS 3절).
+#              4) 노드는 시작할 때 한 번 읽는다. 바꾼 값은 노드를 다시 켜야 반영된다.
+#              5) 색 범위나 판정 기준을 바꾸면 pytest 를 다시 돌린다 (D08 9.1).
+# [근거] D08 8절 (구성과 기본값은 제안), D06 6절, D13 6절, NFR-08 (설정 분리)
+# [실측 필요] 표시가 붙은 값은 실물 카메라·셀에서 재거나 맞춰야 한다. null 인 값은
+#     아직 재지 않았다는 뜻이며, 노드는 시작할 때 경고 로그로 알려 준다.
+# [설계서와의 차이] D08 8절 예시에 없는 키를 더했다. D08 본문에 숫자로만 적힌 기준을
+#     코드에 직접 쓰지 않기 위해서다 (D06 6절). 모두 제안이며, 아래에서 '(추가)'로 표시한다.
+#       frames.base_frame, camera.depth_unit_mm,
+#       processing.frame_timeout_s·tf_timeout_s·sync_slop_s·top_percentile·edge_erode_px·
+#       publish_debug_image, block.unit_mm·finger_depth_2x2_mm·gap_edge_margin_mm·
+#       handle_ring_min_share, guides.*, stock.stray_search_margin_mm,
+#       inspect.occupied_min_height_mm·hole_clearance_mm·hole_edge_margin_mm·
+#       extra_search_margin_mm,
+#       calibration.fail_code
+#     exposure 와 white_balance 는 D08 예시의 0 대신 null 로 둔다 (0도 쓸 수 있는 값이라
+#     '아직 안 잼'과 구별하려는 것이다).
+# ==============================================================================
+
+# ---------------- 좌표계 (D06 2.1) ----------------
+frames:
+  # 모든 결과를 이 좌표계로 바꿔 돌려준다. default: base_link (11/18 확정, D07 2절) (추가)
+  base_frame: base_link
+
+# ---------------- 카메라 (D08 3.1, D13 6절) ----------------
+camera:
+  # RealSense 드라이버 토픽 이름. 드라이버 버전에 따라 다르다.
+  # [실측 필요] 미정 (D08 10절 3번, D07 9절 5번). 실물에서 ros2 topic list 로 확인해 고친다
+  # 컬러 영상 (sensor_msgs/Image). 제안 설정: 1280x720, 15 fps
+  color_topic: /camera/camera/color/image_raw
+  # 컬러에 맞춘 깊이 영상 (sensor_msgs/Image, 16UC1). align_depth 를 켜야 나온다
+  depth_topic: /camera/camera/aligned_depth_to_color/image_raw
+  # 컬러 camera_info (sensor_msgs/CameraInfo). 깊이를 컬러에 맞췄으므로 컬러 것을 쓴다
+  info_topic: /camera/camera/color/camera_info
+
+  # 고정 노출값 (드라이버 단위). 자동 노출을 끄고 이 값을 쓴다 (D08 3.1)
+  # [실측 필요] D13 6.2 절차로 정해 적는다. null 이면 아직 정하지 않은 것이다
+  # [주의] 노드는 이 값을 드라이버에 넣지 않는다. 드라이버 매개변수 이름이 미정이라
+  #        (D13 6.2) 실행할 때 사람이 넣는다. 여기는 기록과 시작 경고에만 쓴다
+  exposure: null
+  # 고정 화이트밸런스 (K). [실측 필요] D13 6.2. null 이면 아직 정하지 않은 것이다
+  white_balance: null
+
+  # 깊이 치우침 = 읽은 깊이 − 실제 거리 (mm). 노드는 읽은 깊이에서 이 값을 뺀다 (D13 6.4)
+  # 범위 -10 ~ 10 (default: 0.0). [실측 필요] D13 6.4 절차 (ChArUco 보드 세 거리 평균)
+  depth_offset_mm: 0.0
+  # 16UC1 깊이 영상의 값 1이 뜻하는 거리 (mm). RealSense 기본은 1 mm (default: 1.0) (추가)
+  # 32FC1 영상은 m 로 보고 이 값을 쓰지 않는다
+  depth_unit_mm: 1.0
+
+# ---------------- 요청 하나의 처리 (D08 2.3, 4.2) ----------------
+processing:
+  # 요청을 받은 시각에 이 시간을 더한 뒤에 찍힌 프레임만 쓴다 (초). 로봇이 멈춘 직후의
+  # 흔들림을 피한다. 범위 0 ~ 1 (default: 0.3). 제안 (D08 2.3, D06 2.2)
+  settle_time_s: 0.3
+  # 모을 프레임 수. 깊이는 픽셀마다 중앙값을 쓴다. 범위 1 ~ 10 (default: 3). 제안 (D08 2.3)
+  n_frames: 3
+  # 프레임을 다 모을 때까지 기다리는 최대 시간 (초). 넘으면 206 NODE_TIMEOUT (S1).
+  # C의 비전 시간 제한 5초(task.yaml)보다 짧아야 한다. 범위 0.5 ~ 4 (default: 2.0) (추가)
+  frame_timeout_s: 2.0
+  # 마지막 프레임 시각의 TF를 기다리는 최대 시간 (초). 넘으면 206. default: 0.5 (추가)
+  tf_timeout_s: 0.5
+  # 컬러·깊이·camera_info 를 한 묶음으로 보는 시각 차이 (초). default: 0.05 (추가)
+  sync_slop_s: 0.05
+  # 자리 중심에서 사방 이 거리까지를 관심 영역으로 잡는다 (mm). default: 40 (D08 4.2의 1)
+  roi_half_size_mm: 40
+  # 영역 안 높이(z)의 이 백분위수를 맨 위 높이로 본다. 튀는 값 몇 개에 흔들리지 않는다.
+  # 범위 90 ~ 100 (default: 98) (D08 4.2의 2) (추가)
+  top_percentile: 98
+  # 맨 위 높이에서 이 안쪽에 드는 점을 윗면으로 본다 (mm). default: 6 (D08 4.2의 3)
+  # [실측 필요] 깊이 잡음을 보고 맞춘다 (VT-3)
+  top_band_mm: 6
+  # 관심 영역에서 깊이가 빈 픽셀이 이 비율을 넘으면 101 (P3). 범위 0 ~ 1 (default: 0.3)
+  # (D08 5.2의 1)
+  max_invalid_depth_ratio: 0.3
+  # 색을 볼 때 윗면 영역을 가장자리에서 이만큼 안쪽으로 줄인다 (픽셀). 모서리와 그림자를
+  # 뺀다. 범위 0 ~ 10 (default: 3) (D08 4.1) (추가)
+  edge_erode_px: 3
+  # 판정 결과를 그린 영상을 /vision/debug_image 로 발행할지. default: true (D07 4절, 선택)
+  # C와 D는 이 토픽에 의존하지 않는다 (추가)
+  publish_debug_image: true
+
+# ---------------- 블록 인식 (D08 4.3) ----------------
+# 수치는 모두 제안이다. 실물 블록으로 VT-1 ~ VT-3을 하며 맞춘다.
+block:
+  # 블록 한 변 (mm). 1x1은 25×25, 1x2는 25×50, 2x2 바탕은 50×50. default: 25
+  # 11/18 확정 (D07 2절) (추가)
+  unit_mm: 25
+  # 윗면 변 길이의 허용치 (mm, ±). 범위 1 ~ 10 (default: 5) (D08 4.3)
+  size_tolerance_mm: 5
+  # 윗면 법선이 수직에서 이보다 더 기울면 tilted 로 보고 잡지 않는다 (도). default: 5
+  tilt_max_deg: 5
+  # 자리 중심에서 이보다 더 어긋나면 로그로 남긴다 (mm). 잡을 수 있는지는 틈 검사로 정한다.
+  # default: 10 (D08 4.3)
+  offset_warn_mm: 10
+  # 윗면 픽셀 중 가장 많은 색이 이 비율 이상이어야 그 색으로 본다. 아니면 모름("").
+  # 범위 0.5 ~ 1 (default: 0.6) (D08 4.1)
+  color_min_share: 0.6
+  # 손가락 하나의 두께, 닫히는 방향 (mm). default: 18 (어림값 11/19)
+  # [실측 필요] B가 M0에 다시 재서 고친다 (D08 10절 6번)
+  finger_thickness_mm: 18
+  # 손가락이 윗면 아래로 들어가는 깊이 (mm). default: 12 (D09 grip_depth)
+  # [실측 필요] B가 M0에 다시 잰다 (D08 10절 6번)
+  finger_depth_mm: 12
+  # 2x2 손잡이를 잡을 때의 깊이 (mm). default: 15 (D09, D08 4.3) (추가)
+  finger_depth_2x2_mm: 15
+  # 틈 검사 띠를 블록 가장자리에서 이만큼 띄워 시작한다 (mm). 블록 가장자리의 번진
+  # 깊이 픽셀을 장애물로 보지 않기 위해서다. 범위 0 ~ 5 (default: 2) (추가)
+  # [실측 필요] 실물 깊이 영상의 가장자리 번짐을 보고 맞춘다
+  gap_edge_margin_mm: 2
+  # 2x2 손잡이 윗면에서 바탕 윗면까지 (mm). 1x1과 2x2를 가리는 데 쓴다. default: 25
+  handle_drop_mm: 25
+  # 손잡이 둘레 띠의 점 가운데 이 비율 이상이 바탕 높이에 있으면 2x2로 본다.
+  # 범위 0 ~ 1 (default: 0.5) (추가)
+  handle_ring_min_share: 0.5
+
+# ---------------- 자리 가이드 (D12 5.4) (추가) ----------------
+# 가이드는 자리 관심 영역 안에 있어서, 빼지 않으면 빈 자리를 1개로 센다 (D12 5.4).
+# 자리의 yaw_deg(cell.yaml)를 알 때만 적용한다. 모르면 가이드를 빼지 않고 경고한다.
+guides:
+  # 가이드 높이 (mm). 이 높이 이하이면서 가이드 안쪽 폭 밖에 있는 점은 판정에서 뺀다.
+  # 0이면 가이드를 빼지 않는다. 범위 0 ~ 30 (default: 25)
+  # [실측 필요] V1 결과(15, 20, 25 mm 중)로 정한다 (D12 5.4)
+  height_mm: 25
+  # 블록 면에서 가이드 안쪽 면까지 한쪽 여유 (mm). default: 1 (D12 5.4)
+  inner_margin_mm: 1
+
+# ---------------- 재고 추정 (D08 4.4, 5.3) ----------------
+stock:
+  # |높이 차 − 개수 × 블록 높이| 가 이보다 크면 LEVEL_UNKNOWN (mm). default: 6 (D08 4.4)
+  height_tolerance_mm: 6
+  # 자리 영역이 화면 안에 이 비율 이상 들어와야 잰다. 아니면 LEVEL_UNKNOWN.
+  # 범위 0 ~ 1 (default: 0.9) (D08 5.3)
+  min_visible_ratio: 0.9
+  # 자리 영역의 깊이 유효 픽셀이 이 비율 이상이어야 잰다. default: 0.8 (D08 5.3)
+  min_valid_depth_ratio: 0.8
+  # 자리 밖에서 테이블보다 이만큼 이상 높은 덩어리를 자리 밖 블록으로 본다 (mm).
+  # default: 20 (D08 5.3)
+  stray_min_height_mm: 20
+  # 자리 밖 블록을 찾는 범위: 자리 중심들을 감싼 사각형에서 이만큼 넓힌다 (mm).
+  # 보관 판 420 × 260 mm 에서 바깥 자리 중심부터 판 끝까지가 60 ~ 95 mm 다 (D12 5.5).
+  # default: 90 (추가). [실측 필요] 만든 보관 판을 보고 맞춘다
+  stray_search_margin_mm: 90
+
+# ---------------- 상자 확인과 품질검사 (D08 5.4, 5.5) ----------------
+inspect:
+  # 구멍 안 높이가 구멍 바닥 + 이 값 이하이면 VERDICT_EMPTY (mm). default: 5 (Q4)
+  empty_margin_mm: 5
+  # 윗면이 기대 높이보다 이만큼 넘게 높으면 VERDICT_NOT_SEATED (mm). default: 4 (Q3)
+  # [실측 필요] VT-6에서 맞춘다 (비전 목표 ±1.5 mm, D08 7.1)
+  seat_tolerance_mm: 4
+  # 상자 윗면보다 이만큼 넘게 높은 덩어리를 남는 블록으로 본다 (mm). default: 10 (Q5)
+  extra_min_height_mm: 10
+  # 구멍 바닥보다 이만큼 넘게 높은 점이 있으면 occupied (mm). default: 10 (D08 5.4의 3)
+  # (추가)
+  occupied_min_height_mm: 10
+  # 구멍이 블록보다 큰 만큼 (mm, 양쪽 합). 구멍 영역을 정하는 데 쓴다. default: 2
+  # (D12 6.1) (추가). [실측 필요] 구멍 여유는 미정 (D08 10절 7번)
+  hole_clearance_mm: 2
+  # 구멍 안 높이를 잴 때 구멍 가장자리에서 이만큼 안쪽만 본다 (mm). 비스듬히 볼 때
+  # 보이는 구멍 벽과 윗판 가장자리의 번진 깊이 픽셀을 빼기 위해서다.
+  # 범위 0 ~ 8 (default: 3) (추가). [실측 필요] 실물 상자 영상을 보고 맞춘다 (VT-6)
+  hole_edge_margin_mm: 3
+  # 남는 블록을 찾는 범위: 구멍들을 감싼 사각형에서 이만큼 넓힌다 (mm). default: 40 (추가)
+  extra_search_margin_mm: 40
+  # 상자 마커가 LocateBox 때보다 이만큼 넘게 움직였으면 204 BOX_PROBLEM (mm). default: 3
+  box_move_tolerance_mm: 3
+  # 같은 판정의 각도 기준 (도). default: 2 (D08 5.5)
+  box_move_tolerance_deg: 2
+
+# ---------------- 00 자가 점검 (D08 5.1) ----------------
+calibration:
+  # 기준 마커 번호. cell.yaml ref_marker.id 와 같아야 한다. default: 0 (제안, D08 6절)
+  ref_marker_id: 0
+  # 기준 마커 위치 오차가 이 이내면 통과 (mm). default: 3.0 (D03 NFR-01)
+  max_position_error_mm: 3.0
+  # 기준 마커 각도 오차가 이 이내면 통과 (도). default: 2.0 (D08 5.1)
+  max_angle_error_deg: 2.0
+  # 마커를 못 찾거나 오차가 기준을 넘을 때 돌려줄 결과 코드. default: 211 (추가)
+  # [!] 211 CALIBRATION_ERROR 는 D08 5.1의 제안이며 D07 3절(ResultCode.msg)에 아직 없다
+  #     (미정, D08 10절 2번). 2xx라 C는 즉시 정지로 다룬다. 정해지면 이 값을 고친다
+  fail_code: 211
+
+# ---------------- 마커 (D08 6절) ----------------
+# 마커 종류, 번호, 크기는 제안이다 (미정, D08 10절 5번).
+# 상자 마커 번호와 키트 종류의 대응은 boxes.yaml 의 marker_id 에 있다.
+markers:
+  # ArUco 사전 이름 (cv2.aruco 의 상수 이름). default: DICT_4X4_50
+  dictionary: DICT_4X4_50
+  # 기준 마커 검은 사각형의 한 변 (mm). default: 40.0 (도면 값)
+  # [실측 필요] 인쇄물을 캘리퍼스로 재서 고친다. 1% 틀리면 거리도 1% 틀린다 (D12 7.3)
+  ref_marker_size_mm: 40.0
+  # 상자 안 마커의 한 변 (mm). default: 15.0 (11/24 확정). [실측 필요] 위와 같음
+  # [이력] 11-24 문강호 30.0 → 15.0 (상자 안 마커 15 mm 확정)
+  box_marker_size_mm: 15.0
+
+# ---------------- 색 범위 (D08 4.1, D13 6.3) ----------------
+# OpenCV HSV 기준이다: H 0 ~ 179, S·V 0 ~ 255.
+#   h      H 구간 목록 [[시작, 끝], ...] (양 끝 포함). 빨강은 0 근처와 179 근처 두 구간
+#   s_min  채도가 이 값 이상
+#   v_min  밝기가 이 값 이상
+# 어느 범위에도 들지 않는 픽셀(테이블, 그림자)은 배경으로 본다. 색끼리 h 가 겹치면
+# 노드가 시작하지 않는다.
+# [실측 필요] 아래는 D08 4.1의 시작값이다. 셀 조명에서 실물 블록을 찍어 맞춘 뒤
+#     measured_on 에 날짜를 적고 VT-1을 돌린다 (D13 6.3). 조명을 바꾸면 다시 맞춘다.
+colors:
+  # 색 범위를 맞춘 날짜 "YYYY-MM-DD". null 이면 아직 맞추지 않은 시작값이다
+  measured_on: null
+  red: {h: [[0, 8], [170, 179]], s_min: 100, v_min: 70}
+  orange: {h: [[9, 20]], s_min: 100, v_min: 70}
+  yellow: {h: [[21, 35]], s_min: 80, v_min: 80}
+  green: {h: [[36, 85]], s_min: 60, v_min: 50}
+  blue: {h: [[86, 125]], s_min: 60, v_min: 50}
+  purple: {h: [[126, 169]], s_min: 50, v_min: 40}
