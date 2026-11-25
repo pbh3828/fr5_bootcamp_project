@@ -165,6 +165,9 @@ class PickSource(IntEnum):
     SLOT = 0  # 보관 자리에서 집기
     HOLE = 1  # 상자 구멍에서 다시 빼기 (I1, Q1~Q3 복구)
     POSE = 2  # 구멍·자리 밖의 블록을 top_pose 로 집기 (11/23 확정)
+    # 상자 대기 자리의 빈 상자 집기 (05 처음, 11/24 확정, D07 8절 16번).
+    # top_pose = LocateBox.box_pose, item_code = box_type
+    BOX = 3
 
 
 class PlaceTarget(IntEnum):
@@ -173,6 +176,9 @@ class PlaceTarget(IntEnum):
     HOLE = 0
     NG_TRAY = 1
     SHELF_SLOT = 2  # 보관 자리로 되돌려 놓기 (P6)
+    # 꺼낸 상자를 작업대 지그에 놓기 (05 처음, 11/24 확정, D07 8절 17번).
+    # target_pose 는 비우고 B가 cell.yaml 의 box_jig 자세를 쓴다
+    JIG = 3
 
 
 # ---------------- 관리자 버튼 (D07 6.4, srv/OperatorCommand.srv) ----------------
