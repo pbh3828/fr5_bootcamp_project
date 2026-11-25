@@ -185,7 +185,7 @@ flowchart TB
 
 ## 3. 주문 1건 처리 흐름
 
-정상 흐름(3.2)과 예외 처리(3.3)를 나눠 그렸습니다. 주문마다 05의 처음에 로봇이 상자 대기 자리(보관 테이블 위, 로봇 앞과 가까운 쪽, 7.3)에서 주문한 빈 상자를 꺼내 지그에 놓고, 상자 안 15 mm 마커(ID 10 BASIC, 11 PREMIUM)와 2x2 구멍 수로 종류를 확인합니다 (🟢 11/24). 완성 상자를 꺼내고 대기 자리에 빈 상자를 채우는 일은 사람이 합니다. 재고는 높은 곳의 전체 보기(`SHELF_VIEW_ALL`)로 먼저 보고, 집을 자리 위 0.3 m에서 다시 봅니다 (🟢 11/24 두 단계 보기). 블록은 자리 안에 펼쳐 두고, 겹친 곳은 깊이로 셉니다. 구멍 하나는 ⑥~⑪ 여섯 단계를 거치고, 구멍은 `hole_index` 순서(2x2 쪽 끝부터)로 채웁니다 (D02, D06 4절, D03 FR-307). 블록은 가이드 벽 윗면과 이웃 블록 윗면 중 높은 쪽보다 1~3 mm 위에서 놓아 떨어뜨립니다 (🟢 11/24). 구멍마다 진행 상태는 `TaskState.hole_status`로 화면에 보냅니다 (🟢 11/23).
+정상 흐름(3.2)과 예외 처리(3.3)를 나눠 그렸습니다. 주문마다 05의 처음에 로봇이 상자 대기 자리(보관 테이블 위, 로봇 앞과 가까운 쪽, 7.2.1)에서 주문한 빈 상자를 꺼내 지그에 놓고, 상자 안 15 mm 마커(ID 10 BASIC, 11 PREMIUM)와 2x2 구멍 수로 종류를 확인합니다 (🟢 11/24). 완성 상자를 꺼내고 대기 자리에 빈 상자를 채우는 일은 사람이 합니다. 재고는 높은 곳의 전체 보기(`SHELF_VIEW_ALL`)로 먼저 보고, 집을 자리 위 0.3 m에서 다시 봅니다 (🟢 11/24 두 단계 보기). 블록은 자리 안에 펼쳐 두고, 겹친 곳은 깊이로 셉니다. 구멍 하나는 ⑥~⑪ 여섯 단계를 거치고, 구멍은 `hole_index` 순서(2x2 쪽 끝부터)로 채웁니다 (D02, D06 4절, D03 FR-307). 블록은 가이드 벽 윗면과 이웃 블록 윗면 중 높은 쪽보다 1~3 mm 위에서 놓아 떨어뜨립니다 (🟢 11/24). 구멍마다 진행 상태는 `TaskState.hole_status`로 화면에 보냅니다 (🟢 11/23).
 
 ### 3.1 전체 흐름
 
@@ -366,19 +366,19 @@ sequenceDiagram
 
 | 번호 | 문서 | 구분 | 파일 | 주 담당 | 팀이 정할 것 |
 |---|---|---|---|---|---|
-| D01 | 기획서 | 🧭 | [docs/](docs/temp/MakingRobot_기획서_v0.8.pdf) | 전체 | 5 |
-| D02 | 서비스 시나리오 명세서 | 🧭 | [docs/](docs/temp/MakingRobot_서비스시나리오명세서_v0.8.pdf) | C | 4 |
-| D03 | 요구사항 명세서 (SRS) | 🧭 | [docs/](docs/temp/MakingRobot_SRS_v0.8.pdf) | 전체 | 5 |
-| D04 | WBS·일정표 | 🧭 | [docs/](docs/temp/MakingRobot_WBS_v0.8.pdf) | 전체 | - |
-| D05 | 시스템 아키텍처 | 🧭 | [docs/](docs/temp/MakingRobot_시스템아키텍처_v0.8.pdf) | 전체 | 5 |
-| D06 | 시스템 설계서 | 🧭 | [docs/](docs/temp/MakingRobot_시스템설계서_v0.8.pdf) | C | 6 |
-| D07 | 통신 인터페이스 명세서 | 🧭 | [docs/](docs/temp/MakingRobot_통신인터페이스명세서_v0.8.pdf) | C (전원 검토) | 6 |
-| D08 | 상세설계서: 비전 | 📝 | [docs/](docs/temp/MakingRobot_상세설계서_비전_v0.8.pdf) | A | 5 |
-| D09 | 상세설계서: 로봇 제어 | 📝 | [docs/](docs/temp/MakingRobot_상세설계서_로봇제어_v0.8.pdf) | B | 8 |
-| D10 | 상세설계서: planner·데이터 | 📝 | [docs/](docs/temp/MakingRobot_상세설계서_planner데이터_v0.8.pdf) | C · D | 1 |
-| D11 | GUI 설계서 | 📝 | [docs/](docs/temp/MakingRobot_GUI설계서_v0.8.pdf) | D | 3 |
-| D12 | 셀 배치·제작 도면과 부품표 | 🧭 | [docs/](docs/temp/MakingRobot_셀배치도면과부품표_v0.8.pdf) | B · D | 11 |
-| D13 | 캘리브레이션 절차서 | 📝 | [docs/](docs/temp/MakingRobot_캘리브레이션절차서_v0.8.pdf) | B · A | 10 |
+| D01 | 기획서 | 🧭 | [docs/](docs/temp/MakingRobot_D01_ProjectPlan_v0.8.pdf) | 전체 | 5 |
+| D02 | 서비스 시나리오 명세서 | 🧭 | [docs/](docs/temp/MakingRobot_D02_ServiceScenarioSpec_v0.8.pdf) | C | 4 |
+| D03 | 요구사항 명세서 (SRS) | 🧭 | [docs/](docs/temp/MakingRobot_D03_SRS_v0.8.pdf) | 전체 | 5 |
+| D04 | WBS·일정표 | 🧭 | [docs/](docs/temp/MakingRobot_D04_WBS_v0.8.pdf) | 전체 | - |
+| D05 | 시스템 아키텍처 | 🧭 | [docs/](docs/temp/MakingRobot_D05_SystemArchitecture_v0.8.pdf) | 전체 | 5 |
+| D06 | 시스템 설계서 | 🧭 | [docs/](docs/temp/MakingRobot_D06_SystemDesignSpec_v0.8.pdf) | C | 6 |
+| D07 | 통신 인터페이스 명세서 | 🧭 | [docs/](docs/temp/MakingRobot_D07_InterfaceSpec_v0.8.pdf) | C (전원 검토) | 6 |
+| D08 | 상세설계서: 비전 | 📝 | [docs/](docs/temp/MakingRobot_D08_DetailedDesign_Vision_v0.8.pdf) | A | 5 |
+| D09 | 상세설계서: 로봇 제어 | 📝 | [docs/](docs/temp/MakingRobot_D09_DetailedDesign_RobotControl_v0.8.pdf) | B | 8 |
+| D10 | 상세설계서: planner·데이터 | 📝 | [docs/](docs/temp/MakingRobot_D10_DetailedDesign_PlannerData_v0.8.pdf) | C · D | 1 |
+| D11 | GUI 설계서 | 📝 | [docs/](docs/temp/MakingRobot_D11_GUIDesignSpec_v0.8.pdf) | D | 3 |
+| D12 | 셀 배치·제작 도면과 부품표 | 🧭 | [docs/](docs/temp/MakingRobot_D12_CellLayoutBOM_v0.8.pdf) | B · D | 11 |
+| D13 | 캘리브레이션 절차서 | 📝 | [docs/](docs/temp/MakingRobot_D13_CalibrationProcedure_v0.8.pdf) | B · A | 10 |
 
 D14 이후 문서(위험성 평가서, QA Sheet, 운영·시연 절차서, 결과보고서, 발표자료 등)는 아직 이 세트에 들어 있지 않습니다.
 
