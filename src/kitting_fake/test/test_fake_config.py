@@ -164,3 +164,22 @@ def test_load_real_config_files():
     assert cfg.boxes["BASIC"].hole(0).seated_top_m == 0.0
     assert "boxes.yaml structure.seated_top_mm" in cfg.null_keys
     assert "slots.S1.floor_z_m" in cfg.null_keys
+
+
+def test_box_stage_null_values_become_zero_and_are_listed():
+    """cell.yaml box_stage 의 null(실측 전)은 0.0으로 읽고 키 이름을 null_keys에 모은다."""
+    from kitting_fake.fake_config import parse_box_stage
+
+    data = {
+        "box_stage": {
+            "BASIC": {"xyz_m": [None, None, None], "yaw_deg": None},
+            "PREMIUM": {"xyz_m": [0.2, -0.3, 0.03], "yaw_deg": 90.0},
+        }
+    }
+    null_keys: list[str] = []
+    stage = parse_box_stage(data, null_keys)
+    assert stage["BASIC"] == (0.0, 0.0, 0.0, 0.0)
+    assert stage["PREMIUM"] == pytest.approx((0.2, -0.3, 0.03, math.pi / 2))
+    assert "box_stage.BASIC.xyz_m[0]" in null_keys and "box_stage.BASIC.yaw_deg" in null_keys
+    assert not any(key.startswith("box_stage.PREMIUM") for key in null_keys)
+    assert parse_box_stage({}, []) == {}  # 키가 없으면 빈 사전

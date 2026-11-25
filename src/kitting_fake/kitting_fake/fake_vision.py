@@ -22,6 +22,9 @@ A 파트 비전 노드(kitting_vision)를 대신하는 가짜 노드다. mode:=f
   - Pose의 방향(orientation)은 단위 쿼터니언으로 둔다. 가짜 모션이 쓰지 않기 때문이다.
   - InspectBox 의 extra_block_poses 는 가짜 세계의 '상자 위 블록'을 가짜 위치로 낸다
     (scenario.box_block_xyz). fake_motion 은 그 위치로 어느 블록인지 되찾는다 (제안).
+  - LocateBox 가 상자 대기 자리를 보는지 지그를 보는지는 로봇이 마지막으로 도착한 자세
+    (가짜 세계의 view)로 정한다. 진짜 A도 요청에 '어디를 보는지'가 없어 같은 방법을 쓴다 (제안).
+  - 자리 안 블록의 위치는 가짜 배치(scenario.slot_block_xyz)로 낸다 (제안).
 [!] 진짜 kitting_vision과 함께 띄우지 않는다 (같은 서비스 이름, D06 9.3).
 ==============================================================================
 """
@@ -34,6 +37,7 @@ import rclpy
 from geometry_msgs.msg import Pose
 
 from kitting_fake.injector import (
+    EFFECT_BOX_TYPE_MISMATCH,
     EFFECT_EXTRA_BLOCK,
     EFFECT_EXTRA_BLOCK_LYING,
     EFFECT_HOLE_DROP_GRASPABLE,
@@ -48,15 +52,18 @@ from kitting_fake.injector import (
     TARGET_INSPECT_BOX_FULL,
     TARGET_INSPECT_BOX_SINGLE,
     TARGET_LOCATE_BOX,
+    TARGET_LOCATE_STAGE,
 )
 from kitting_fake.node_base import FakeNodeBase
 from kitting_fake.scenario import (
+    BOX_AT_STAGE,
     OP_DROP_FROM_HOLE,
     OP_PUT_ON_BOX,
     OP_SET_HOLE,
     WorldError,
     box_block_xyz,
     other_item,
+    slot_block_xyz,
 )
 from kitting_interfaces.msg import HoleInspection, HoleTarget, ResultCode, SlotStock
 from kitting_interfaces.srv import (
@@ -67,6 +74,9 @@ from kitting_interfaces.srv import (
     LocateBox,
 )
 
+#: 상자 대기 자리를 보는 관찰 자세 이름 (D07 7절 GoPose). 이 자세에서 부른 LocateBox 는
+#: 상자 대기 자리의 상자를 찾는다
+VIEW_BOX_STAGE = "BOX_STAGE_VIEW"
 #: 전체 자리를 한 화면에 보는 관찰 자세 이름 (D07 7절 GoPose)
 VIEW_ALL = "SHELF_VIEW_ALL"
 #: CheckCalibration이 돌려주는 가짜 오차. 합격 기준은 3 mm, 2도 (D08 5.1)
@@ -120,7 +130,7 @@ class FakeVision(FakeNodeBase):
     def _on_detect_block(
         self, request: DetectBlock.Request, response: DetectBlock.Response
     ) -> DetectBlock.Response:
-        """자리 맨 위 블록을 관찰한 결과를 돌려준다. 판정 순서는 D08 5.2를 따른다.
+        """자리 위에서 다시 보고 집을 블록 하나를 고른다. 판정 순서는 D08 5.2를 따른다.
 
         [호출] C가 자리 관찰(observe_slot)과 집은 뒤 재관찰(reobserve)에서 (D06 4.2)
         [반환] code: OK / 101 / 102 / 201 / 301, 주입 때는 그 코드
@@ -137,14 +147,7 @@ class FakeVision(FakeNodeBase):
                 self.get_logger().warn(f"자리 {request.slot_id}: 설정에 없는 자리 (101)")
                 response.code = ResultCode.BLOCK_NOT_FOUND
                 return response
-            product = self.cfg.products[slot.item_code]
             expected = request.expected_item or slot.item_code
-            # 맨 위 높이 = 자리 바닥 + 개수 x 블록 높이 (D12 3.2)
-            top_height = spec.floor_z_m + slot.count * product.stack_height_m
-            det.top_height = float(top_height)
-            det.count_estimate = slot.count
-            det.top_pose = _pose(spec.x_m, spec.y_m, top_height)
-            det.grasp_yaw = float(spec.yaw_rad)
 
             if injection is not None:
                 # 오류 주입: 세계는 그대로 두고 응답만 바꾼다.
@@ -165,7 +168,7 @@ class FakeVision(FakeNodeBase):
             det.found = True
             det.detected_item = slot.top_item
             det.matches = slot.top_item == expected
-            # 2) 다른 품목이 쌓여 있으면 즉시 정지 (P2, 201)
+            # 2) 다른 품목이 놓여 있으면 즉시 정지 (P2, 201)
             if not det.matches:
                 response.code = ResultCode.SLOT_STOCK_MISMATCH
                 return response
@@ -173,7 +176,24 @@ class FakeVision(FakeNodeBase):
             if slot.tilted:
                 response.code = ResultCode.BLOCK_NOT_GRASPABLE
                 return response
-            # 4) 정상
+            # 4) 정상: 이때만 top_pose, grasp_yaw, top_height, count_estimate 를 채운다 (D08 5.2).
+            #    고른 블록은 가장 높은 것, 같으면 바깥쪽이다 (D08 4.2, SlotState.chosen)
+            product = self.cfg.products[slot.item_code]
+            cell, level = slot.chosen
+            x, y, z = slot_block_xyz(
+                (spec.x_m, spec.y_m),
+                spec.floor_z_m,
+                spec.yaw_rad,
+                product.size,
+                product.stack_height_m,
+                slot.capacity,
+                cell,
+                level,
+            )
+            det.top_pose = _pose(x, y, z)
+            det.top_height = float(z)
+            det.grasp_yaw = float(spec.yaw_rad)
+            det.count_estimate = slot.count  # 자리 안 블록 수: 펼쳐 둔 것 + 겹친 것
             det.graspable = True
             det.confidence = 1.0
             response.code = ResultCode.OK
@@ -186,7 +206,8 @@ class FakeVision(FakeNodeBase):
     ) -> EstimateStock.Response:
         """관찰 자세 하나에서 자리별 재고를 잰 결과를 돌려준다.
 
-        [호출] C가 재고파악(ScanTree)에서 전체 한 번, UNKNOWN 자리마다 한 번 (D10 3.3)
+        [호출] C가 재고파악(ScanTree)에서 전체 한 번, UNKNOWN 자리마다 한 번, 그리고 주문마다
+               05 처음의 전체 보기에서 한 번 (D10 3.3)
         [주의] A는 개수와 LEVEL_EMPTY·LEVEL_UNKNOWN만 정한다. 경고 단계는 C가 계산한다
                (D08 4.4). 그래서 여기서도 LEVEL_OK, LEVEL_EMPTY, LEVEL_UNKNOWN만 쓴다.
         """
@@ -214,7 +235,9 @@ class FakeVision(FakeNodeBase):
                     stock.item_matches = True
                 else:
                     stock.count = slot.count
-                    stock.top_height = float(spec.floor_z_m + slot.count * product.stack_height_m)
+                    # 가장 높은 블록 윗면: 겹친 곳이 있으면 두 층, 없으면 한 층 (D07 5.1)
+                    top = spec.floor_z_m + slot.top_level * product.stack_height_m
+                    stock.top_height = float(top)
                     stock.level = SlotStock.LEVEL_EMPTY if slot.count == 0 else SlotStock.LEVEL_OK
                     stock.item_matches = slot.count == 0 or slot.top_item == slot.item_code
                     stock.detected_item = "" if stock.item_matches else slot.top_item
@@ -229,11 +252,18 @@ class FakeVision(FakeNodeBase):
     def _on_locate_box(
         self, request: LocateBox.Request, response: LocateBox.Response
     ) -> LocateBox.Response:
-        """상자 종류, 위치, 구멍별 위치와 점유를 돌려준다.
+        """상자 종류와 위치를 돌려준다. 지그 위 상자면 구멍별 위치와 점유도 돌려준다.
 
-        [호출] C가 04 순서 계획에서 GoPose(BOX_VIEW) 뒤 한 번 (D10 4.2)
-        [반환] code: OK / 204 BOX_PROBLEM (상자 없음, 종류 다름, 주입 T6)
+        [호출] C가 05 처음의 상자 꺼내기에서 두 번: GoPose(BOX_STAGE_VIEW) 뒤 상자 대기 자리의
+               상자를 찾을 때, 지그에 놓은 뒤 GoPose(BOX_VIEW) 에서 확인할 때 (D07 6.1)
+        [반환] 상자 대기 자리: OK(box_pose 만, holes 는 비움) / 204 (K1 box_type 비움, K2 채움)
+               지그: OK / 204 BOX_PROBLEM (상자 없음, 종류 다름, 주입 T6)
         """
+        with self.world_lock:
+            at_stage = self.world.view == VIEW_BOX_STAGE
+        if at_stage:
+            return self._locate_stage_box(request, response)
+
         injection = self.injector.check(TARGET_LOCATE_BOX)
         if injection is not None:
             self.get_logger().warn(f"상자 확인: 오류 주입 {injection.case_id} ({injection.code})")
@@ -266,6 +296,39 @@ class FakeVision(FakeNodeBase):
                 # 이미 블록이 든 구멍 (T6). 정지할지는 C가 판단한다 (D10 4.2).
                 target.occupied = bool(self.world.holes[hole.hole_index].item_code)
                 response.holes.append(target)
+        response.code = ResultCode.OK
+        return response
+
+    def _locate_stage_box(
+        self, request: LocateBox.Request, response: LocateBox.Response
+    ) -> LocateBox.Response:
+        """상자 대기 자리에서 주문한 종류의 상자를 찾는다 (D07 6.1, D08 5.4).
+
+        [반환] OK: box_type 과 box_pose 를 채우고 holes 는 비운다
+               204: 상자가 없으면 box_type 을 비우고(K1), 다른 종류면 읽은 종류를 채운다(K2)
+        """
+        injection = self.injector.check(TARGET_LOCATE_STAGE)
+        with self.world_lock:
+            box_at, box_type = self.world.box_at, self.world.box_type
+        if injection is not None:
+            self.get_logger().warn(
+                f"상자 대기 자리: 오류 주입 {injection.case_id} ({injection.code})"
+            )
+            response.code = injection.code
+            if injection.effect == EFFECT_BOX_TYPE_MISMATCH:
+                # K2: 주문과 다른 종류를 읽었다
+                others = [name for name in self.cfg.boxes if name != request.expected_box_type]
+                response.box_type = others[0] if others else box_type
+            return response
+        if box_at != BOX_AT_STAGE:
+            response.code = ResultCode.BOX_PROBLEM  # K1: 대기 자리에 상자가 없다
+            return response
+        response.box_type = box_type
+        if request.expected_box_type and request.expected_box_type != box_type:
+            response.code = ResultCode.BOX_PROBLEM  # K2: 다른 종류가 놓여 있다
+            return response
+        x, y, z, yaw = self.cfg.box_stage.get(box_type, (0.0, 0.0, 0.0, 0.0))
+        response.box_pose = _pose(x, y, z, yaw)
         response.code = ResultCode.OK
         return response
 

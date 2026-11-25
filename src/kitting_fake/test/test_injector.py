@@ -15,12 +15,15 @@ import pytest
 from kitting_fake.injector import (
     EFFECT_DROP_HELD,
     INJECTION_TABLE,
+    TARGET_BOX_PICK,
+    TARGET_BOX_PLACE,
     TARGET_CHECK_CALIBRATION,
     TARGET_DETECT_BLOCK,
     TARGET_GET_GRIP_STATE,
     TARGET_GO_POSE,
     TARGET_INSPECT_BOX_FULL,
     TARGET_INSPECT_BOX_SINGLE,
+    TARGET_LOCATE_STAGE,
     TARGET_PICK,
     TARGET_PLACE,
     TEMP_CASES,
@@ -30,9 +33,10 @@ from kitting_fake.injector import (
     parse_cases,
 )
 
-#: D02 7절의 사례 25개
+#: D02 7절의 사례 28개 (K1~K3은 11/24 확정 상자 꺼내기)
 ALL_CASES = (
-    ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+    ["K1", "K2", "K3"]
+    + ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
     + ["T1", "T2", "T3", "T4", "T5", "T6"]
     + ["I1", "I2"]
     + ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
@@ -167,6 +171,7 @@ def test_bad_arguments_raise():
         ("DROP_LOST", TARGET_INSPECT_BOX_SINGLE, 0, 203),  # 구멍이 비고 블록을 못 찾음
         ("EXTRA_LYING", TARGET_INSPECT_BOX_FULL, 0, 205),  # 06에서 집을 수 없는 남는 블록
         ("Q4_ON_BOX", TARGET_INSPECT_BOX_FULL, 0, 109),  # 06에서 구멍이 비고 블록은 상자 위
+        ("K3_PLACE", TARGET_BOX_PLACE, 203, 204),  # 상자를 지그에 놓지 못함
         ("CAL", TARGET_CHECK_CALIBRATION, 211, 211),  # 보정 점검 실패
     ],
 )
@@ -221,3 +226,26 @@ def test_bad_case_list_raises():
         Injector("Q3@두번")
     with pytest.raises(InjectorError, match="1 이상"):
         Injector("Q3@0")
+
+
+# ---------------- 상자 꺼내기 (K1~K3) ----------------
+@pytest.mark.parametrize(
+    ("case_id", "target", "code"),
+    [
+        ("K1", TARGET_LOCATE_STAGE, 204),  # 상자 대기 자리에 상자·마커 없음
+        ("K2", TARGET_LOCATE_STAGE, 204),  # 마커와 2x2 구멍 수 불일치
+        ("K3", TARGET_BOX_PICK, 103),  # 상자를 집지 못함 (C가 204로 바꾼다)
+    ],
+)
+def test_box_cases_expect_204(case_id, target, code):
+    """K1~K3은 상자 꺼내기의 호출에 주입되고, C가 기록하리라 기대하는 코드는 204다."""
+    injection = INJECTION_TABLE[case_id]
+    assert (injection.target, injection.code, injection.expect_code) == (target, code, 204)
+    assert not injection.assumed
+
+
+def test_box_pick_is_counted_apart_from_block_picks():
+    """상자 집기는 블록 집기와 따로 센다. P5 의 '첫 집기'는 상자 집기 뒤에도 첫 블록 집기다."""
+    injector = Injector("P5", at_attempt=1)
+    assert injector.check(TARGET_BOX_PICK) is None  # 상자를 먼저 집어도 세지 않는다
+    assert injector.check(TARGET_PICK).case_id == "P5"

@@ -365,3 +365,109 @@ def test_unknown_event_is_error(cfg):
         apply_event(world, {"op": "teleport"})
     with pytest.raises(ValueError):
         decode_event('{"no_event": 1}')
+
+
+# ---------------- 펼쳐 둔 블록, 상자 꺼내기 (D06 9.3, 11/24 확정) ----------------
+
+
+def test_scenario_reads_overlap_and_box_location():
+    """시나리오의 자리별 겹친 수(overlap)와 상자가 있는 곳(box.at)을 읽는다."""
+    data = _basic()
+    data["slots"] = {"S1": {"count": 3, "overlap": 1}}
+    scenario = parse_scenario(data)
+    assert scenario.slot_overlap == {"S1": 1}
+    assert scenario.box_at == "stage"  # 적지 않으면 상자 대기 자리다
+    data["box"]["at"] = "jig"
+    assert parse_scenario(data).box_at == "jig"
+    data["box"]["present"] = False
+    assert parse_scenario(data).box_at == ""  # 상자 없음
+    data["box"].update(present=True, at="shelf")
+    with pytest.raises(ScenarioError, match="box.at"):
+        parse_scenario(data)
+
+
+def test_overlap_more_than_half_is_error(cfg):
+    """겹친 블록은 아래에 받치는 블록이 있어야 한다: overlap 은 개수의 절반을 넘지 못한다."""
+    data = _basic()
+    data["slots"] = {"S1": {"count": 3, "overlap": 2}}
+    with pytest.raises(ScenarioError, match="overlap"):
+        build_world(parse_scenario(data), cfg)
+
+
+def test_spread_blocks_are_picked_highest_then_outermost(cfg):
+    """집을 차례: 가장 높은 블록부터, 높이가 같으면 바깥쪽(칸 번호가 큰 쪽)부터 (D08 4.2)."""
+    data = _basic()
+    data["slots"] = {"S1": {"count": 4, "overlap": 1}}
+    world = build_world(parse_scenario(data), cfg)
+    slot = world.slots["S1"]
+
+    seen = []
+    while slot.count:
+        seen.append((slot.chosen, slot.top_level))
+        world.take_from_slot("S1")
+        world.put_in_ng_tray()
+    # 겹친 블록(칸 0의 2층) → 바닥의 바깥쪽부터 칸 2, 1, 0
+    assert seen == [((0, 2), 2), ((2, 1), 1), ((1, 1), 1), ((0, 1), 1)]
+    assert slot.chosen is None and slot.top_level == 0
+
+
+def test_put_back_returns_block_to_where_it_was(cfg):
+    """되돌려 놓으면(P6) 집었던 곳으로 돌아간다. 겹친 블록이었으면 다시 겹친다."""
+    data = _basic()
+    data["slots"] = {"S1": {"count": 2, "overlap": 1}}
+    world = build_world(parse_scenario(data), cfg)
+    before = world.slots["S1"].chosen
+    world.take_from_slot("S1")
+    assert world.slots["S1"].chosen == (0, 1)  # 아래 블록이 보인다
+    world.put_back_in_slot("S1")
+    assert world.slots["S1"].chosen == before and world.slots["S1"].count == 2
+
+
+def test_slot_block_positions_differ_by_cell_and_level():
+    """자리 안 블록의 가짜 위치: 칸마다 간격만큼 떨어지고, 층마다 블록 높이만큼 높다."""
+    from kitting_fake.scenario import SLOT_BLOCK_PITCH_M, slot_block_xyz
+
+    args = ((0.30, 0.10), 0.02, 0.0, "1x1", 0.025, 4)
+    x0, y0, z0 = slot_block_xyz(*args, 0, 1)
+    x1, y1, z1 = slot_block_xyz(*args, 1, 1)
+    assert (x1 - x0, y1 - y0, z1 - z0) == pytest.approx((SLOT_BLOCK_PITCH_M["1x1"], 0.0, 0.0))
+    assert z0 == pytest.approx(0.02 + 0.025)
+    assert slot_block_xyz(*args, 0, 2)[2] == pytest.approx(0.02 + 0.050)
+    # 칸들은 자리 중심을 가운데 두고 늘어선다
+    xs = [slot_block_xyz(*args, cell, 1)[0] for cell in range(4)]
+    assert sum(xs) / 4 == pytest.approx(0.30)
+
+
+def test_box_moves_from_stage_to_hand_to_jig(cfg):
+    """상자 꺼내기: 상자 대기 자리 → 손 → 지그. 지그에 놓여야 구멍을 볼 수 있다."""
+    world = build_world(parse_scenario(_basic()), cfg)
+    assert world.box_at == "stage" and not world.box_present
+    with pytest.raises(WorldError, match="들고 있지 않아"):
+        world.put_box_in_jig()
+    world.take_box()
+    assert world.box_at == "hand"
+    with pytest.raises(WorldError, match="상자 대기 자리에 상자가 없다"):
+        world.take_box()
+    world.put_box_in_jig()
+    assert world.box_at == "jig" and world.box_present
+
+
+def test_box_and_view_events_keep_two_worlds_in_sync(cfg):
+    """상자 집기·놓기와 '어디를 보는지'도 이벤트로 보내면 다른 노드의 세계가 같아진다."""
+    from kitting_fake.scenario import OP_PUT_BOX_IN_JIG, OP_SET_VIEW, OP_TAKE_BOX
+
+    scenario = parse_scenario(_basic())
+    motion_world = build_world(scenario, cfg)
+    vision_world = build_world(scenario, cfg)
+    events = [
+        make_event(OP_SET_VIEW, pose_name="BOX_STAGE_VIEW"),
+        make_event(OP_TAKE_BOX),
+        make_event(OP_PUT_BOX_IN_JIG),
+        make_event(OP_SET_VIEW, pose_name="BOX_VIEW"),
+    ]
+    for event in events:
+        apply_event(motion_world, event)
+        _, received = decode_event(encode_event("fake_motion", event))
+        apply_event(vision_world, received)
+    assert vision_world == motion_world
+    assert (vision_world.view, vision_world.box_at) == ("BOX_VIEW", "jig")

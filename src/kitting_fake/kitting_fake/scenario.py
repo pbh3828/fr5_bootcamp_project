@@ -6,8 +6,9 @@ scenario.py
 [하는 일]
   - kitting_bringup/fake_scenarios/<이름>.yaml을 읽어 Scenario로 만든다.
   - Scenario와 설정(FakeConfig)으로 가짜 세계(World)를 만든다.
-    World = 자리마다 쌓인 블록, 상자 구멍에 든 블록, 상자 위에 떨어진 블록,
-            그리퍼가 든 블록, NG 트레이.
+    World = 자리 안에 펼쳐 둔 블록(겹친 것 포함), 상자가 있는 곳(상자 대기 자리·손·지그),
+            상자 구멍에 든 블록, 상자 위에 떨어진 블록, 그리퍼가 든 블록, NG 트레이,
+            로봇이 마지막으로 도착한 자세.
   - 집기·놓기 같은 변화를 World에 적용한다 (take_from_slot, put_in_hole 등).
   - 변화를 이벤트(dict ↔ JSON 문자열)로 바꿔, 가짜 노드끼리 같은 세계를 보게 한다.
 [사용]
@@ -15,10 +16,13 @@ scenario.py
   world = build_world(scenario, load_fake_config(".../config"))
   world.take_from_slot("S1"); world.put_in_hole(1)
 [설정] 시나리오 파일 형식은 basic_ok.yaml 머리말에 있다.
-[근거] D06 9.3 (시나리오 파일: 자리별 블록 더미, 상자 구멍 상태, 주입할 사례와 시점)
+[근거] D06 9.3 (시나리오 파일: 자리별 블록 배치(펼쳐 둔 위치와 겹침), 상자 대기 자리의 상자,
+       상자 구멍 상태, 주입할 사례와 시점)
 [설계서와의 차이] 세계 이벤트(/fake/world_event)는 설계서에 없는 가짜 전용 통신이다 (제안).
                   fake_motion이 집은 블록을 fake_vision이 다시 보지 않게 하려고 둔다.
                   상자 위 블록의 가짜 위치(box_block_xyz)는 이 파일이 정한 값이다 (제안).
+                  자리 안 블록의 배치는 시나리오에 개수(count)와 겹친 수(overlap)만 적고,
+                  위치는 이 파일의 규칙(slot_block_xyz, SlotState.chosen)으로 정한다 (제안).
 ==============================================================================
 """
 
@@ -60,6 +64,21 @@ OP_PUT_ON_BOX = "put_on_box"
 #: 상자 위 블록을 집는다 (Pick SOURCE_POSE). 인자: spot
 OP_TAKE_FROM_BOX = "take_from_box"
 
+#: 상자 대기 자리의 빈 상자를 집는다 (Pick SOURCE_BOX). 인자 없음
+OP_TAKE_BOX = "take_box"
+#: 든 상자를 지그에 놓는다 (Place TARGET_JIG). 인자 없음
+OP_PUT_BOX_IN_JIG = "put_box_in_jig"
+#: 로봇이 이름 붙은 자세에 도착했다. fake_vision 이 어디를 보는지 정한다. 인자: pose_name
+OP_SET_VIEW = "set_view"
+
+#: 상자가 있는 곳 (World.box_at). ""는 상자가 없다는 뜻이다
+BOX_AT_STAGE = "stage"  # 상자 대기 자리
+BOX_AT_HAND = "hand"  # 그리퍼가 들고 있음
+BOX_AT_JIG = "jig"  # 작업대 지그
+
+#: 자리 안에 펼쳐 둔 블록 사이의 가짜 간격 (m). 크기 → 간격. 블록 폭에 틈 10 mm 를 더한 값
+SLOT_BLOCK_PITCH_M = {"1x1": 0.035, "1x2": 0.035, "2x2": 0.060}
+
 #: 상자 위 블록을 늘어놓는 가짜 간격 (m). 블록마다 자리 번호(spot)를 받아 이 간격으로 놓인다
 BOX_BLOCK_PITCH_M = 0.03
 #: 상자 위 블록의 윗면이 상자 원점(상자 안 마커)보다 높은 정도 (m). 가짜 값
@@ -91,17 +110,19 @@ class Scenario:
     name: str
     #: 사람이 읽는 설명
     description: str
-    #: slot_id → 시작 개수. 여기 없는 자리는 가득 찬 것으로 본다
+    #: slot_id → 시작 개수 (자리 안에 펼쳐 둔 블록 수, 겹친 것 포함). 여기 없는 자리는 가득 찬 것
     slot_counts: dict[str, int]
-    #: slot_id → 맨 위에 잘못 놓인 품목 코드 (P2 흉내). 없으면 빈 사전
+    #: slot_id → 다른 블록 위에 겹쳐 놓인 블록 수 (0 ~ 개수의 절반). 없으면 0
+    slot_overlap: dict[str, int]
+    #: slot_id → 집을 차례인 블록 자리에 잘못 놓인 품목 코드 (P2 흉내). 없으면 빈 사전
     wrong_top: dict[str, str]
     #: 전체 관찰(SHELF_VIEW_ALL)에서 가려져 LEVEL_UNKNOWN으로 답할 자리 (PT-10)
     hidden_in_full_view: frozenset[str]
-    #: 맨 위 블록이 기울어진 자리 (P4 흉내)
+    #: 집을 차례인 블록이 기울어진 자리 (P4 흉내)
     tilted: frozenset[str]
-    #: 지그에 상자가 있나
-    box_present: bool
-    #: 지그에 놓인 상자 종류 (boxes.yaml의 키)
+    #: 주문할 상자가 시작할 때 있는 곳: "stage"(상자 대기 자리) | "jig"(지그) | ""(없음)
+    box_at: str
+    #: 그 상자의 종류 (boxes.yaml의 키)
     box_type: str
     #: 상자 안 마커 중심의 가짜 위치 (m, base_link). 실제 지그 위치와 무관하다
     box_origin_xyz_m: tuple[float, float, float]
@@ -143,6 +164,7 @@ def parse_scenario(data: Any, default_name: str = "") -> Scenario:
         raise ScenarioError("시나리오 최상위는 맵이어야 한다")
 
     slot_counts: dict[str, int] = {}
+    slot_overlap: dict[str, int] = {}
     wrong_top: dict[str, str] = {}
     hidden: set[str] = set()
     tilted: set[str] = set()
@@ -153,6 +175,11 @@ def parse_scenario(data: Any, default_name: str = "") -> Scenario:
             if count < 0:
                 raise ScenarioError(f"slots.{slot_id}.count는 0 이상이어야 한다: {count}")
             slot_counts[str(slot_id)] = count
+        if slot.get("overlap"):
+            overlap = int(slot["overlap"])
+            if overlap < 0:
+                raise ScenarioError(f"slots.{slot_id}.overlap은 0 이상이어야 한다: {overlap}")
+            slot_overlap[str(slot_id)] = overlap
         if slot.get("wrong_top_item"):
             wrong_top[str(slot_id)] = str(slot["wrong_top_item"])
         if slot.get("hidden_in_full_view"):
@@ -161,6 +188,10 @@ def parse_scenario(data: Any, default_name: str = "") -> Scenario:
             tilted.add(str(slot_id))
 
     box = data.get("box") or {}
+    # 상자가 있는 곳. present: false 는 '상자 없음'이다 (at 을 적지 않으면 상자 대기 자리)
+    box_at = str(box.get("at") or BOX_AT_STAGE) if box.get("present", True) else ""
+    if box_at not in ("", BOX_AT_STAGE, BOX_AT_JIG):
+        raise ScenarioError(f"box.at은 stage 또는 jig 여야 한다: {box_at!r}")
     origin = box.get("origin_xyz_m") or [0.0, 0.0, 0.0]
     if len(origin) != 3:
         raise ScenarioError("box.origin_xyz_m은 [x, y, z] 세 값이어야 한다")
@@ -184,10 +215,11 @@ def parse_scenario(data: Any, default_name: str = "") -> Scenario:
         name=str(data.get("name") or default_name),
         description=str(data.get("description") or ""),
         slot_counts=slot_counts,
+        slot_overlap=slot_overlap,
         wrong_top=wrong_top,
         hidden_in_full_view=frozenset(hidden),
         tilted=frozenset(tilted),
-        box_present=bool(box.get("present", True)),
+        box_at=box_at,
         box_type=str(box.get("box_type") or ""),
         box_origin_xyz_m=(float(origin[0]), float(origin[1]), float(origin[2])),
         box_yaw_rad=math.radians(float(box.get("yaw_deg") or 0.0)),
@@ -211,22 +243,54 @@ class SlotState:
     item_code: str
     #: 최대 개수
     capacity: int
-    #: 지금 쌓인 개수 (0 ~ capacity)
+    #: 지금 자리 안에 있는 블록 수 (0 ~ capacity). 펼쳐 둔 블록과 겹친 블록을 모두 센다
     count: int
-    #: 맨 위에 다른 품목이 있으면 그 코드, 아니면 "" (P2)
+    #: 집을 차례인 블록 자리에 다른 품목이 있으면 그 코드, 아니면 "" (P2)
     wrong_top_item: str = ""
-    #: 맨 위 블록이 기울었나 (P4)
+    #: 집을 차례인 블록이 기울었나 (P4)
     tilted: bool = False
+    #: 다른 블록 위에 겹쳐 놓인 블록 수. 겹친 블록부터 집는다 (D08 4.2: 가장 높은 것부터)
+    overlap: int = 0
+    #: 마지막으로 집은 블록이 겹친 블록이었나 (되돌려 놓을 때 같은 곳에 놓으려고 적어 둔다)
+    last_taken_overlapped: bool = False
     #: 전체 관찰에서 가려지나 (PT-10)
     hidden_in_full_view: bool = False
 
     # @property: 함수를 변수처럼 읽게 해 주는 문법 (slot.top_item)
     @property
     def top_item(self) -> str:
-        """맨 위 블록의 품목 코드. 비어 있으면 ""."""
+        """집을 차례인 블록의 품목 코드. 비어 있으면 ""."""
         if self.count == 0:
             return ""
         return self.wrong_top_item or self.item_code
+
+    @property
+    def chosen(self) -> tuple[int, int] | None:
+        """집을 차례인 블록의 (자리 안 칸 번호, 층). 비어 있으면 None.
+
+        [반환] 칸 번호는 0부터, 층은 1(바닥) 또는 2(다른 블록 위).
+               바닥 블록은 칸 0부터 차례로 놓이고, 겹친 블록은 칸 0부터 그 위에 놓인다.
+               가장 높은 블록부터, 높이가 같으면 바깥쪽(칸 번호가 큰 쪽)부터 고른다
+               (D08 4.2의 고르는 규칙을 흉내 낸 가짜 배치다)
+        """
+        if self.count == 0:
+            return None
+        if self.overlap > 0:
+            return (self.overlap - 1, 2)
+        return (self.count - 1, 1)
+
+    @property
+    def top_level(self) -> int:
+        """가장 높은 블록의 층 (0 비어 있음, 1 펼쳐 둔 블록만, 2 겹친 블록 있음)."""
+        return 0 if self.count == 0 else (2 if self.overlap > 0 else 1)
+
+    def remove_chosen(self) -> None:
+        """집을 차례인 블록 하나를 자리에서 뺀다 (집었거나 사라졌다)."""
+        self.last_taken_overlapped = self.overlap > 0
+        if self.overlap > 0:
+            self.overlap -= 1
+        self.count -= 1
+        self.wrong_top_item = ""
 
 
 @dataclass
@@ -261,9 +325,9 @@ class World:
 
     #: slot_id → 자리 상태
     slots: dict[str, SlotState]
-    #: 지그에 상자가 있나
-    box_present: bool
-    #: 지그에 놓인 상자 종류
+    #: 주문할 상자가 있는 곳: "stage"(상자 대기 자리) | "hand" | "jig" | ""(없음)
+    box_at: str
+    #: 그 상자의 종류
     box_type: str
     #: hole_index → 구멍 상태
     holes: dict[int, HoleState]
@@ -276,11 +340,37 @@ class World:
     lost: list[str] = field(default_factory=list)
     #: 상자 위에 떨어져 있는 블록들 (끼운 뒤 빠진 블록, 06의 남는 블록 Q5)
     on_box: list[BoxBlock] = field(default_factory=list)
+    #: 로봇이 마지막으로 도착한 이름 붙은 자세. LocateBox 가 어디를 보는지 정한다
+    view: str = ""
+
+    @property
+    def box_present(self) -> bool:
+        """지그에 상자가 있나 (구멍 검사와 지그의 LocateBox 가 본다)."""
+        return self.box_at == BOX_AT_JIG
+
+    # ---- 상자 ----
+
+    def take_box(self) -> None:
+        """상자 대기 자리의 상자를 집는다 (Pick SOURCE_BOX).
+
+        [예외] WorldError: 상자가 대기 자리에 없음, 이미 블록을 들고 있음
+        """
+        if self.held_item:
+            raise WorldError(f"이미 {self.held_item}를 들고 있어 상자를 집을 수 없다")
+        if self.box_at != BOX_AT_STAGE:
+            raise WorldError("상자 대기 자리에 상자가 없다")
+        self.box_at = BOX_AT_HAND
+
+    def put_box_in_jig(self) -> None:
+        """든 상자를 지그에 놓는다 (Place TARGET_JIG). [예외] WorldError: 상자를 들고 있지 않음"""
+        if self.box_at != BOX_AT_HAND:
+            raise WorldError("상자를 들고 있지 않아 지그에 놓을 수 없다")
+        self.box_at = BOX_AT_JIG
 
     # ---- 자리 ----
 
     def take_from_slot(self, slot_id: str) -> str:
-        """자리 맨 위 블록을 집어 손에 든다.
+        """자리에서 집을 차례인 블록을 집어 손에 든다.
 
         [반환] 집은 품목 코드
         [예외] WorldError: 없는 자리, 빈 자리, 이미 블록을 들고 있음
@@ -291,8 +381,7 @@ class World:
         if slot.count == 0:
             raise WorldError(f"자리 {slot_id}가 비어 있다")
         item = slot.top_item
-        slot.count -= 1
-        slot.wrong_top_item = ""
+        slot.remove_chosen()
         slot.tilted = False
         self.held_item = item
         return item
@@ -302,8 +391,7 @@ class World:
         slot = self._slot(slot_id)
         if slot.count > 0:
             self.lost.append(slot.top_item)
-            slot.count -= 1
-            slot.wrong_top_item = ""
+            slot.remove_chosen()
 
     def put_back_in_slot(self, slot_id: str) -> None:
         """든 블록을 자리에 되돌려 놓는다 (P6).
@@ -316,6 +404,9 @@ class World:
         if item != slot.item_code:
             slot.wrong_top_item = item
         slot.count += 1
+        # 집었던 곳에 그대로 놓는다 (겹친 블록이었으면 다시 겹친다)
+        if slot.last_taken_overlapped:
+            slot.overlap += 1
 
     # ---- 상자 구멍 ----
 
@@ -458,18 +549,24 @@ def build_world(scenario: Scenario, cfg: FakeConfig) -> World:
         wrong = scenario.wrong_top.get(slot_id, "")
         if wrong and wrong not in cfg.products:
             raise ScenarioError(f"자리 {slot_id}의 wrong_top_item {wrong}이 products.yaml에 없다")
+        overlap = scenario.slot_overlap.get(slot_id, 0)
+        if overlap > count // 2:
+            raise ScenarioError(
+                f"자리 {slot_id}의 overlap {overlap}이 개수 {count}의 절반을 넘는다"
+            )
         slots[slot_id] = SlotState(
             slot_id=slot_id,
             item_code=product.item_code,
             capacity=product.capacity,
             count=count,
+            overlap=overlap,
             wrong_top_item=wrong,
             tilted=slot_id in scenario.tilted,
             hidden_in_full_view=slot_id in scenario.hidden_in_full_view,
         )
 
     holes: dict[int, HoleState] = {}
-    if scenario.box_present:
+    if scenario.box_at:
         box = cfg.boxes.get(scenario.box_type)
         if box is None:
             raise ScenarioError(f"시나리오의 box_type {scenario.box_type!r}이 boxes.yaml에 없다")
@@ -490,7 +587,7 @@ def build_world(scenario: Scenario, cfg: FakeConfig) -> World:
 
     return World(
         slots=slots,
-        box_present=scenario.box_present,
+        box_at=scenario.box_at,
         box_type=scenario.box_type,
         holes=holes,
     )
@@ -511,6 +608,35 @@ def other_item(cfg: FakeConfig, item_code: str, same_size: bool) -> str:
         if (other.size == size) == same_size:
             return other.item_code
     return ""
+
+
+# ---------------- 자리 안 블록의 가짜 위치 ----------------
+
+
+def slot_block_xyz(
+    center_xy_m: tuple[float, float],
+    floor_z_m: float,
+    yaw_rad: float,
+    size: str,
+    stack_height_m: float,
+    capacity: int,
+    cell: int,
+    level: int,
+) -> tuple[float, float, float]:
+    """자리 안 블록 하나의 윗면 중심 위치를 돌려준다 (m, base_link). 가짜 값이다.
+
+    [호출] fake_vision 이 DetectBlock 의 top_pose 를 채울 때
+    [인자] center_xy_m, floor_z_m, yaw_rad: 자리의 중심, 바닥 높이, 방향 (cell.yaml slots)
+           size: 품목 크기. 칸 사이 간격을 정한다 (SLOT_BLOCK_PITCH_M)
+           stack_height_m: 블록 높이, capacity: 자리의 최대 개수 (칸 수)
+           cell: 칸 번호 (0부터), level: 층 (1 바닥, 2 다른 블록 위)
+    [반환] (x, y, z). 칸들은 자리 중심을 가운데 두고 자리 방향으로 한 줄로 늘어선다
+    """
+    pitch = SLOT_BLOCK_PITCH_M.get(size, 0.035)
+    along = (cell - (capacity - 1) / 2.0) * pitch
+    x = center_xy_m[0] + math.cos(yaw_rad) * along
+    y = center_xy_m[1] + math.sin(yaw_rad) * along
+    return (x, y, floor_z_m + level * stack_height_m)
 
 
 # ---------------- 상자 위 블록의 가짜 위치 ----------------
@@ -604,5 +730,11 @@ def apply_event(world: World, event: dict[str, Any]) -> None:
         world.put_on_box(str(event["item_code"]), bool(event.get("graspable", True)))
     elif op == OP_TAKE_FROM_BOX:
         world.take_from_box(int(event["spot"]))
+    elif op == OP_TAKE_BOX:
+        world.take_box()
+    elif op == OP_PUT_BOX_IN_JIG:
+        world.put_box_in_jig()
+    elif op == OP_SET_VIEW:
+        world.view = str(event.get("pose_name", ""))
     else:
         raise WorldError(f"모르는 세계 이벤트: {op!r}")

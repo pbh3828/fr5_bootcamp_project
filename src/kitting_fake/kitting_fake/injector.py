@@ -4,7 +4,7 @@ injector.py
 오류 주입 규칙을 담은 순수 Python 모듈이다.
 
 [하는 일]
-  - 사례 번호(D02 7절의 P1, T3, Q1 등) 하나를, 가짜 노드의 어느 호출(target)이
+  - 사례 번호(D02 7절의 K1, P1, T3, Q1 등) 하나를, 가짜 노드의 어느 호출(target)이
     어떤 결과 코드(code)와 부수 효과(effect)를 낼지로 바꾼다 (INJECTION_TABLE).
   - Injector는 target별 호출 횟수를 세다가, at_attempt번째 호출에서 딱 한 번 주입한다.
   - 사례를 쉼표로 이어 여러 개 줄 수 있다. 사례마다 @N 으로 주입 시점을 따로 정한다.
@@ -20,7 +20,7 @@ injector.py
     가짜 노드는 C의 시도 번호(TaskState.attempt)를 모르기 때문이다.
   - T1, T2는 그리퍼 간격으로는 구분되지 않아 가정으로 흉내 낸다 (assumed=True).
   - D02 7절에 번호가 없는 상황은 임시 이름으로 둔다 (TEMP_CASES, assumed=True, 제안):
-    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, Q4_ON_BOX, CAL.
+    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, Q4_ON_BOX, K3_PLACE, CAL.
     번호가 정해지면 이름을 바꾼다.
   - 사례를 쉼표로 여러 개 주는 형식("Q3,I1@10")은 이 파일이 정했다 (제안).
 ==============================================================================
@@ -37,8 +37,10 @@ from dataclasses import dataclass
 TARGET_CHECK_CALIBRATION = "check_calibration"
 #: fake_vision /vision/detect_block
 TARGET_DETECT_BLOCK = "detect_block"
-#: fake_vision /vision/locate_box
+#: fake_vision /vision/locate_box, 지그 위 상자를 볼 때 (BOX_VIEW)
 TARGET_LOCATE_BOX = "locate_box"
+#: fake_vision /vision/locate_box, 상자 대기 자리를 볼 때 (BOX_STAGE_VIEW, K1·K2)
+TARGET_LOCATE_STAGE = "locate_stage"
 #: fake_vision /vision/inspect_box, 구멍 하나만 검사할 때 (끼운 직후 확인)
 TARGET_INSPECT_BOX_SINGLE = "inspect_box_single"
 #: fake_vision /vision/inspect_box, 여러 구멍을 검사할 때 (06 품질검사)
@@ -47,16 +49,22 @@ TARGET_INSPECT_BOX_FULL = "inspect_box_full"
 TARGET_CHECK_HELD_BLOCK = "check_held_block"
 #: fake_motion /motion/go_pose
 TARGET_GO_POSE = "go_pose"
-#: fake_motion /motion/pick
+#: fake_motion /motion/pick, 블록을 집을 때 (SOURCE_SLOT, SOURCE_HOLE, SOURCE_POSE)
 TARGET_PICK = "pick"
-#: fake_motion /motion/place
+#: fake_motion /motion/place, 블록을 놓을 때 (TARGET_HOLE, TARGET_NG_TRAY, TARGET_SHELF_SLOT)
 TARGET_PLACE = "place"
+#: fake_motion /motion/pick, 상자를 집을 때 (SOURCE_BOX). 블록 집기와 따로 센다 (K3)
+TARGET_BOX_PICK = "box_pick"
+#: fake_motion /motion/place, 상자를 지그에 놓을 때 (TARGET_JIG). 블록 놓기와 따로 센다
+TARGET_BOX_PLACE = "box_place"
 #: fake_motion /motion/get_grip_state. 블록을 들고 있을 때의 호출만 센다 (이송 중간, T3)
 TARGET_GET_GRIP_STATE = "get_grip_state"
 
 # ---------------- 부수 효과 (effect) ----------------
 # 결과 코드만으로 모자랄 때, 가짜 노드가 응답이나 세계를 어떻게 바꿀지 알려 주는 이름이다.
 
+#: K2: LocateBox 응답의 box_type 에 주문과 다른 종류를 채운다 (코드는 204)
+EFFECT_BOX_TYPE_MISMATCH = "box_type_mismatch"
 #: 응답에 '다른 품목'을 넣는다 (matches=false, detected_item)
 EFFECT_MISMATCH = "mismatch"
 #: 그리퍼가 빈손(EMPTY)이라고 답한다. 블록은 자리에 그대로 둔다
@@ -121,6 +129,26 @@ class Injection:
 # [!] 코드 숫자는 D07 3절과 같아야 한다. D07이 바뀌면 이 표도 같은 PR에서 고친다.
 
 INJECTION_TABLE: dict[str, Injection] = {
+    # ---- 상자 꺼내기 (K1~K3, 11/24 확정): 재시도 없이 204로 정지한다 ----
+    "K1": Injection(
+        "K1", TARGET_LOCATE_STAGE, 204, "", 204, "상자 대기 자리에 상자·마커 없음"
+    ),  # BOX_PROBLEM. 응답의 box_type 은 비운다
+    "K2": Injection(
+        "K2",
+        TARGET_LOCATE_STAGE,
+        204,
+        EFFECT_BOX_TYPE_MISMATCH,
+        204,
+        "마커와 2x2 구멍 수 불일치. 응답의 box_type 에 읽은 종류를 채운다",
+    ),  # BOX_PROBLEM
+    "K3": Injection(
+        "K3",
+        TARGET_BOX_PICK,
+        103,  # EMPTY_GRASP. C가 204로 바꿔 정지한다 (D07 3절)
+        EFFECT_GRIP_EMPTY,
+        204,
+        "상자를 집지 못함 (빈손). 상자는 대기 자리에 그대로 있다",
+    ),
     # ---- 자리 관찰 (P1~P4): DetectBlock이 그 코드를 돌려준다 ----
     "P1": Injection("P1", TARGET_DETECT_BLOCK, 301, "", 301, "자리 비어 있음"),  # OUT_OF_STOCK
     "P2": Injection(
@@ -245,6 +273,7 @@ TEMP_CASES: tuple[str, ...] = (
     "DROP_LOST",
     "EXTRA_LYING",
     "Q4_ON_BOX",
+    "K3_PLACE",
     "CAL",
 )
 INJECTION_TABLE.update(
@@ -294,6 +323,15 @@ INJECTION_TABLE.update(
             # 블록으로 다시 끼운 뒤 다시 검사한다 (11/25 팀과 정함). 블록이 없는 Q4는 203이다
             109,
             "06 검사: 로봇이 끼운 구멍이 비고 그 블록이 상자 위에 있음 (집을 수 있음)",
+            assumed=True,
+        ),
+        "K3_PLACE": Injection(
+            "K3_PLACE",
+            TARGET_BOX_PLACE,
+            203,  # DROPPED_UNKNOWN. C가 204(K3)로 바꿔 정지한다 (D07 3절)
+            "",
+            204,
+            "상자를 지그에 놓지 못함. 상자는 손에 그대로 있다",
             assumed=True,
         ),
         "CAL": Injection(

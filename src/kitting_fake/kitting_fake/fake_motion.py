@@ -61,6 +61,8 @@ from kitting_fake.injector import (
     EFFECT_PICK_NO_TAKE_UNVERIFIED,
     EFFECT_SLOT_LOSE_EXTRA,
     EFFECT_SOFT_ESTOP,
+    TARGET_BOX_PICK,
+    TARGET_BOX_PLACE,
     TARGET_GET_GRIP_STATE,
     TARGET_GO_POSE,
     TARGET_PICK,
@@ -69,11 +71,15 @@ from kitting_fake.injector import (
 )
 from kitting_fake.node_base import FakeNodeBase
 from kitting_fake.scenario import (
+    BOX_AT_HAND,
     OP_DROP_HELD,
     OP_PUT_BACK_IN_SLOT,
+    OP_PUT_BOX_IN_JIG,
     OP_PUT_IN_HOLE,
     OP_PUT_IN_NG_TRAY,
+    OP_SET_VIEW,
     OP_SLOT_LOSE_ONE,
+    OP_TAKE_BOX,
     OP_TAKE_FROM_BOX,
     OP_TAKE_FROM_HOLE,
     OP_TAKE_FROM_SLOT,
@@ -230,6 +236,8 @@ class FakeMotion(FakeNodeBase):
                 )
             if code == ResultCode.OK and pose_name != SAFE_LIFT:
                 self._pose_name = pose_name
+                # fake_vision 이 어디를 보는지 알게 한다 (상자 대기 자리인지 지그인지)
+                self._safe_change(OP_SET_VIEW, pose_name=pose_name)
             result.code = code
             self._finish(goal_handle, code, f"GoPose({pose_name})")
             return result
@@ -250,7 +258,10 @@ class FakeMotion(FakeNodeBase):
         force_unverified = False
         try:
             code = self._precheck()
-            injection = self.injector.check(TARGET_PICK) if code == ResultCode.OK else None
+            # 상자 집기(SOURCE_BOX)는 블록 집기와 따로 센다 (K3)
+            is_box = goal.source_type == Pick.Goal.SOURCE_BOX
+            target = TARGET_BOX_PICK if is_box else TARGET_PICK
+            injection = self.injector.check(target) if code == ResultCode.OK else None
             if code == ResultCode.OK:
                 code = self._simulate(
                     goal_handle, PICK_STAGES, self._timing("pick_s"), Pick.Feedback
@@ -263,7 +274,9 @@ class FakeMotion(FakeNodeBase):
             result.code = code
             result.grip = self._grip_msg(force_unverified)
             # 로그에 남길 '집은 곳': 자리 번호, 구멍 번호, 또는 자세(SOURCE_POSE)
-            if goal.source_type == Pick.Goal.SOURCE_SLOT:
+            if goal.source_type == Pick.Goal.SOURCE_BOX:
+                where = "상자 대기 자리"
+            elif goal.source_type == Pick.Goal.SOURCE_SLOT:
                 where = goal.slot_id
             elif goal.source_type == Pick.Goal.SOURCE_POSE:
                 where = f"pose x={goal.top_pose.position.x:.3f} y={goal.top_pose.position.y:.3f}"
@@ -281,10 +294,13 @@ class FakeMotion(FakeNodeBase):
                  SOURCE_SLOT: slot_id 자리의 맨 위 블록
                  SOURCE_HOLE: hole_index 구멍에 든 블록
                  SOURCE_POSE: top_pose 위치에 있는 상자 위 블록 (11/23 확정)
+                 SOURCE_BOX: 상자 대기 자리의 빈 상자 (11/24 확정)
         [반환] OK / 103 EMPTY_GRASP (그곳에 집을 블록이 없음, 누워 있어 집지 못함)
         """
         try:
-            if goal.source_type == Pick.Goal.SOURCE_SLOT:
+            if goal.source_type == Pick.Goal.SOURCE_BOX:
+                self.change_world(OP_TAKE_BOX)
+            elif goal.source_type == Pick.Goal.SOURCE_SLOT:
                 self.change_world(OP_TAKE_FROM_SLOT, slot_id=goal.slot_id)
             elif goal.source_type == Pick.Goal.SOURCE_POSE:
                 # top_pose 의 x, y 로 상자 위 어느 블록인지 찾는다 (fake_vision 이 낸 가짜 위치).
@@ -338,7 +354,10 @@ class FakeMotion(FakeNodeBase):
         result = Place.Result()
         try:
             code = self._precheck()
-            injection = self.injector.check(TARGET_PLACE) if code == ResultCode.OK else None
+            # 상자를 지그에 놓기(TARGET_JIG)는 블록 놓기와 따로 센다
+            is_box = goal.target_type == Place.Goal.TARGET_JIG
+            target = TARGET_BOX_PLACE if is_box else TARGET_PLACE
+            injection = self.injector.check(target) if code == ResultCode.OK else None
             if code == ResultCode.OK:
                 code = self._simulate(
                     goal_handle, PLACE_STAGES, self._timing("place_s"), Place.Feedback
@@ -365,9 +384,16 @@ class FakeMotion(FakeNodeBase):
             self._release_busy()
 
     def _put_block(self, goal: Any) -> int:
-        """든 블록을 목표에 놓아 세계에 반영한다. [반환] 결과 코드"""
+        """든 블록이나 상자를 목표에 놓아 세계에 반영한다. [반환] 결과 코드"""
         with self.world_lock:
             held = self.world.held_item
+            has_box = self.world.box_at == BOX_AT_HAND
+        if goal.target_type == Place.Goal.TARGET_JIG:
+            # 꺼낸 상자를 지그에 놓는다 (11/24 확정). 상자가 손에 없으면 203이다
+            if not has_box:
+                return ResultCode.DROPPED_UNKNOWN
+            self.change_world(OP_PUT_BOX_IN_JIG)
+            return ResultCode.OK
         if not held:
             # 구멍 위에서 간격이 닫혀 있음 (T5). B는 내려가지 않고 203을 돌려준다 (D09 5.4).
             return ResultCode.DROPPED_UNKNOWN
@@ -595,7 +621,8 @@ class FakeMotion(FakeNodeBase):
             grip.verified = False
             return grip
         with self.world_lock:
-            holding = bool(self.world.held_item)
+            # 블록이나 상자를 들고 있으면 HOLDING 이다
+            holding = bool(self.world.held_item) or self.world.box_at == BOX_AT_HAND
         grip.verified = True
         if holding and self._grip_abnormal:
             grip.state = GripState.ABNORMAL

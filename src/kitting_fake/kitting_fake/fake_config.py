@@ -20,7 +20,7 @@ fake_config.py
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -132,6 +132,10 @@ class FakeConfig:
     joint_names: tuple[str, ...]
     #: null이라 0.0으로 읽은 키 목록 (WARN 로그용). boxes.yaml의 키는 파일 이름을 앞에 붙인다
     null_keys: tuple[str, ...]
+    #: box_type → 상자 대기 자리에서 그 상자의 기준 자세 (x, y, z, yaw) (m, rad, base_link).
+    #: cell.yaml box_stage. 실측 전(null)이면 0.0
+    # field(default_factory=dict): 객체마다 새 빈 사전을 만들게 하는 dataclass 문법
+    box_stage: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
 
     def product_for_slot(self, slot_id: str) -> FakeProduct | None:
         """그 자리에 쌓이는 품목을 찾는다. 없으면 None."""
@@ -160,7 +164,9 @@ def load_fake_config(config_dir: str | Path) -> FakeConfig:
     box_null_keys: list[str] = []
     boxes = parse_boxes(_read_yaml(folder / BOXES_FILE), box_null_keys)
     slot_ids = sorted({p.slot_id for p in products.values()})
-    slots, ng_tray, poses, joints, null_keys = parse_cell(_read_yaml(folder / CELL_FILE), slot_ids)
+    cell_data = _read_yaml(folder / CELL_FILE)
+    slots, ng_tray, poses, joints, null_keys = parse_cell(cell_data, slot_ids)
+    box_stage = parse_box_stage(cell_data, null_keys)
     null_keys = null_keys + box_null_keys
     return FakeConfig(
         products=products,
@@ -170,6 +176,7 @@ def load_fake_config(config_dir: str | Path) -> FakeConfig:
         poses_rad=poses,
         joint_names=joints,
         null_keys=tuple(null_keys),
+        box_stage=box_stage,
     )
 
 
@@ -307,6 +314,27 @@ def parse_cell(
     robot = cell.get("robot") or {}
     joint_names = tuple(str(n) for n in (robot.get("joint_names") or DEFAULT_JOINT_NAMES))
     return slots, ng_tray, poses, joint_names, null_keys
+
+
+def parse_box_stage(
+    data: Any, null_keys: list[str]
+) -> dict[str, tuple[float, float, float, float]]:
+    """cell.yaml의 box_stage(상자 대기 자리)를 읽는다 (D09 9.1).
+
+    [반환] box_type → (x, y, z, yaw). null은 0.0으로 읽고 키 이름을 null_keys에 더한다 (제안)
+    """
+    cell = data if isinstance(data, dict) else {}
+    rows = cell.get("box_stage")
+    rows = rows if isinstance(rows, dict) else {}
+    stage: dict[str, tuple[float, float, float, float]] = {}
+    for box_type, raw in rows.items():
+        raw = raw if isinstance(raw, dict) else {}
+        prefix = f"box_stage.{box_type}"
+        xyz = raw.get("xyz_m") or [None, None, None]
+        x, y, z = (_num(xyz[i], f"{prefix}.xyz_m[{i}]", null_keys) for i in range(3))
+        yaw = math.radians(_num(raw.get("yaw_deg"), f"{prefix}.yaw_deg", null_keys))
+        stage[str(box_type)] = (x, y, z, yaw)
+    return stage
 
 
 # ---------------- 내부 도우미 ----------------
