@@ -305,7 +305,7 @@ def test_abort_goes_home_once_and_reports_there(rig):
 
 # ---------------- 버그 4: 블록을 든 채 하는 자리 재관찰 ----------------
 def test_reobserve_ignores_code_about_next_block(rig):
-    """재관찰에서 '다음 블록이 기울었다'(102)가 와도 높이만 쓰고 이어 간다.
+    """재관찰에서 '다음 블록이 기울었다'(102)가 와도 실패로 보지 않고 이어 간다.
 
     블록을 든 채 자리 관찰부터 다시 하지 않는다 (다시 하면 든 블록을 떨어뜨린다).
     """
@@ -319,6 +319,31 @@ def test_reobserve_ignores_code_about_next_block(rig):
     blue = rig.cell._product("S5")  # 구멍 0의 품목 2x2_blue 의 자리
     assert rig.cell.counts["S5"] == blue.capacity - 1
     assert rig.node.inventory.record("S5").count == blue.capacity - 1  # 재고도 한 개만 줄었다
+
+
+def test_dropped_back_in_slot_is_retried_without_a_prompt(rig):
+    """들다가 놓쳐 블록이 집은 자리에 그대로면(개수 그대로) 105로 보고 자동으로 다시 집는다 (T1)."""
+    rig.cell.drop_back["S5"] = 1  # 구멍 0(2x2_blue, 자리 S5)의 첫 집기를 놓친다
+    rig.submit()
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.prompts.messages == []  # 버튼 창 없이 이어 갔다
+    first = [(a.attempt, a.stage, a.code, a.case_id) for a in report.attempts][0]
+    assert first == (1, "pick", 105, "T1")  # 재관찰 단계의 기록은 pick 으로 남는다
+    blue = rig.cell._product("S5")
+    assert rig.node.inventory.record("S5").count == blue.capacity - 1  # 재고는 한 개만 줄었다
+
+
+def test_last_block_leaves_the_slot_empty_and_passes_reobserve(rig):
+    """마지막 블록을 집어 재관찰이 301(자리 비었음)이면 개수 0으로 보고 통과한다 (D10 5.2)."""
+    rig.cell.counts["S5"] = 1  # 구멍 0의 품목이 한 개만 남았다
+    rig.submit()
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    record = rig.node.inventory.record("S5")
+    assert (record.count, record.level) == (0, msg.SlotStock.LEVEL_EMPTY)
 
 
 def test_reobserve_without_height_halts_and_retry_reobserves_again(rig):

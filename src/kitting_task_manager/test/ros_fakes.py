@@ -150,6 +150,9 @@ class FakeCell:
         #: slot_id → 그 자리에서 집을 때 블록이 하나 더 사라지는 횟수 (T2: 높이가 두 개만큼 줄어듦).
         #: 집은 블록은 손에 그대로 있다
         self.lose_extra: dict[str, int] = {}
+        #: slot_id → 그 자리에서 집을 때 들다가 놓쳐 블록이 제자리에 남는 횟수 (T1).
+        #: Pick 은 성공으로 끝나지만 개수는 줄지 않고 손은 빈다
+        self.drop_back: dict[str, int] = {}
         #: 그리퍼 간격을 믿을 수 있는지 (GripState.verified). False 면 state 는 UNKNOWN 으로 나간다
         self.grip_verified: bool = True
         #: 다음 Place(TARGET_HOLE) 몇 번 동안 끼운 블록이 빠져 상자 위에 떨어질지 (0이면 없음)
@@ -236,13 +239,20 @@ class FakeCell:
             result = action.GoPose.Result(code=code)
         elif name == "pick":
             if code == 0:
-                if goal.source_type == action.Pick.Goal.SOURCE_SLOT:
+                if goal.source_type != action.Pick.Goal.SOURCE_SLOT:
+                    pass
+                elif self.drop_back.get(goal.slot_id, 0) > 0:
+                    # 들다가 놓쳐 블록이 집은 자리에 그대로 있다 (T1). 개수는 줄지 않는다
+                    self.drop_back[goal.slot_id] -= 1
+                else:
                     self.counts[goal.slot_id] -= 1
                     self.held = self._product(goal.slot_id).item_code
                     if self.lose_extra.get(goal.slot_id, 0) > 0:
                         # 집는 동안 자리에서 블록이 하나 더 사라졌다 (어디로 갔는지 모름)
                         self.lose_extra[goal.slot_id] -= 1
                         self.counts[goal.slot_id] -= 1
+                if goal.source_type == action.Pick.Goal.SOURCE_SLOT:
+                    pass
                 elif goal.source_type == action.Pick.Goal.SOURCE_HOLE:
                     self.held = self.holes.pop(goal.hole_index, "")
                 elif self.on_box:
@@ -278,7 +288,9 @@ class FakeCell:
             code = 301
         res = srv.DetectBlock.Response(code=code)
         res.detection.top_height = self._top_height(request.slot_id)
-        res.detection.top_pose = _pose(0.3, 0.1, res.detection.top_height)
+        # 고른 블록의 위치: 개수가 달라지면 다른 블록이 보인다 (펼쳐 둔 블록, 30 mm 간격)
+        x = 0.3 + 0.03 * self.counts[request.slot_id]
+        res.detection.top_pose = _pose(x, 0.1, res.detection.top_height)
         # 개수는 정상일 때만 채운다 (D08 5.2). 그 밖의 코드에서는 0으로 비어 간다
         if code == 0:
             res.detection.count_estimate = self.counts[request.slot_id]

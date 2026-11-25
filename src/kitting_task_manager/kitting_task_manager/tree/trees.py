@@ -411,10 +411,10 @@ def _pick_from_slot(node: Any, job: HoleJob) -> list[Any]:
 
 
 def _reobserve(node: Any, job: HoleJob) -> list[Any]:
-    """4 자리 재관찰: DetectBlock → 집기 전 높이와 비교 → 통과하면 재고 −1 (FR-202).
+    """4 자리 재관찰: DetectBlock → 집기 전과 개수·위치를 견줌 → 통과하면 재고 −1 (FR-202).
 
-    [주의] 이 단계에서는 블록을 들고 있다. DetectBlock 의 응답에서는 높이만 쓰고,
-           높이를 얻지 못하면 그 코드로 끝난다 (node.py 가 재시도 없이 정지한다).
+    [주의] 이 단계에서는 블록을 들고 있다. DetectBlock 의 응답에서는 개수와 고른 블록의
+           위치만 쓰고, 그것을 얻지 못하면 그 코드로 끝난다 (node.py 가 재시도 없이 정지한다).
            판정이 203이면 든 상태(OrderContext.holding)를 Pick 결과의 GripState 로 정한다
            (policy.holding_after_reobserve_drop).
     """
@@ -422,42 +422,43 @@ def _reobserve(node: Any, job: HoleJob) -> list[Any]:
     product = node.cfg.products[job.item_code]
 
     def on_response(res: Any) -> int:
-        # 재관찰에서는 높이만 쓴다. 다음 블록에 관한 코드(102, 201)나 자리가 비었다는
-        # 답(301)은 이번 집기의 실패가 아니다 (policy.reobserve_height).
-        height = policy.reobserve_height(
-            res.code, res.detection.top_height, node.floor_z(job.slot_id)
-        )
-        if height is None:
-            # 높이를 얻지 못했다. 블록을 든 채이므로 그 코드로 정지한다 (자동 재시도 없음)
+        # 다음 블록에 관한 코드(102, 201)나 자리가 비었다는 답(301)은 이번 집기의 실패가
+        # 아니다 (policy.slot_view).
+        view = policy.slot_view(res.code, res.detection)
+        if view is None:
+            # 판정에 쓸 값을 얻지 못했다. 블록을 든 채이므로 그 코드로 정지한다 (자동 재시도 없음)
             return res.code if res.code != OK else ResultCode.NODE_TIMEOUT
-        bb.data["after_top"] = height
-        # 재관찰에서 A가 센 개수. 정상(OK)일 때만 채워져 오고, 자리가 비었으면(301) 0이다
-        if res.code == OK:
-            bb.data["after_count"] = int(res.detection.count_estimate)
-        elif res.code == ResultCode.OUT_OF_STOCK:
-            bb.data["after_count"] = 0
-        else:
-            bb.data["after_count"] = None
+        bb.data["after_view"] = view
         return OK
 
     def judge() -> int:
-        after_top = bb.data["after_top"]
+        detection = bb.data["detection"]
+        before = policy.slot_view(OK, detection)  # 집기 전 관찰은 OK 였다
+        after = bb.data["after_view"]
         code = policy.judge_reobserve(
-            before_top_m=bb.data["detection"].top_height,
-            after_top_m=after_top,
+            before=before,
+            after=after,
             stack_height_m=product.stack_height_m,
             grip_state=bb.data["grip"].state,
             cfg=node.cfg.task,
         )
         if code == OK:
-            node.minus_one(job.slot_id, bb.data["after_count"], after_top)
+            # 재고의 top_height: 재관찰에서 본 값. 자리가 비었으면 바닥 높이, 값이 비어
+            # 왔으면(102·201) 집기 전 값을 그대로 둔다
+            if after.top_m is not None:
+                top = after.top_m
+            elif after.count == 0:
+                top = node.floor_z(job.slot_id)
+            else:
+                top = float(detection.top_height)
+            node.minus_one(job.slot_id, after.count, top)
         elif code == ResultCode.DROPPED_UNKNOWN:
-            # 203(T2): 자리 높이가 예상과 다르다. 손이 비었는지는 그리퍼 간격으로 정한다.
+            # 203(T2): 자리 상태가 예상과 다르다. 손이 비었는지는 그리퍼 간격으로 정한다.
             # 든 채로 멈췄으면 관리자 버튼 뒤에 그 블록을 NG 트레이에 놓는다 (제안)
             grip = bb.data["grip"]
             bb.order.holding = policy.holding_after_reobserve_drop(grip.state, grip.verified)
         else:
-            bb.order.holding = False  # 105(T1): 높이가 그대로다. 블록이 자리로 돌아갔다
+            bb.order.holding = False  # 105(T1): 집은 위치에 블록이 그대로다. 자리로 돌아갔다
         return code
 
     timeout = node.cfg.task.timeouts.vision_s

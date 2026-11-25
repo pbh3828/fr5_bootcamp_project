@@ -297,21 +297,26 @@ def test_pt3_reobserve_failure_is_never_retried_automatically(cfg):
     assert policy.decide(101, job, cfg.task, "observe_slot").kind == policy.KIND_RETRY
 
 
-@pytest.mark.parametrize(
-    "code, expected",
-    [
-        (0, 0.075),  # 정상: 응답의 높이
-        (301, 0.02),  # 마지막 블록을 집어 자리가 빔: 바닥 높이
-        (102, 0.075),  # 다음 블록이 기울었음: 높이는 쓴다
-        (201, 0.075),  # 다음 블록이 다른 품목: 높이는 쓴다
-        (101, None),  # 블록을 못 찾음: 높이 없음 → 정지
-        (206, None),  # 응답 없음
-        (999, None),
-    ],
-)
-def test_pt4_reobserve_uses_height_only(code, expected):
-    """PT-4 (버그 4): 재관찰에서는 높이만 쓴다. 이번 집기와 무관한 코드는 실패가 아니다."""
-    assert policy.reobserve_height(code, top_height_m=0.075, floor_z_m=0.02) == expected
+def _detection(count, x=0.30, y=0.10, top=0.025):
+    """DetectBlock 응답의 detection 을 흉내 낸 객체 (재관찰 판정이 읽는 필드만)."""
+    from types import SimpleNamespace  # 속성 몇 개만 가진 간단한 객체를 만든다
+
+    pose = SimpleNamespace(position=SimpleNamespace(x=x, y=y, z=top))
+    return SimpleNamespace(count_estimate=count, top_pose=pose, top_height=top)
+
+
+def test_pt4_slot_view_takes_count_and_position_by_code():
+    """PT-4: 재관찰 응답에서 개수와 위치를 뽑는다. 이번 집기와 무관한 코드는 실패가 아니다."""
+    det = _detection(3, x=0.31, y=0.12, top=0.05)
+    assert policy.slot_view(0, det) == policy.SlotView(3, (0.31, 0.12), 0.05)
+    # 마지막 블록을 집어 자리가 빔: 개수 0, 위치 없음 (D10 5.2)
+    assert policy.slot_view(301, det) == policy.SlotView(0)
+    # 다음 블록이 기울었거나(102) 다른 품목(201): 값이 비어 온다 (D08 5.2)
+    assert policy.slot_view(102, det) == policy.SlotView(None)
+    assert policy.slot_view(201, det) == policy.SlotView(None)
+    # 블록을 못 찾음, 응답 없음: 판정할 수 없다 → 정지
+    for code in (101, 206, 999):
+        assert policy.slot_view(code, det) is None
 
 
 @pytest.mark.parametrize("code", [201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 999])
@@ -334,29 +339,61 @@ def test_pt4_pick_checkpoint():
     assert policy.judge_pick(G.UNKNOWN, False) == RC.OK
 
 
+def _view(count, x=0.30, y=0.10, top=0.025):
+    return policy.SlotView(count, (x, y), top)
+
+
 @pytest.mark.parametrize(
-    "delta_in_h, grip, expected",
+    "after, grip, expected",
     [
-        (0.0, G.HOLDING, 105),  # 높이 그대로 → T1
-        (0.4, G.UNKNOWN, 105),
-        (1.0, G.HOLDING, 0),  # 한 개 줄어듦 → 통과
-        (1.0, G.UNKNOWN, 0),
-        (1.0, G.EMPTY, 203),  # 줄었는데 손에 없음 → T2
-        (1.6, G.HOLDING, 203),  # 두 개 가까이 줄어듦
-        (-0.6, G.HOLDING, 203),  # 오히려 높아짐
+        (_view(4), G.HOLDING, 105),  # 개수 그대로, 같은 위치·같은 높이 → T1
+        (_view(4, top=0.035), G.UNKNOWN, 105),  # 높이 차 0.4h 는 같은 높이로 본다
+        (_view(3, x=0.33), G.HOLDING, 0),  # 한 개 줄고 옆 블록이 보임 → 통과
+        (_view(3, x=0.33), G.UNKNOWN, 0),  # 간격을 믿을 수 없어도 통과
+        (_view(3, x=0.33), G.EMPTY, 203),  # 줄었는데 손에 없음 → T2
+        (_view(3, top=0.0), G.HOLDING, 0),  # 겹친 곳: 같은 위치가 한 칸 낮아짐 → 통과
+        (policy.SlotView(0), G.HOLDING, 203),  # 4개였는데 자리가 빔 (Δn = 4)
+        (_view(2, x=0.33), G.HOLDING, 203),  # 두 개 줄어듦
+        (_view(5), G.HOLDING, 203),  # 개수가 늘어남
+        (_view(4, top=0.050), G.HOLDING, 203),  # 개수는 같은데 윗면이 한 칸 높아짐
+        (policy.SlotView(None), G.HOLDING, 0),  # 102·201: 개수가 비어 옴, 들고 있음 → 통과
+        (policy.SlotView(None), G.UNKNOWN, 0),  # 간격을 믿을 수 없으면 통과
+        (policy.SlotView(None), G.EMPTY, 203),  # 빈손 → 203
     ],
 )
-def test_pt4_reobserve(cfg, delta_in_h, grip, expected):
-    """PT-4 재관찰: Δ(집기 전 − 재관찰)와 그리퍼 상태 조합이 D10 5.2 표와 같다."""
-    h = 0.025
+def test_pt4_reobserve(cfg, after, grip, expected):
+    """PT-4 재관찰: Δn(집기 전 − 재관찰 개수)과 그리퍼 상태 조합이 D10 5.2 표와 같다."""
     code = policy.judge_reobserve(
-        before_top_m=0.100,
-        after_top_m=0.100 - delta_in_h * h,
-        stack_height_m=h,
-        grip_state=grip,
-        cfg=cfg.task,
+        before=_view(4), after=after, stack_height_m=0.025, grip_state=grip, cfg=cfg.task
     )
     assert code == expected
+
+
+def test_pt4_reobserve_last_block_leaves_slot_empty(cfg):
+    """PT-4 재관찰: 마지막 블록을 집어 자리가 비면(301) 개수 0으로 보고 통과한다 (D10 5.2)."""
+    judge = policy.judge_reobserve
+    kwargs = dict(before=_view(1), after=policy.SlotView(0), stack_height_m=0.025, cfg=cfg.task)
+    assert judge(grip_state=G.HOLDING, **kwargs) == RC.OK
+    assert judge(grip_state=G.EMPTY, **kwargs) == 203
+
+
+def test_pt4_reobserve_compares_position_only_when_tolerance_is_set(cfg):
+    """PT-4 재관찰: same_xy_tol_mm 이 null 이면 위치는 견주지 않고, 값이 있으면 견준다 (제안)."""
+    from dataclasses import replace
+
+    judge = policy.judge_reobserve
+    common = dict(before=_view(4), stack_height_m=0.025, grip_state=G.HOLDING)
+    moved = _view(4, x=0.33)  # 개수는 같은데 30 mm 옆의 블록이 보인다
+    still = _view(3)  # 개수는 줄었는데 집은 위치의 블록은 그대로다
+    assert cfg.task.reobserve_same_xy_tol_m is None
+    # null: 높이만 본다. 같은 높이면 그대로(105)로 보고, Δn = 1 은 통과시킨다
+    assert judge(after=moved, cfg=cfg.task, **common) == 105
+    assert judge(after=still, cfg=cfg.task, **common) == RC.OK
+    # 12.5 mm: 위치까지 본다
+    with_tol = replace(cfg.task, reobserve_same_xy_tol_m=0.0125)
+    assert judge(after=_view(4, x=0.305), cfg=with_tol, **common) == 105  # 5 mm 차이는 같은 위치
+    assert judge(after=moved, cfg=with_tol, **common) == 203  # 블록이 다른 곳에 있다
+    assert judge(after=still, cfg=with_tol, **common) == 203  # 다른 블록이 사라졌다
 
 
 def test_pt4_transit_checkpoint():

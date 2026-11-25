@@ -28,9 +28,11 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
        '주문 전체에서 구멍마다 recovery_attempts 번'으로도 읽을 수 있다 (제안).
     7) 06의 남는 블록(Q5): 집을 수 없는 블록이 하나라도 있으면 다른 블록도 치우지 않고
        205로 정지한다. 치운 뒤의 재검사도 검사 횟수에 센다 (제안).
-    8) 자리 재관찰에서 DetectBlock 이 102·201을 돌려줘도 top_height 를 쓴다. 다음 블록에
-       관한 코드라 이번 집기와 무관하기 때문이다. DetectBlock.srv 는 OK 일 때만 값을
-       믿는다고 적었다 (제안, A 확인 필요). 재관찰 단계의 실패는 자동 재시도하지 않는다 (제안).
+    8) 자리 재관찰에서 DetectBlock 이 102·201을 돌려주면 개수와 위치가 비어 온다고 보고
+       (D08 5.2: 정상일 때만 채운다) 그리퍼 간격으로 판단한다: 빈손이면 203, 아니면 통과시키고
+       끼운 직후 확인에 맡긴다 (제안). 재관찰 단계의 실패는 자동 재시도하지 않는다 (제안).
+   11) 재관찰에서 집은 위치를 견주는 거리(task.yaml reobserve.same_xy_tol_mm)가 null 이면
+       위치는 견주지 않고 개수와 윗면 높이만 본다 (제안, judge_reobserve).
     9) 재관찰 판정이 203(T2)일 때 블록을 들고 있는지는 Pick 결과의 GripState 로 정한다.
        간격을 믿을 수 없으면(verified 가 false) 들고 있다고 본다. 그때의 관리자 RETRY 는
        든 블록을 NG 트레이에 놓고 자리 관찰부터 다시 한다 (제안).
@@ -43,7 +45,7 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from kitting_task_manager.codes import GripStateValue, ResultCode, Verdict, code_group
 from kitting_task_manager.config import TaskConfig
@@ -262,37 +264,109 @@ def judge_pick(grip_state: int, verified: bool) -> int:
     return ResultCode.OK
 
 
+@dataclass(frozen=True)
+class SlotView:
+    """자리를 한 번 본 결과 가운데 재관찰 판정에 쓰는 값 (DetectBlock 응답에서 뽑는다)."""
+
+    #: A가 센 자리 안 블록 수 (count_estimate). 값이 비어 오는 응답(102·201)이면 None
+    count: int | None
+    #: A가 고른 블록 윗면 중심의 xy (m, base_link). 블록이 없거나 값이 없으면 None
+    xy_m: tuple[float, float] | None = None
+    #: 그 블록 윗면의 높이 (m, base_link z). 블록이 없거나 값이 없으면 None
+    top_m: float | None = None
+
+
+def slot_view(code: int, detection: Any) -> SlotView | None:
+    """DetectBlock 응답에서 재관찰 판정에 쓸 값을 뽑는다.
+
+    [호출] 집기 전 자리 관찰(OK 일 때)과, 집은 직후 블록을 든 채 그 자리를 다시 볼 때 (D06 4.2)
+    [인자] code: DetectBlock 응답의 code, detection: 응답의 BlockDetection
+    [반환] SlotView. 판정에 쓸 수 없는 응답이면 None — 부르는 쪽이 그 코드로 정지한다
+             0 OK                : 개수, 고른 블록의 위치와 높이
+             301 OUT_OF_STOCK    : 개수 0, 위치 없음 (마지막 블록을 집어 자리가 빈 것, D10 5.2)
+             102, 201            : 개수와 위치가 비어 온다 (D08 5.2는 정상일 때만 채운다).
+                                   다음 블록이 기울었거나(102) 다른 품목(201)이라는 뜻이라
+                                   이번 집기와 무관하다. 그리퍼 간격으로 판단한다 (제안)
+             그 밖 (101, 206 등) : None
+    """
+    if code == ResultCode.OK:
+        position = detection.top_pose.position
+        return SlotView(
+            count=int(detection.count_estimate),
+            xy_m=(float(position.x), float(position.y)),
+            top_m=float(detection.top_height),
+        )
+    if code == ResultCode.OUT_OF_STOCK:
+        return SlotView(count=0)
+    if code in (ResultCode.BLOCK_NOT_GRASPABLE, ResultCode.SLOT_STOCK_MISMATCH):
+        return SlotView(count=None)
+    return None
+
+
+def block_still_there(
+    before: SlotView, after: SlotView, stack_height_m: float, cfg: TaskConfig
+) -> bool:
+    """재관찰에서 고른 블록이 집기 전에 고른 블록과 같은 자리·같은 높이에 있는지 본다.
+
+    [반환] 높이 차가 same_height_tol × h 미만이고, 위치를 견줄 수 있으면 xy 거리도
+           same_xy_tol 이내일 때 True (D10 5.2 "그 xy 근처에 집기 전과 같은 높이(±h/2)의 윗면")
+    [주의] A는 손가락 틈이 있는 블록 중 가장 높은 것, 같으면 바깥쪽을 고른다 (D08 4.2).
+           놓친 블록이 제자리에 있으면 같은 블록이 다시 오므로 이 비교로 '그대로'를 안다.
+           same_xy_tol_mm 이 null 이면 위치는 견주지 않고 높이만 본다 (제안).
+    """
+    if before.top_m is None or after.top_m is None:
+        return False
+    if abs(before.top_m - after.top_m) >= cfg.reobserve_same_height_tol * stack_height_m:
+        return False
+    tol = cfg.reobserve_same_xy_tol_m
+    if tol is None or before.xy_m is None or after.xy_m is None:
+        return True
+    dx = before.xy_m[0] - after.xy_m[0]
+    dy = before.xy_m[1] - after.xy_m[1]
+    return (dx * dx + dy * dy) ** 0.5 <= tol
+
+
 def judge_reobserve(
     *,
-    before_top_m: float,
-    after_top_m: float,
+    before: SlotView,
+    after: SlotView,
     stack_height_m: float,
     grip_state: int,
     cfg: TaskConfig,
 ) -> int:
-    """자리 재관찰: 집기 전후의 더미 높이를 비교한다 (판정 기준은 제안).
+    """자리 재관찰: 집기 전후의 개수와 고른 블록의 위치를 견준다 (D10 5.2, 판정 기준은 제안).
 
-    Δ = 집기 전 top_height − 재관찰 top_height, h = 그 품목의 stack_height,
-    tol = task.yaml reobserve.same_height_tol (0.5).
-    |Δ| < tol·h 이면 그대로, tol·h ≤ Δ < (1 + tol)·h 이면 한 개 줄어든 것으로 본다.
-    [인자] before_top_m, after_top_m: m (base_link z)
+    Δn = 집기 전 count_estimate − 재관찰 count_estimate, h = 그 품목의 stack_height.
+    [인자] before: 집기 전 자리 관찰, after: 집은 뒤 재관찰 (slot_view 의 답)
            stack_height_m: m (1x1·1x2는 0.025, 2x2는 0.050)
-           grip_state: GripState.state (verified 가 false 면 UNKNOWN 이 온다)
-    [반환] 0 통과(한 개 줄어듦 → 재고 −1) / 105 높이 그대로(T1) / 203 모르는 낙하(T2)
-    [주의] 마지막 블록을 집어 DetectBlock 이 자리가 비었다고 답하면, 부르는 쪽이
-           after_top_m 에 자리 바닥 높이를 넣는다 (D10 5.2, 제안).
+           grip_state: Pick 결과의 GripState.state (verified 가 false 면 UNKNOWN 이 온다)
+    [반환] 0 통과(재고 −1) / 105 들다가 놓침(T1) / 203 모르는 낙하(T2)
+             재관찰 개수가 비어 옴 (102·201)        : 빈손이면 203, 아니면 통과 (제안)
+             Δn = 0, 집은 위치에 블록 그대로         : 105
+             Δn = 1, 집은 위치가 비었거나 한 칸 낮아짐 : 빈손이면 203, 아니면 통과
+             그 밖 (Δn ≥ 2, 개수가 늘어남, 개수는 같은데 블록이 다른 곳에 있음,
+                   개수는 줄었는데 집은 위치의 블록은 그대로) : 203
+    [주의] 위치를 견줄 수 없으면(same_xy_tol_mm 이 null) Δn = 1 일 때 집은 위치가 비었는지는
+           따지지 않는다. 펼쳐 둔 블록은 높이가 같아 높이만으로는 알 수 없기 때문이다 (제안).
     """
-    delta = before_top_m - after_top_m
-    same_below = cfg.reobserve_same_height_tol * stack_height_m  # 기본 0.5h
-    # 한 개(h) 줄어든 높이에도 같은 허용치를 둔다: h ± tol·h 의 위쪽 끝
-    one_below = (1.0 + cfg.reobserve_same_height_tol) * stack_height_m  # 기본 1.5h
-    if abs(delta) < same_below:
-        return ResultCode.DROPPED_BACK_IN_SLOT  # 105: 들다가 자리에 놓침
-    if same_below <= delta < one_below:
-        if grip_state == GripStateValue.EMPTY:
+    empty_hand = grip_state == GripStateValue.EMPTY
+    if after.count is None or before.count is None:
+        # 개수를 알 수 없다. 간격을 믿을 수 없을 때(UNKNOWN)도 통과시키고, 빈손이면
+        # 끼운 직후 확인이 잡는다 (D06 4.2)
+        return ResultCode.DROPPED_UNKNOWN if empty_hand else ResultCode.OK
+    delta_n = before.count - after.count
+    still_there = block_still_there(before, after, stack_height_m, cfg)
+    if delta_n == 0:
+        if still_there:
+            return ResultCode.DROPPED_BACK_IN_SLOT  # 105: 들다가 집은 자리에 놓침
+        return ResultCode.DROPPED_UNKNOWN  # 개수는 같은데 블록이 다른 곳·다른 높이에 있다
+    if delta_n == 1:
+        if still_there and cfg.reobserve_same_xy_tol_m is not None:
+            return ResultCode.DROPPED_UNKNOWN  # 집은 블록은 그대로인데 다른 블록이 사라졌다
+        if empty_hand:
             return ResultCode.DROPPED_UNKNOWN  # 203: 줄었는데 손에 없음
         return ResultCode.OK
-    return ResultCode.DROPPED_UNKNOWN  # Δ ≥ 1.5h 또는 Δ ≤ −0.5h: 예상하지 못한 높이 변화
+    return ResultCode.DROPPED_UNKNOWN  # Δn ≥ 2 또는 개수가 늘어남
 
 
 def holding_after_reobserve_drop(grip_state: int, verified: bool) -> bool:
@@ -303,37 +377,14 @@ def holding_after_reobserve_drop(grip_state: int, verified: bool) -> bool:
     [인자] grip_state: Pick 결과의 GripState.state, verified: GripState.verified
     [반환] verified 가 true 면 간격대로: HOLDING·ABNORMAL 은 True, EMPTY 는 False.
            verified 가 false 면 True (들고 있다고 본다)
-    [주의] 203은 '자리 높이가 예상과 다르다'는 뜻일 뿐 손이 비었다는 뜻이 아니다 (블록 두 개가
+    [주의] 203은 '자리 상태가 예상과 다르다'는 뜻일 뿐 손이 비었다는 뜻이 아니다 (블록 두 개가
            함께 들렸거나, 하나를 든 채 옆 블록을 쳐서 떨어뜨렸을 수 있다).
            믿을 수 없을 때 들고 있다고 보는 이유: 빈손으로 NG 트레이에 다녀오는 쪽이,
-           블록을 든 채 다음 집기에서 그리퍼를 열어 더미에 떨어뜨리는 쪽보다 안전하다.
+           블록을 든 채 다음 집기에서 그리퍼를 열어 자리에 떨어뜨리는 쪽보다 안전하다.
     """
     if not verified:
         return True
     return grip_state in (GripStateValue.HOLDING, GripStateValue.ABNORMAL)
-
-
-def reobserve_height(code: int, top_height_m: float, floor_z_m: float) -> float | None:
-    """자리 재관찰(DetectBlock) 응답에서 '집은 뒤의 더미 높이'를 얻는다.
-
-    [호출] 집은 직후, 블록을 든 채 그 자리를 다시 볼 때 (D06 4.2)
-    [인자] code: DetectBlock 응답의 code, top_height_m: 응답의 detection.top_height (m)
-           floor_z_m: 그 자리의 바닥 높이 (m)
-    [반환] 높이 (m). 얻을 수 없으면 None — 부르는 쪽이 그 코드로 정지한다
-             0 OK                : top_height
-             301 OUT_OF_STOCK    : 바닥 높이 (마지막 블록을 집어 자리가 빈 것, D10 5.2)
-             102, 201            : top_height. 다음 블록이 기울었거나(102) 다른 품목(201)이라는
-                                   뜻이라 이번 집기와 무관하다. 다음에 그 자리를 관찰할 때 다룬다
-             그 밖 (101, 206 등) : None
-    [주의] 재관찰에서는 높이만 쓴다. 102·201일 때 top_height 를 믿는 것은 제안이다
-           (DetectBlock.srv 는 OK 일 때만 믿는다고 적었다. A 확인 필요).
-    """
-    if code == ResultCode.OUT_OF_STOCK:
-        return floor_z_m
-    usable = (ResultCode.OK, ResultCode.BLOCK_NOT_GRASPABLE, ResultCode.SLOT_STOCK_MISMATCH)
-    if code in usable:
-        return top_height_m
-    return None
 
 
 def judge_transit(grip_state: int, verified: bool, held_code: int | None) -> int:
