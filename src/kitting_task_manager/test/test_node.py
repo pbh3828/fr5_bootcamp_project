@@ -529,6 +529,48 @@ def test_restock_done_is_not_recorded_as_operator_action(rig):
     assert _actions(report) == []
 
 
+def _drop_block_onto_box(rig, hole_index):
+    """끼워 둔 블록이 구멍에서 빠져 상자 위에 놓인 것처럼 가짜 셀을 바꾼다."""
+    rig.cell.on_box.append(rig.cell.holes.pop(hole_index))
+
+
+def test_inspect_refills_hole_whose_block_fell_onto_the_box(rig):
+    """06 검사에서 로봇이 끼운 구멍이 비었고 그 블록이 상자 위에 있으면, 멈추지 않고 고친다.
+
+    남는 블록은 NG 트레이로 옮기고, 빈 구멍은 보관 자리의 블록으로 다시 끼운 뒤 다시 검사한다
+    (11/25 팀과 정함).
+    """
+    rig.submit()
+    # 구멍 2(1x2_orange, 자리 S8)를 끼우고 구멍 3으로 넘어간 뒤에 블록이 빠진다
+    assert rig.run_until(lambda: rig.node.bb.job is not None and rig.node.bb.job.hole_index == 3)
+    _drop_block_onto_box(rig, 2)
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.prompts.messages == []  # 버튼 창이 한 번도 열리지 않았다
+    assert _ng_tray_places(rig) == 1 and rig.cell.on_box == []  # 빠진 블록은 NG 트레이로
+    assert rig.cell.holes[2] == "1x2_orange"  # 구멍은 새 블록으로 찼다
+    orange = rig.cell._product("S8")
+    assert rig.cell.counts["S8"] == orange.capacity - 2  # 자리에서 두 번 집었다
+    # 첫 검사에서 구멍 2는 109(Q4), 고친 뒤 두 번째 검사에서 합격
+    inspects = [(a.attempt, a.code, a.case_id) for a in report.attempts if a.hole_index == 2]
+    assert (1, 109, "Q4") in inspects and inspects[-1] == (2, 0, "")
+
+
+def test_inspect_halts_when_more_holes_are_empty_than_blocks_on_the_box(rig):
+    """06 검사에서 빈 구멍이 상자 위의 남는 블록보다 많으면 203으로 멈춘다 (못 찾은 블록이 있다)."""
+    rig.submit()
+    assert rig.run_until(lambda: rig.node.bb.job is not None and rig.node.bb.job.hole_index == 3)
+    _drop_block_onto_box(rig, 1)  # 구멍 1의 블록은 상자 위에 있다
+    del rig.cell.holes[2]  # 구멍 2의 블록은 어디로 갔는지 모른다
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.case_id) == (203, "Q4")
+    assert prompt.allowed == ("RETRY", "MANUAL_DONE", "ABORT")
+    assert _ng_tray_places(rig) == 0  # 아무것도 고치지 않고 멈췄다
+    assert "구멍 1(203)" in prompt.text and "구멍 2(203)" in prompt.text
+
+
 def test_button_in_inspect_halt_is_recorded_on_the_failed_hole(rig):
     """06 정지 창의 버튼은 정지를 일으킨 구멍의 검사 기록에 적힌다."""
     ok, empty = msg.HoleInspection.VERDICT_OK, msg.HoleInspection.VERDICT_EMPTY

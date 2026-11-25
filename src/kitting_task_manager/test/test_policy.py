@@ -267,6 +267,14 @@ def test_pt3_plan_recovery_halts_with_205_when_extra_block_cannot_be_picked():
     assert _plan({0: 203}, extra=(False,)).halt_code == 203
 
 
+def test_pt3_plan_recovery_refills_empty_hole_after_clearing_its_dropped_block():
+    """PT-3 Q4: 빈 구멍(109)과 빠진 블록이 함께면, 블록을 치우고 그 구멍을 다시 끼운다."""
+    plan = _plan({0: 0, 2: 109}, extra=(True,))
+    assert (plan.halt_code, plan.extras, plan.holes) == (0, (0,), (2,))
+    # 그 블록을 집을 수 없으면 지금처럼 205로 정지한다
+    assert _plan({0: 0, 2: 109}, extra=(False,)).halt_code == 205
+
+
 def test_pt3_plan_recovery_extra_blocks_stop_at_inspection_limit():
     """PT-3 Q5: 남는 블록을 치운 뒤의 재검사도 검사 횟수에 센다. 한도에서 205로 정지한다."""
     plan = _plan({0: 0}, extra=(True,), done=3)
@@ -374,7 +382,42 @@ def test_pt4_post_insert_and_final_inspect():
     assert policy.judge_final_inspect(V.NOT_SEATED, HOLE_DONE) == 107
     assert policy.judge_final_inspect(V.EMPTY, HOLE_MANUAL) == 109  # 빈 이유를 아는 구멍
     assert policy.judge_final_inspect(V.EMPTY, HOLE_DONE) == 203  # 로봇이 끼운 구멍이 빔
+    # 빠진 블록이 상자 위에 보이면 로봇이 끼운 구멍도 109로 고친다 (11/25 팀과 정함)
+    assert policy.judge_final_inspect(V.EMPTY, HOLE_DONE, True) == 109
+    assert policy.judge_final_inspect(V.OK, HOLE_DONE, True) == RC.OK  # 다른 판정은 그대로
     assert policy.judge_final_inspect(V.SKIPPED, HOLE_SKIPPED) == RC.OK
+
+
+@pytest.mark.parametrize(
+    "robot_empty, extra, explained",
+    [
+        (1, 1, True),  # 빈 구멍 하나, 상자 위 블록 하나
+        (2, 3, True),  # 남는 블록이 더 많아도 된다
+        (1, 0, False),  # 상자 위에 블록이 없다: 어디 있는지 모른다
+        (2, 1, False),  # 빈 구멍이 남는 블록보다 많다: 못 찾은 블록이 있다
+        (0, 2, False),  # 빈 구멍이 없으면 설명할 것도 없다
+    ],
+)
+def test_pt4_empty_holes_explained_by_extra_blocks(robot_empty, extra, explained):
+    """PT-4 06 검사: 로봇이 끼운 빈 구멍은 남는 블록이 그 수만큼 있을 때만 설명된다."""
+    assert policy.empty_holes_explained(robot_empty, extra) is explained
+
+
+def test_pt4_judge_inspection_uses_extra_block_count():
+    """PT-4 06 검사: 빈 구멍의 코드(109 또는 203)는 상자 위의 남는 블록 수로 정한다."""
+    one_empty = [(0, V.OK, HOLE_DONE), (1, V.EMPTY, HOLE_DONE), (2, V.NOT_SEATED, HOLE_DONE)]
+    # 남는 블록이 있음: 109 (07에서 보관 자리 블록으로 다시 끼운다)
+    assert policy.judge_inspection(one_empty, 1) == {0: 0, 1: 109, 2: 107}
+    # 상자 위에 블록이 없음: 203
+    assert policy.judge_inspection(one_empty, 0) == {0: 0, 1: 203, 2: 107}
+    # 빈 구멍이 남는 블록보다 많음: 모두 203
+    two_empty = [(1, V.EMPTY, HOLE_DONE), (4, V.EMPTY, HOLE_DONE)]
+    assert policy.judge_inspection(two_empty, 1) == {1: 203, 4: 203}
+    assert policy.judge_inspection(two_empty, 2) == {1: 109, 4: 109}
+    # 손으로 끼운 구멍(MANUAL)은 남는 블록과 견주지 않는다. 언제나 109다
+    with_manual = [(1, V.EMPTY, HOLE_MANUAL), (4, V.EMPTY, HOLE_DONE)]
+    assert policy.judge_inspection(with_manual, 1) == {1: 109, 4: 109}
+    assert policy.judge_inspection(with_manual, 0) == {1: 109, 4: 203}
 
 
 def test_pt4_manual_check_after_manual_done():

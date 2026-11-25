@@ -34,6 +34,9 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
     9) 재관찰 판정이 203(T2)일 때 블록을 들고 있는지는 Pick 결과의 GripState 로 정한다.
        간격을 믿을 수 없으면(verified 가 false) 들고 있다고 본다. 그때의 관리자 RETRY 는
        든 블록을 NG 트레이에 놓고 자리 관찰부터 다시 한다 (제안).
+   10) 06 품질검사에서 로봇이 끼운 구멍이 비어 있을 때, 상자 위의 남는 블록이 그 구멍
+       수만큼 있으면 203으로 멈추지 않고 109로 고친다 (11/25 팀과 정함). D10 5.2와 5.4는
+       로봇이 끼운 구멍이 비면 언제나 203으로 적었다 (empty_holes_explained).
 ==============================================================================
 """
 
@@ -421,14 +424,33 @@ def judge_manual_check(verdict: int) -> int:
     return ResultCode.DROPPED_UNKNOWN  # 모르는 verdict 는 정지 ('모르면 멈춤')
 
 
-def judge_final_inspect(verdict: int, hole_status: int) -> int:
+def empty_holes_explained(robot_empty_count: int, extra_count: int) -> bool:
+    """06 품질검사: 로봇이 끼웠는데 빈 구멍들을, 상자 위의 남는 블록으로 설명할 수 있는지 본다.
+
+    [인자] robot_empty_count: verdict 가 EMPTY 인 구멍 가운데 로봇이 끼운 구멍의 수
+                              (손으로 끼운 MANUAL 구멍은 세지 않는다)
+           extra_count: 상자 위에 남는 블록의 수 (InspectBox.extra_block_poses 의 길이)
+    [반환] 빈 구멍이 있고, 남는 블록이 그 수만큼은 있으면 True (11/25 팀과 정함):
+             남는 블록이 있음            → True  (블록이 구멍에서 빠져 상자 위에 있다)
+             상자 위에 블록이 없음        → False (블록이 어디 있는지 모른다)
+             빈 구멍이 남는 블록보다 많음 → False (못 찾은 블록이 있다)
+    [주의] 어느 블록이 어느 구멍에서 빠졌는지는 따지지 않는다. 남는 블록은 모두 NG 트레이로
+           옮기고, 빈 구멍은 보관 자리의 블록으로 다시 끼우기 때문이다 (D10 5.4의 2번).
+    """
+    return 0 < robot_empty_count <= extra_count
+
+
+def judge_final_inspect(verdict: int, hole_status: int, empty_explained: bool = False) -> int:
     """06 품질검사: 구멍 하나의 verdict 를 결과 코드로 바꾼다.
 
     [인자] hole_status: 그 구멍의 HoleJob.status (order.HOLE_*)
+           empty_explained: 로봇이 끼운 빈 구멍을 상자 위의 남는 블록으로 설명할 수 있는지
+                            (empty_holes_explained 의 답. 이번 검사의 모든 구멍에 같은 값)
     [반환] 0 / 108 (Q1, Q2) / 107 (Q3) / 109 또는 203 (Q4)
-    [주의] 109는 빈 이유를 C가 아는 구멍(손으로 끼운 MANUAL)에만 쓴다. 로봇이 끼운
-           구멍(DONE)이 비어 있으면 원인을 모르는 낙하이므로 203으로 정지한다 (제안).
-           SKIPPED 는 판정과 복구에서 뺀다 (D10 5.4의 5번).
+    [주의] 109는 빈 이유를 C가 아는 구멍에만 쓴다: 손으로 끼운 구멍(MANUAL), 그리고 빠진
+           블록이 상자 위에 보이는 구멍(empty_explained). 109는 07 복구에서 보관 자리의
+           블록으로 다시 끼운다. 그 밖에 로봇이 끼운 구멍이 비어 있으면 원인을 모르는
+           낙하이므로 203으로 정지한다. SKIPPED 는 판정과 복구에서 뺀다 (D10 5.4의 5번).
     """
     if verdict in (Verdict.OK, Verdict.SKIPPED):
         return ResultCode.OK
@@ -437,10 +459,32 @@ def judge_final_inspect(verdict: int, hole_status: int) -> int:
     if verdict == Verdict.NOT_SEATED:
         return ResultCode.INSERT_NOT_SEATED
     if verdict == Verdict.EMPTY:
-        if hole_status == HOLE_MANUAL:
+        if hole_status == HOLE_MANUAL or empty_explained:
             return ResultCode.HOLE_EMPTY
         return ResultCode.DROPPED_UNKNOWN
     return ResultCode.DROPPED_UNKNOWN  # 모르는 verdict 는 정지 ('모르면 멈춤')
+
+
+def judge_inspection(holes: Sequence[tuple[int, int, int]], extra_count: int) -> dict[int, int]:
+    """06 품질검사: InspectBox(전체) 한 번의 결과로 구멍마다 결과 코드를 정한다.
+
+    [호출] trees.build_inspect_tree 가 응답을 받았을 때
+    [인자] holes: 검사한 구멍마다 (구멍 번호, verdict, HoleJob.status)
+           extra_count: 상자 위에 남는 블록의 수
+    [반환] {구멍 번호: 결과 코드} (judge_final_inspect)
+    [순서] 1) 로봇이 끼웠는데 빈 구멍을 센다 (손으로 끼운 MANUAL 구멍은 세지 않는다)
+           2) 그 수와 남는 블록 수를 견줘, 빈 구멍을 109로 고칠지 203으로 멈출지 정한다
+              (empty_holes_explained)
+           3) 구멍마다 코드를 정한다
+    """
+    robot_empty = sum(
+        1 for _, verdict, status in holes if verdict == Verdict.EMPTY and status != HOLE_MANUAL
+    )
+    explained = empty_holes_explained(robot_empty, extra_count)
+    return {
+        hole_index: int(judge_final_inspect(verdict, status, explained))
+        for hole_index, verdict, status in holes
+    }
 
 
 # ---------------- 06 품질검사 뒤: 합격·07 복구·정지 (D06 4.3, FR-403) ----------------
@@ -450,7 +494,8 @@ def repair_rule(code: int) -> RetryRule | None:
     [인자] code: 06 검사가 그 구멍에 정한 결과 코드
     [반환] 108 (Q1·Q2): 구멍에서 빼서 NG 트레이에 놓고, 그 구멍을 05 순서로 다시
            107 (Q3)   : 구멍에서 빼서 바로 다시 끼움
-           109 (Q4)   : 그 구멍을 05 순서로 다시 (자리에서 새로 집는다)
+           109 (Q4)   : 그 구멍을 05 순서로 다시 (자리에서 새로 집는다). 빠진 블록이 상자
+                        위에 있으면 그 블록은 남는 블록으로 먼저 NG 트레이에 옮겨진다
            그 밖(2xx 등)은 None — 고치지 않는다
     """
     if code_group(code) != 1:
@@ -487,13 +532,14 @@ def plan_recovery(
     """06 품질검사 결과로 합격·07 복구·정지를 가른다. 상태를 바꾸지 않는다.
 
     [호출] node.py 가 InspectBox(전체) 응답을 받은 뒤, 그리고 06 정지 창의 RETRY 뒤
-    [인자] hole_codes: {구멍 번호: judge_final_inspect 가 정한 코드}
+    [인자] hole_codes: {구멍 번호: 결과 코드} (judge_inspection 의 답)
            extra_graspable: 포장 위 남는 블록마다 집을 수 있는지 (extra_block_flags)
            inspections_done: 지금까지 한 06 검사 횟수 (이번 검사 포함)
            inspection_limit: 검사 한도 (task.yaml kit_inspections + 관리자 RETRY 로 더 준 횟수)
            recovery_attempts: task.yaml recovery_attempts
     [반환] RecoveryPlan
-    [순서] 1) 고칠 수 없는 구멍(2xx, 예: 로봇이 끼운 구멍이 빈 203)이 있으면 그 코드로 정지
+    [순서] 1) 고칠 수 없는 구멍(2xx)이 있으면 그 코드로 정지. 예: 로봇이 끼운 구멍이 비었는데
+              상자 위의 남는 블록이 없거나 모자란 203
            2) 포장 위 남는 블록(Q5) 가운데 집을 수 없는 것이 하나라도 있으면 205로 정지.
               집을 수 있는 블록도 치우지 않는다 (상자 위 상태를 모르므로 로봇을 넣지 않는다, 제안)
            3) 불합격 구멍도 남는 블록도 없으면 합격

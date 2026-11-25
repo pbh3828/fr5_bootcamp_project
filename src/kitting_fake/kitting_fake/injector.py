@@ -20,7 +20,8 @@ injector.py
     가짜 노드는 C의 시도 번호(TaskState.attempt)를 모르기 때문이다.
   - T1, T2는 그리퍼 간격으로는 구분되지 않아 가정으로 흉내 낸다 (assumed=True).
   - D02 7절에 번호가 없는 상황은 임시 이름으로 둔다 (TEMP_CASES, assumed=True, 제안):
-    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, CAL. 번호가 정해지면 이름을 바꾼다.
+    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, Q4_ON_BOX, CAL.
+    번호가 정해지면 이름을 바꾼다.
   - 사례를 쉼표로 여러 개 주는 형식("Q3,I1@10")은 이 파일이 정했다 (제안).
 ==============================================================================
 """
@@ -238,7 +239,14 @@ INJECTION_TABLE: dict[str, Injection] = {
 
 # ---- 임시 이름 사례: D02 7절에 번호가 없는 상황 (assumed=True, 제안) ----
 #: 임시 이름 목록. D02에 번호가 생기면 그 번호로 바꾼다
-TEMP_CASES: tuple[str, ...] = ("DROP_GRASP", "DROP_LYING", "DROP_LOST", "EXTRA_LYING", "CAL")
+TEMP_CASES: tuple[str, ...] = (
+    "DROP_GRASP",
+    "DROP_LYING",
+    "DROP_LOST",
+    "EXTRA_LYING",
+    "Q4_ON_BOX",
+    "CAL",
+)
 INJECTION_TABLE.update(
     {
         "DROP_GRASP": Injection(
@@ -275,6 +283,17 @@ INJECTION_TABLE.update(
             EFFECT_EXTRA_BLOCK_LYING,
             205,  # EXTRA_BLOCK_ON_BOX (C가 만듦)
             "06 검사: 포장 위 남는 블록이 누워 있음 (집을 수 없음)",
+            assumed=True,
+        ),
+        "Q4_ON_BOX": Injection(
+            "Q4_ON_BOX",
+            TARGET_INSPECT_BOX_FULL,
+            0,
+            EFFECT_HOLE_DROP_GRASPABLE,
+            # HOLE_EMPTY (C가 만듦). C는 그 블록을 NG 트레이로 옮기고 구멍을 보관 자리의
+            # 블록으로 다시 끼운 뒤 다시 검사한다 (11/25 팀과 정함). 블록이 없는 Q4는 203이다
+            109,
+            "06 검사: 로봇이 끼운 구멍이 비고 그 블록이 상자 위에 있음 (집을 수 있음)",
             assumed=True,
         ),
         "CAL": Injection(

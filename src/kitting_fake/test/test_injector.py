@@ -166,6 +166,7 @@ def test_bad_arguments_raise():
         ("DROP_LYING", TARGET_INSPECT_BOX_SINGLE, 0, 205),  # 떨어졌는데 집을 수 없음
         ("DROP_LOST", TARGET_INSPECT_BOX_SINGLE, 0, 203),  # 구멍이 비고 블록을 못 찾음
         ("EXTRA_LYING", TARGET_INSPECT_BOX_FULL, 0, 205),  # 06에서 집을 수 없는 남는 블록
+        ("Q4_ON_BOX", TARGET_INSPECT_BOX_FULL, 0, 109),  # 06에서 구멍이 비고 블록은 상자 위
         ("CAL", TARGET_CHECK_CALIBRATION, 211, 211),  # 보정 점검 실패
     ],
 )

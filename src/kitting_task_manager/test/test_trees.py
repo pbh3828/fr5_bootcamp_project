@@ -311,6 +311,25 @@ def test_inspect_tree_stores_codes_and_succeeds_even_if_holes_fail(cfg):
     assert len(node.bb.data["extra_block_poses"]) == 1
 
 
+def test_inspect_tree_empty_robot_hole_is_109_only_with_enough_extra_blocks(cfg):
+    """06 검사 트리: 로봇이 끼운 구멍이 비면, 남는 블록이 그 수만큼 있을 때만 109다."""
+    from kitting_task_manager.order import HOLE_DONE
+
+    block = (_pose(0.4, 0.0, 0.06), True)
+    verdicts = {0: Verdict.EMPTY, 1: Verdict.EMPTY, 2: Verdict.OK}
+
+    def codes(extra):
+        node = _Node(cfg, _order(3), [_inspect(verdicts, extra=extra)])
+        for job in node.bb.order.holes:
+            job.status = HOLE_DONE
+        assert _run(trees.build_inspect_tree(node)) == Status.SUCCESS
+        return node.bb.data["inspect_codes"]
+
+    assert codes([block, block]) == {0: 109, 1: 109, 2: 0}  # 빈 구멍 2, 남는 블록 2
+    assert codes([block]) == {0: 203, 1: 203, 2: 0}  # 빈 구멍이 남는 블록보다 많다
+    assert codes([]) == {0: 203, 1: 203, 2: 0}  # 상자 위에 블록이 없다
+
+
 def test_inspect_tree_skips_hole_number_not_in_order(cfg):
     """06 검사 트리(버그 8): 응답에 주문에 없는 구멍 번호가 있어도 죽지 않고 그 구멍만 건너뛴다."""
     order = _order(2)

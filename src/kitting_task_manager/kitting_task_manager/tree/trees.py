@@ -686,7 +686,7 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
            (이동 실패, 204 상자 문제 등).
     [순서] 검사 결과는 블랙보드 data 에 두고, 합격·07 복구·정지는 node.py 가
            policy.plan_recovery 로 가른다:
-             "inspect_codes"      {구멍 번호: 결과 코드} (policy.judge_final_inspect)
+             "inspect_codes"      {구멍 번호: 결과 코드} (policy.judge_inspection)
              "extra_block_poses"  포장 위 남는 블록의 자세 목록 (Q5)
              "extra_block_flags"  그 블록마다 집을 수 있는지 (자세와 같은 순서)
     """
@@ -707,7 +707,8 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
     def on_response(res: Any) -> int:
         if res.code != OK:
             return res.code  # 204 (Q6): 아무것도 고치지 않고 정지
-        codes: dict[int, int] = {}
+        #: 검사한 구멍마다 (구멍 번호, verdict, 구멍 상태). 주문에 없는 번호는 뺀다
+        seen: list[tuple[int, int, int]] = []
         for hole in res.holes:
             try:
                 job = bb.order.job(hole.hole_index)
@@ -718,7 +719,10 @@ def build_inspect_tree(node: Any) -> py_trees.composites.Sequence:
                 )
                 continue
             job.verdict = hole.verdict
-            codes[hole.hole_index] = int(policy.judge_final_inspect(hole.verdict, job.status))
+            seen.append((hole.hole_index, hole.verdict, job.status))
+        # 로봇이 끼운 구멍이 비었을 때 109로 고칠지 203으로 멈출지는 상자 위의 남는 블록 수에
+        # 달려 있다 (11/25 팀과 정함). 그래서 남는 블록 수를 판정에 함께 넘긴다
+        codes = policy.judge_inspection(seen, len(res.extra_block_poses))
         bb.data["inspect_codes"] = codes  # node.py 가 AttemptRecord 와 복구에 쓴다
         bb.data["extra_block_poses"] = list(res.extra_block_poses)
         bb.data["extra_block_flags"] = policy.extra_block_flags(
