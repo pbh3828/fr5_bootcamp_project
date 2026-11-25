@@ -32,6 +32,25 @@
 </div>
 <p class="set-help">주문할 세트를 선택해 주세요.</p>
 </fieldset>
+<form id="basic-order" class="basic-order" hidden>
+<div class="order-section-heading"><h2>베이직 구성</h2><span>총 9개</span></div>
+<p class="order-description">상품별 수량을 선택해 주세요. 참치 6개 · 햄 2개 · 기름 1개</p>
+<fieldset class="quantity-group" data-limit="6"><legend>참치 <span data-group-target>총 6개</span></legend><div class="quantity-row"><label for="tuna-0">살코기 참치</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="살코기 참치 수량 줄이기">−</button><input id="tuna-0" name="tuna-0" type="number" min="0" max="6" step="1" value="0" required aria-describedby="tuna-total"><button type="button" data-step="1" aria-label="살코기 참치 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="tuna-1">고추 참치</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="고추 참치 수량 줄이기">−</button><input id="tuna-1" name="tuna-1" type="number" min="0" max="6" step="1" value="0" required aria-describedby="tuna-total"><button type="button" data-step="1" aria-label="고추 참치 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="tuna-2">야채 참치</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="야채 참치 수량 줄이기">−</button><input id="tuna-2" name="tuna-2" type="number" min="0" max="6" step="1" value="0" required aria-describedby="tuna-total"><button type="button" data-step="1" aria-label="야채 참치 수량 늘리기">+</button></div></div>
+<p id="tuna-total" class="quantity-total" aria-live="polite">0 / 6개 · 6개 더 선택해 주세요</p></fieldset><fieldset class="quantity-group" data-limit="2"><legend>햄 <span data-group-target>총 2개</span></legend><div class="quantity-row"><label for="ham-0">오리지널 햄</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="오리지널 햄 수량 줄이기">−</button><input id="ham-0" name="ham-0" type="number" min="0" max="2" step="1" value="0" required aria-describedby="ham-total"><button type="button" data-step="1" aria-label="오리지널 햄 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="ham-1">저염 햄</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="저염 햄 수량 줄이기">−</button><input id="ham-1" name="ham-1" type="number" min="0" max="2" step="1" value="0" required aria-describedby="ham-total"><button type="button" data-step="1" aria-label="저염 햄 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="ham-2">치즈 햄</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="치즈 햄 수량 줄이기">−</button><input id="ham-2" name="ham-2" type="number" min="0" max="2" step="1" value="0" required aria-describedby="ham-total"><button type="button" data-step="1" aria-label="치즈 햄 수량 늘리기">+</button></div></div>
+<p id="ham-total" class="quantity-total" aria-live="polite">0 / 2개 · 2개 더 선택해 주세요</p></fieldset><fieldset class="quantity-group" data-limit="1"><legend>기름 <span data-group-target>총 1개</span></legend><div class="quantity-row"><label for="oil-0">참기름</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="참기름 수량 줄이기">−</button><input id="oil-0" name="oil-0" type="number" min="0" max="1" step="1" value="0" required aria-describedby="oil-total"><button type="button" data-step="1" aria-label="참기름 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="oil-1">들기름</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="들기름 수량 줄이기">−</button><input id="oil-1" name="oil-1" type="number" min="0" max="1" step="1" value="0" required aria-describedby="oil-total"><button type="button" data-step="1" aria-label="들기름 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="oil-2">식용유</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="식용유 수량 줄이기">−</button><input id="oil-2" name="oil-2" type="number" min="0" max="1" step="1" value="0" required aria-describedby="oil-total"><button type="button" data-step="1" aria-label="식용유 수량 늘리기">+</button></div></div>
+<p id="oil-total" class="quantity-total" aria-live="polite">0 / 1개 · 1개 더 선택해 주세요</p></fieldset><div class="order-selection-footer"><output id="selection-count" aria-live="polite">0 / 9개 선택</output><button type="reset">선택 초기화</button></div>
+<button id="confirm-selection" class="confirm-selection" type="submit" disabled>선택 완료</button>
+<p id="selection-confirmation" class="selection-confirmation" role="status" hidden></p>
+<p class="order-demo-note">구성 선택 시안 · 실제 주문 전송은 아직 연결되지 않았습니다.</p>
+</form>
+
 </section><section class="panel"><h2>작업현황</h2></section><section class="panel"><h2>재고</h2></section></div><section class="log-panel"><h2>로그</h2></section></main>
+<script src="./js/order.js" defer></script>
 </body>
 </html>
