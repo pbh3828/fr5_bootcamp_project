@@ -23,26 +23,11 @@ from kitting_task_manager.codes import (
 )
 from kitting_task_manager.codes import StockLevel as L
 from kitting_task_manager.config import ConfigError, check_config, load_config
-from kitting_task_manager.inventory import InventoryTable, count_from_height, level_for
+from kitting_task_manager.inventory import InventoryTable, level_for
 from kitting_task_manager.report import decide_result, stage_for
 
 
 # ---------------- PT-6 재고 계산 (D10 7.1, 7.2) ----------------
-@pytest.mark.parametrize(
-    "top_mm, stack_mm, count",
-    [(0, 25, 0), (25, 25, 1), (100, 25, 4), (50, 50, 1), (100, 50, 2), (52, 25, 2)],
-)
-def test_pt6_count_from_height(top_mm, stack_mm, count):
-    """PT-6: 높이에서 센 개수가 맞다. 2x2는 50 mm면 1개, 100 mm면 2개 (V8)."""
-    assert count_from_height(top_mm / 1000, 0.0, stack_mm / 1000)[0] == count
-
-
-def test_pt6_count_fraction():
-    """PT-6: 정수에서 벗어난 정도를 함께 돌려준다 (0.3 넘으면 UNKNOWN 판단에 쓴다)."""
-    _, off = count_from_height(0.035, 0.0, 0.025)  # 1.4개
-    assert off == pytest.approx(0.4)  # approx: 소수 계산 오차를 허용해 비교한다
-
-
 @pytest.mark.parametrize(
     "count, warn_at, critical_at, level",
     [
@@ -61,9 +46,8 @@ def test_pt6_level_for(count, warn_at, critical_at, level):
 
 
 def _table(cfg):
-    """자리 바닥 높이를 0으로 둔 재고 표 (cell.yaml 실측 전과 같은 조건)."""
-    floors = {slot_id: 0.0 for slot_id in cfg.slots}
-    return InventoryTable(cfg.products, floors)
+    """모든 자리가 UNKNOWN 인 새 재고 표."""
+    return InventoryTable(cfg.products)
 
 
 def test_pt6_starts_unknown_and_scan_fills(cfg):
@@ -71,32 +55,65 @@ def test_pt6_starts_unknown_and_scan_fills(cfg):
     table = _table(cfg)
     assert len(table.unknown_slots()) == 9
     assert table.last_counts()["1x1_yellow"] is None
-    notices = table.observe("S1", top_height_m=0.100, source=SOURCE_SCAN, now=1.0)
+    notices = table.observe("S1", count=4, top_height_m=0.025, source=SOURCE_SCAN, now=1.0)
     assert notices == []  # OK 로 바뀔 때는 알림이 없다
     assert (table.record("S1").count, table.record("S1").level) == (4, L.OK)
+
+
+def test_pt6_count_is_taken_from_vision_not_from_height(cfg):
+    """PT-6 (D10 7.1): 개수는 A가 센 값을 그대로 쓴다. 높이는 개수에 영향을 주지 않는다."""
+    table = _table(cfg)
+    # 펼쳐 둔 블록 3개: 윗면 높이는 한 개 높이(25 mm)지만 개수는 3이다
+    table.observe("S1", count=3, top_height_m=0.025, source=SOURCE_SCAN, now=1.0)
+    assert (table.record("S1").count, table.record("S1").level) == (3, L.OK)
+    assert table.record("S1").top_height_m == pytest.approx(0.025)
+    # 겹쳐서 윗면이 높아도 개수는 A의 값이다
+    table.observe("S1", count=2, top_height_m=0.050, source=SOURCE_SCAN, now=2.0)
+    assert (table.record("S1").count, table.record("S1").level) == (2, L.WARN)
+
+
+def test_pt6_count_over_capacity_is_cut_with_warning(cfg):
+    """PT-6 (D10 7.1): 개수가 최대보다 크면 최대로 자르고 WARN 을 낸다."""
+    table = _table(cfg)
+    notices = table.observe("S1", count=6, top_height_m=0.025, source=SOURCE_SCAN, now=1.0)
+    assert table.record("S1").count == 4
+    assert [(n.level, n.popup) for n in notices] == [(EventLevel.WARN, False)]
+    assert "최대 4" in notices[0].text
 
 
 def test_pt6_minus_one_and_popup_once(cfg):
     """PT-6: 집을 때마다 1씩 줄고, 팝업은 위험 단계에 처음 들어설 때만 뜬다 (D10 7.4)."""
     table = _table(cfg)
-    table.observe("S1", top_height_m=0.075, source=SOURCE_PICK, now=1.0)  # 3개, OK
-    warn = table.minus_one("S1", top_height_m=0.050, now=2.0)  # 2개 → WARN
+    table.observe("S1", count=3, top_height_m=0.025, source=SOURCE_PICK, now=1.0)  # 3개, OK
+    warn = table.minus_one("S1", count_after=2, top_height_m=0.025, now=2.0)  # 2개 → WARN
     assert [(n.level, n.popup) for n in warn] == [(EventLevel.WARN, False)]
-    crit = table.minus_one("S1", top_height_m=0.025, now=3.0)  # 1개 → CRITICAL
+    crit = table.minus_one("S1", count_after=1, top_height_m=0.025, now=3.0)  # 1개 → CRITICAL
     assert [(n.level, n.popup) for n in crit] == [(EventLevel.CRITICAL, True)]
     assert "1/4" in crit[0].text  # 메시지마다 남은 개수 (FR-203)
-    empty = table.minus_one("S1", top_height_m=0.0, now=4.0)  # 0개 → EMPTY
+    empty = table.minus_one("S1", count_after=0, top_height_m=0.0, now=4.0)  # 0개 → EMPTY
     assert [(n.level, n.popup) for n in empty] == [(EventLevel.CRITICAL, False)]
     assert table.record("S1").source == "pick_minus_one"
     assert table.last_counts()["1x1_yellow"] == 0
 
 
-def test_pt6_untrusted_height_is_unknown(cfg):
-    """PT-6: 정수에서 0.3개 넘게 벗어나거나 기울었으면 UNKNOWN으로 둔다."""
+def test_pt6_tilted_or_wrong_item_is_unknown(cfg):
+    """PT-6 (D10 7.1): 기운 블록이 있거나 다른 품목이면 개수를 믿지 않고 UNKNOWN으로 둔다."""
     table = _table(cfg)
-    table.observe("S1", top_height_m=0.035, source=SOURCE_SCAN, now=1.0)  # 1.4개
+    table.observe("S1", count=2, top_height_m=0.025, source=SOURCE_SCAN, now=1.0, tilted=True)
     assert table.record("S1").level == L.UNKNOWN
-    table.observe("S2", top_height_m=0.050, source=SOURCE_SCAN, now=1.0, tilted=True)
+    table.observe(
+        "S2", count=2, top_height_m=0.025, source=SOURCE_SCAN, now=1.0, item_matches=False
+    )
+    assert table.record("S2").level == L.UNKNOWN
+
+
+def test_pt6_minus_one_from_unknown_uses_reobserved_count(cfg):
+    """PT-6 (D10 7.3): 이전 개수가 UNKNOWN 이면 재관찰 개수를 쓰고 source 는 pick 이다."""
+    table = _table(cfg)
+    table.minus_one("S1", count_after=3, top_height_m=0.025, now=1.0)
+    assert (table.record("S1").count, table.record("S1").source) == (3, "pick")
+    # 재관찰에서도 개수를 얻지 못하면(102·201) UNKNOWN 으로 남는다 (제안)
+    table.minus_one("S2", count_after=None, top_height_m=0.025, now=1.0)
     assert table.record("S2").level == L.UNKNOWN
 
 

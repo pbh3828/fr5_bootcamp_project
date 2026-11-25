@@ -156,7 +156,8 @@ class SlotSpec:
     slot_id: str
     #: 자리 중심 (m, base_link). 실측 전 None
     center_xy_m: tuple[float | None, float | None]
-    #: 자리 바닥 높이 (m, base_link z). 재고 개수 계산에 쓴다 (D10 7.1). 실측 전 None
+    #: 자리 바닥 높이 (m, base_link z). C는 개수 계산에 쓰지 않고(개수는 A가 센다,
+    #: D10 7.1), 자리가 비었을 때 재고의 top_height 로만 쓴다. 실측 전 None
     floor_z_m: float | None
     #: 자리의 블록 긴 축 방향 (rad). 실측 전 None
     yaw_rad: float | None

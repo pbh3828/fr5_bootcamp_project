@@ -362,10 +362,12 @@ def _observe_slot(node: Any, job: HoleJob) -> list[Any]:
 
     def on_response(res: Any) -> int:
         bb.data["detection"] = res.detection  # 집기와 재관찰이 읽는다
+        # 개수는 A가 센 값을 그대로 쓴다 (D10 7.1). 정상일 때만 값이 채워진다 (D08 5.2)
         if res.code == OK:
-            node.observe_slot(job.slot_id, res.detection.top_height)
+            det = res.detection
+            node.observe_slot(job.slot_id, det.count_estimate, det.top_height)
         elif res.code == ResultCode.OUT_OF_STOCK:
-            node.observe_slot(job.slot_id, node.floor_z(job.slot_id))  # 0개로 기록 (P1)
+            node.observe_slot(job.slot_id, 0, node.floor_z(job.slot_id))  # 0개로 기록 (P1)
         return res.code
 
     timeout = node.cfg.task.timeouts.vision_s
@@ -429,6 +431,13 @@ def _reobserve(node: Any, job: HoleJob) -> list[Any]:
             # 높이를 얻지 못했다. 블록을 든 채이므로 그 코드로 정지한다 (자동 재시도 없음)
             return res.code if res.code != OK else ResultCode.NODE_TIMEOUT
         bb.data["after_top"] = height
+        # 재관찰에서 A가 센 개수. 정상(OK)일 때만 채워져 오고, 자리가 비었으면(301) 0이다
+        if res.code == OK:
+            bb.data["after_count"] = int(res.detection.count_estimate)
+        elif res.code == ResultCode.OUT_OF_STOCK:
+            bb.data["after_count"] = 0
+        else:
+            bb.data["after_count"] = None
         return OK
 
     def judge() -> int:
@@ -441,7 +450,7 @@ def _reobserve(node: Any, job: HoleJob) -> list[Any]:
             cfg=node.cfg.task,
         )
         if code == OK:
-            node.minus_one(job.slot_id, after_top)
+            node.minus_one(job.slot_id, bb.data["after_count"], after_top)
         elif code == ResultCode.DROPPED_UNKNOWN:
             # 203(T2): 자리 높이가 예상과 다르다. 손이 비었는지는 그리퍼 간격으로 정한다.
             # 든 채로 멈췄으면 관리자 버튼 뒤에 그 블록을 NG 트레이에 놓는다 (제안)

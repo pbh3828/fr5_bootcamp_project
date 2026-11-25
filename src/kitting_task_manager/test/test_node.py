@@ -529,6 +529,19 @@ def test_restock_done_is_not_recorded_as_operator_action(rig):
     assert _actions(report) == []
 
 
+def test_scan_uses_vision_count_and_warns_when_block_is_outside_the_slot(rig):
+    """재고 합치기 (D10 7.1, 7.5): 개수는 A의 count 를 쓰고, offset_mm 이 크면 WARN 을 낸다."""
+    stock = msg.SlotStock(slot_id="S1", count=3, top_height=0.025, item_matches=True)
+    stock.offset_mm = 12.0  # task.yaml stock_offset_warn_mm(5) 보다 크다
+    before = len(rig.events.messages)
+    rig.node.apply_scan([stock], [])
+
+    record = rig.node.inventory.record("S1")
+    assert (record.count, record.top_height_m) == (3, pytest.approx(0.025))  # 높이로 세면 1개다
+    texts = [e.text for e in rig.events.messages[before:]]
+    assert any("S1" in t and "자리 경계" in t and "12 mm" in t for t in texts)
+
+
 def _drop_block_onto_box(rig, hole_index):
     """끼워 둔 블록이 구멍에서 빠져 상자 위에 놓인 것처럼 가짜 셀을 바꾼다."""
     rig.cell.on_box.append(rig.cell.holes.pop(hole_index))

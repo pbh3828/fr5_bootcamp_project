@@ -1,18 +1,20 @@
 """
 ==============================================================================
 inventory.py
-자리마다 재고 하나를 들고, 개수와 경고 단계를 계산한다.
+자리마다 재고 하나를 들고, 경고 단계를 계산한다.
 
-재고는 카메라 관찰을 기준으로 한다. A는 높이와 EMPTY·UNKNOWN만 알려 주고,
-경고 단계(warn_at, critical_at)는 C가 여기서 계산한다 (D08 4.4).
+재고는 카메라 관찰을 기준으로 한다. 개수는 A가 센 값(SlotStock.count,
+BlockDetection.count_estimate)을 그대로 쓰고 C는 높이로 다시 세지 않는다 (D10 7.1).
+A는 개수와 EMPTY·UNKNOWN만 알려 주고, 경고 단계(warn_at, critical_at)는 C가 여기서
+계산한다 (D08 4.4).
 값이 바뀌면 node.py 가 /inventory/state 로 전체 자리를 실어 발행한다.
 
 [호출] node.py 와 tree — 재고파악 결과, 집으러 가며 관찰, 집은 뒤 재관찰 때
 [근거] D10 7절, D07 5.1(SlotStock), FR-201~207, 시험 PT-6
 [설계서와의 차이]
-    1) count_from_height 의 세 번째 인자가 stack_height_mm 가 아니라 stack_height_m 다.
-       설정 값은 읽을 때 한 번 SI로 바꾼다는 규칙(CONVENTIONS 3절)을 따랐다.
-    2) 노드를 다시 켜면 모든 자리를 UNKNOWN 으로 시작한다 (D10 7.3, 제안 그대로).
+    1) 노드를 다시 켜면 모든 자리를 UNKNOWN 으로 시작한다 (D10 7.3, 제안 그대로).
+    2) 이전 개수가 UNKNOWN 인데 재관찰에서도 개수를 얻지 못하면(102·201) 그 자리를
+       UNKNOWN 으로 둔다 (제안. D10 7.3은 재관찰 count_estimate 를 쓴다고만 적었다).
 ==============================================================================
 """
 
@@ -29,28 +31,8 @@ from kitting_task_manager.codes import (
 )
 from kitting_task_manager.config import Product
 
-#: 높이로 센 개수가 정수에서 이만큼 넘게 벗어나면 그 자리를 UNKNOWN 으로 둔다 (개).
-#: task.yaml 에는 이 키가 없다 (D10 9.3). 높이로 세는 계산에만 쓰는 값이라 여기에 둔다 (제안)
-COUNT_FRACTION_TOL = 0.3
 
-
-# ---------------- 개수와 수준 계산 (D10 7.1, 7.2) ----------------
-def count_from_height(
-    top_height_m: float, floor_z_m: float, stack_height_m: float
-) -> tuple[int, float]:
-    """더미 맨 위 높이에서 개수를 구한다.
-
-    [인자] top_height_m: 맨 위 블록 윗면 높이 (m, base_link z)
-           floor_z_m: 자리 바닥 높이 (m). cell.yaml slots.<자리>.floor_z_m
-           stack_height_m: 한 개의 높이 (m). 1x1·1x2는 0.025, 2x2는 0.050
-    [반환] (개수, 정수에서 벗어난 정도). 벗어난 정도가 크면 높이를 믿을 수 없다는 뜻이다
-    [근거] 2x2는 50 mm면 1개, 100 mm면 2개 (11/19 확정, V8)
-    """
-    n = (top_height_m - floor_z_m) / stack_height_m
-    count = max(0, round(n))  # 바닥보다 낮게 재져도 음수 개수는 없다
-    return count, abs(n - round(n))
-
-
+# ---------------- 수준 계산 (D10 7.2) ----------------
 def level_for(count: int, warn_at: int, critical_at: int) -> StockLevel:
     """개수에서 경고 단계를 정한다 (개수 기준, 11/23 확정).
 
@@ -80,13 +62,13 @@ class SlotRecord:
     capacity: int
     #: StockLevel 값
     level: int
-    #: 맨 위 높이 (m)
+    #: 가장 높은 블록 윗면의 높이 (m, base_link z)
     top_height_m: float = 0.0
-    #: 맨 위 블록이 그 자리 품목과 같은지
+    #: 보이는 블록의 색·크기가 그 자리 품목과 같은지
     item_matches: bool = True
     #: 다르면 인식한 품목 코드
     detected_item: str = ""
-    #: 맨 위 블록이 자리 중심에서 어긋난 거리 (mm — D07의 단위 예외 필드)
+    #: 자리 경계를 벗어난 블록의 최대 거리 (mm — D07의 단위 예외 필드)
     offset_mm: float = 0.0
     tilted: bool = False
     #: 잰 시각 (s, ROS 시간). 한 번도 재지 않았으면 0
@@ -114,17 +96,10 @@ class InventoryTable:
     def __init__(
         self,
         products: Mapping[str, Product],
-        floor_z_m: Mapping[str, float],
-        fraction_tol: float = COUNT_FRACTION_TOL,
     ) -> None:
         """
         [인자] products: item_code → Product (products.yaml)
-               floor_z_m: slot_id → 자리 바닥 높이 (m). 실측 전 null 처리는 node.py 가 한다
-               fraction_tol: 개수가 정수에서 이만큼 넘게 벗어나면 UNKNOWN
-                             (기본 COUNT_FRACTION_TOL)
         """
-        self._floor_z_m = dict(floor_z_m)
-        self._fraction_tol = fraction_tol
         #: slot_id → 그 자리에 두는 품목
         self._product_of_slot = {p.slot_id: p for p in products.values()}
         #: slot_id → 재고. 시작할 때는 모두 UNKNOWN 이고 시작 재고파악이 채운다 (D10 7.3)
@@ -170,6 +145,7 @@ class InventoryTable:
         self,
         slot_id: str,
         *,
+        count: int,
         top_height_m: float,
         source: str,
         now: float,
@@ -178,22 +154,22 @@ class InventoryTable:
         detected_item: str = "",
         offset_mm: float = 0.0,
     ) -> list[StockNotice]:
-        """관찰한 높이로 그 자리의 개수와 수준을 다시 계산한다.
+        """A가 센 개수로 그 자리의 재고와 수준을 고친다 (D10 7.1).
 
-        [호출] 재고파악(EstimateStock), 집으러 가며 관찰(DetectBlock), 보충 뒤 재관찰
-        [인자] source: codes.SOURCE_SCAN | SOURCE_PICK
+        [호출] 재고파악·전체 보기(EstimateStock), 집으러 가며 관찰(DetectBlock), 보충 뒤 재관찰
+        [인자] count: A가 센 개수 (SlotStock.count 또는 BlockDetection.count_estimate)
+               top_height_m: 가장 높은 블록 윗면의 높이 (m). 기록과 발행에만 쓴다
+               source: codes.SOURCE_SCAN | SOURCE_PICK
                now: 잰 시각 (s, ROS 시간)
         [반환] 수준이 바뀌어 내야 할 이벤트 (없으면 빈 리스트)
-        [순서] 1) 높이로 개수 계산
-               2) 믿을 수 없으면(정수에서 많이 벗어남, 기울어짐, 다른 품목) UNKNOWN
-               3) capacity 보다 많으면 capacity 로 자름 (WARN, 제안)
-               4) 수준이 바뀌었으면 알림을 만든다
+        [순서] 1) capacity 보다 많으면 capacity 로 자른다 (WARN, 제안)
+               2) 믿을 수 없으면(기운 블록이 있음, 다른 품목) UNKNOWN
+               3) 수준이 바뀌었으면 알림을 만든다
+        [주의] A가 LEVEL_UNKNOWN 으로 돌려준 자리는 여기로 오지 않는다 (mark_unknown).
         """
         rec = self._slots[slot_id]
         product = self._product_of_slot[slot_id]
-        count, off = count_from_height(
-            top_height_m, self._floor_z_m[slot_id], product.stack_height_m
-        )
+        count = max(0, int(count))
         notices: list[StockNotice] = []
         if count > product.capacity:
             notices.append(
@@ -205,7 +181,7 @@ class InventoryTable:
                 )
             )
             count = product.capacity
-        trusted = off < self._fraction_tol and not tilted and item_matches
+        trusted = not tilted and item_matches
         level = level_for(count, product.warn_at, product.critical_at)
         new_level = int(level) if trusted else int(StockLevel.UNKNOWN)
 
@@ -220,15 +196,26 @@ class InventoryTable:
         notices += self._set_level(rec, new_level)
         return notices
 
-    def minus_one(self, slot_id: str, *, top_height_m: float, now: float) -> list[StockNotice]:
+    def minus_one(
+        self, slot_id: str, *, count_after: int | None, top_height_m: float, now: float
+    ) -> list[StockNotice]:
         """재관찰을 통과했을 때: 이전 개수에서 1을 뺀다 (D10 7.3, FR-202).
 
-        [주의] 이전 수준이 UNKNOWN 이면 뺄 기준이 없으므로 재관찰 높이로 다시 계산하고
-               source 는 "pick" 으로 둔다 (제안).
+        [인자] count_after: 재관찰에서 A가 센 개수. 얻지 못했으면(102·201) None
+               top_height_m: 재관찰에서 본 가장 높은 블록 윗면의 높이 (m)
+        [주의] 이전 수준이 UNKNOWN 이면 뺄 기준이 없으므로 재관찰 개수를 그대로 쓰고
+               source 는 "pick" 으로 둔다 (D10 7.3, 제안). 그 개수도 없으면 UNKNOWN 으로
+               남긴다 (제안).
         """
         rec = self._slots[slot_id]
         if rec.level == StockLevel.UNKNOWN:
-            return self.observe(slot_id, top_height_m=top_height_m, source=SOURCE_PICK, now=now)
+            if count_after is None:
+                rec.top_height_m = top_height_m
+                rec.measured_at = now
+                return []
+            return self.observe(
+                slot_id, count=count_after, top_height_m=top_height_m, source=SOURCE_PICK, now=now
+            )
         product = self._product_of_slot[slot_id]
         rec.count = max(0, rec.count - 1)
         rec.top_height_m = top_height_m

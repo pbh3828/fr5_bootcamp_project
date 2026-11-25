@@ -197,9 +197,8 @@ class KittingTaskManager(Node):
         # ---------------- 2) 판단 모듈 ----------------
         #: 셀 상태 기계. 상태는 _go() 로만 바꾼다
         self.machine = CellStateMachine()
-        floors = {slot_id: self.floor_z(slot_id) for slot_id in self.cfg.slots}
         #: 재고 표. 시작할 때는 모든 자리가 UNKNOWN 이다
-        self.inventory = InventoryTable(self.cfg.products, floors)
+        self.inventory = InventoryTable(self.cfg.products)
         #: 버튼 창 관리
         self.prompts = prompt.PromptBook()
         #: 행동들이 함께 쓰는 블랙보드
@@ -316,7 +315,11 @@ class KittingTaskManager(Node):
         return Time(nanoseconds=int(seconds * 1e9)).to_msg()
 
     def floor_z(self, slot_id: str) -> float:
-        """자리 바닥 높이 (m). cell.yaml 실측 전(null)에는 0.0 으로 본다 (임시)."""
+        """자리 바닥 높이 (m). cell.yaml 실측 전(null)에는 0.0 으로 본다 (임시).
+
+        [주의] 개수 계산에는 쓰지 않는다 (개수는 A가 센다, D10 7.1). 자리가 비었을 때
+               재고의 top_height 에 넣을 값으로만 쓴다.
+        """
         value = self.cfg.slots[slot_id].floor_z_m
         return 0.0 if value is None else value
 
@@ -326,7 +329,7 @@ class KittingTaskManager(Node):
         if missing:
             self.get_logger().warn(
                 f"cell.yaml slots 의 floor_z_m 이 null 입니다: {', '.join(missing)}. "
-                "0.0 으로 계산합니다 (실측 전 임시 처리)."
+                "빈 자리의 높이를 0.0 으로 둡니다 (실측 전 임시 처리)."
             )
         # 벽 두께를 재기 전에는 상자를 집고 놓는 Goal 에 어림값 대신 0을 보낸다 (제안)
         if self.cfg.box_structure.wall_thickness_m is None:
@@ -511,24 +514,34 @@ class KittingTaskManager(Node):
             self.emit(n.level, n.text, popup=n.popup, with_stock=True)
         self.publish_inventory()
 
-    def observe_slot(self, slot_id: str, top_height_m: float) -> None:
-        """집으러 가며 관찰한 높이로 그 자리 재고를 고친다 (source "pick")."""
+    def observe_slot(self, slot_id: str, count: int, top_height_m: float) -> None:
+        """집으러 가며 관찰한 개수(count_estimate)로 그 자리 재고를 고친다 (source "pick")."""
         self._apply_notices(
             self.inventory.observe(
-                slot_id, top_height_m=top_height_m, source=codes.SOURCE_PICK, now=self.now()
+                slot_id,
+                count=count,
+                top_height_m=top_height_m,
+                source=codes.SOURCE_PICK,
+                now=self.now(),
             )
         )
 
-    def minus_one(self, slot_id: str, top_height_m: float) -> None:
-        """재관찰을 통과했을 때 재고를 하나 줄인다 (source "pick_minus_one", FR-202)."""
+    def minus_one(self, slot_id: str, count_after: int | None, top_height_m: float) -> None:
+        """재관찰을 통과했을 때 재고를 하나 줄인다 (source "pick_minus_one", FR-202).
+
+        [인자] count_after: 재관찰에서 A가 센 개수 (얻지 못했으면 None). 이전 개수가
+               UNKNOWN 일 때만 쓴다 (D10 7.3)
+        """
         self._apply_notices(
-            self.inventory.minus_one(slot_id, top_height_m=top_height_m, now=self.now())
+            self.inventory.minus_one(
+                slot_id, count_after=count_after, top_height_m=top_height_m, now=self.now()
+            )
         )
 
     def apply_scan(self, slots: Any, stray_blocks: Any) -> None:
         """EstimateStock 결과를 재고 표에 합친다 (D10 7.5).
 
-        [인자] slots: SlotStock[] (A는 높이와 EMPTY·UNKNOWN만 정한다. 경고 단계는 C가 계산)
+        [인자] slots: SlotStock[] (A는 개수와 EMPTY·UNKNOWN만 정한다. 경고 단계는 C가 계산)
                stray_blocks: 자리 밖 블록의 Pose[]. 로봇은 치우지 않고 관리자가 치운다 (제안)
         """
         now = self.now()
@@ -548,6 +561,7 @@ class KittingTaskManager(Node):
                 continue
             notices += self.inventory.observe(
                 s.slot_id,
+                count=s.count,
                 top_height_m=s.top_height,
                 source=codes.SOURCE_SCAN,
                 now=now,
@@ -557,7 +571,7 @@ class KittingTaskManager(Node):
             if abs(s.offset_mm) / 1000.0 > self.cfg.task.stock_offset_warn_m:
                 self.emit(
                     EventLevel.WARN,
-                    f"자리 {s.slot_id}의 더미가 {s.offset_mm:.0f} mm 어긋나 있습니다",
+                    f"자리 {s.slot_id}의 블록이 자리 경계를 {s.offset_mm:.0f} mm 벗어나 있습니다",
                 )
         self._stray_blocks = list(stray_blocks)
         if self._stray_blocks:

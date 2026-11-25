@@ -279,12 +279,18 @@ class FakeCell:
         res = srv.DetectBlock.Response(code=code)
         res.detection.top_height = self._top_height(request.slot_id)
         res.detection.top_pose = _pose(0.3, 0.1, res.detection.top_height)
+        # 개수는 정상일 때만 채운다 (D08 5.2). 그 밖의 코드에서는 0으로 비어 간다
+        if code == 0:
+            res.detection.count_estimate = self.counts[request.slot_id]
         return res
 
     def estimate_stock(self, request: Any) -> Any:
         res = srv.EstimateStock.Response(code=self._code("estimate_stock"))
         for slot_id in list(request.slot_ids) or list(self.counts):
             stock = msg.SlotStock(slot_id=slot_id, item_matches=True)
+            stock.count = self.counts[slot_id]
+            if stock.count == 0:
+                stock.level = msg.SlotStock.LEVEL_EMPTY
             stock.top_height = self._top_height(slot_id)
             res.slots.append(stock)
         return res
