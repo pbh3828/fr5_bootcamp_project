@@ -1,6 +1,6 @@
 # ==============================================================================
 # SlotStock.msg
-# 보관 자리 하나의 재고(개수, 경고 단계, 맨 위 블록 상태)이다.
+# 보관 자리 하나의 재고(개수, 경고 단계, 블록 상태)이다.
 #
 # [연결] InventoryState.slots (/inventory/state, C → D),
 #        TaskEvent.stock_snapshot (/task/event, C → D),
@@ -8,7 +8,8 @@
 # [주의] A는 count와 LEVEL_EMPTY·LEVEL_UNKNOWN만 정한다. LEVEL_WARN·LEVEL_CRITICAL은
 #        C가 products.yaml의 warn_at·critical_at으로 계산한다 (D08 4.4, D10 7.2).
 # [!] 상수 숫자와 필드 순서를 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
-# [근거] D07 5.1 (이름·구조 11/18 확정, 필드 세부는 제안), FR-201 ~ FR-206
+# [근거] D07 5.1 (이름·구조 11/18 확정, 필드 세부는 제안, 펼쳐 두기는 11/24 확정),
+#        FR-201 ~ FR-206
 # ==============================================================================
 
 # ---------------- 상수: 재고 단계 (level 값) ----------------
@@ -39,26 +40,27 @@ uint8 capacity
 # 재고 단계. 위 LEVEL_* 상수 중 하나
 uint8 level
 
-# 맨 위 블록 윗면의 높이. 단위 m, base_link z
+# 가장 높은 블록 윗면의 높이. 단위 m, base_link z
 float32 top_height
 
-# 맨 위 블록의 색·크기가 그 자리 품목과 같은지
+# 보이는 블록의 색·크기가 그 자리 품목과 같은지
 bool item_matches
 
 # item_matches가 false일 때 인식한 품목 코드. 같으면 빈 문자열
 string detected_item
 
-# 맨 위 블록이 자리 중심에서 어긋난 거리. 단위 mm (사람이 읽는 값이라 mm 예외, D07 2절)
+# 자리 경계를 벗어난 블록의 최대 거리 (펼쳐 두기, 11/24).
+# 단위 mm (사람이 읽는 값이라 mm 예외, D07 2절)
 float32 offset_mm
 
-# 맨 위 블록이 기울었는지. true면 C는 개수를 믿지 않고 LEVEL_UNKNOWN으로 둔다 (D10 7.1)
+# 기운 블록이 있는지. true면 C는 개수를 믿지 않고 LEVEL_UNKNOWN으로 둔다 (D10 7.1)
 bool tilted
 
 # 이 값을 잰 시각 (ROS 시간)
 builtin_interfaces/Time measured_at
 
 # 값을 얻은 방법. 다음 셋 중 하나이다.
-#   scan            재고파악 모드에서 잼
+#   scan            재고파악·전체 보기에서 잼
 #   pick            집으러 가며 자리를 관찰함
 #   pick_minus_one  집은 뒤 이전 개수에서 1을 뺌
 string source
