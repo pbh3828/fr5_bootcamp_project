@@ -1,6 +1,6 @@
 # ==============================================================================
 # hand_eye.yaml
-# Hand-Eye 보정 결과다: 손목 끝 링크에서 본 camera_link 의 자세(T_wrist_camera)와 측정 기록.
+# Hand-Eye 보정 결과다: 플랜지 좌표계(flange)에서 본 camera_link 의 자세(T_wrist_camera)와 측정 기록.
 #
 # 주로 고치는 파트(문의처): A (문강호)
 # 읽는 노드: kitting_vision (kitting_vision/config.py 의 parse_hand_eye).
@@ -25,10 +25,17 @@
 # ==============================================================================
 
 # ---------------- 좌표계 이름 (D06 2.1) ----------------
-# 손목 끝 링크(플랜지 중심, 컨트롤러 Tool 0) 이름. 정적 TF의 부모다.
-#     cell.yaml tcp.parent_link 와 같은 이름을 쓴다 (D13 10절 3번). 초기값 tool0.
-#! [이력] 문강호 tool0 -> wrist3_link (실물 URDF의 손목 끝 링크)
-parent_frame: wrist3_link
+# 플랜지 좌표계 이름(플랜지 면 중심 = 컨트롤러 Tool 0). 정적 TF의 부모다.
+#     cell.yaml flange.name, tcp.parent_link 와 같은 이름을 쓴다 (D13 10절 3번). 초기값 tool0.
+# [주의] URDF 의 wrist3_link 는 원점이 플랜지보다 100 mm 안쪽이라, 여기에 wrist3_link 를 쓰면
+#        카메라가 100 mm 어긋난다 (매뉴얼 2.4 RT-13, 11-26). flange TF 는 B가 cell.yaml flange
+#        값으로 발행한다. 그전에는 cell.yaml flange 묶음의 static_transform_publisher 한 줄로 대신한다.
+# [!] Hand-Eye 촬영은 컨트롤러 도구 번호를 0(Tool 0 = 플랜지)으로 두고 한다. 그러면 계산 결과가
+#     그대로 flange 기준이라 100 mm 를 따로 더하지 않는다. Tool 1 로 찍으면 결과가 tcp 기준이 된다.
+#! [이력] 11-25 문강호 tool0 -> wrist3_link (실물 URDF의 손목 끝 링크)
+#! [이력] 11-26 문강호 wrist3_link -> flange (wrist3_link 원점은 플랜지보다 100 mm 안쪽. 매뉴얼 2.4 RT-13)
+# parent_frame: wrist3_link
+parent_frame: flange
 
 # 카메라 좌표계 이름. 정적 TF의 자식이다. default: camera_link (11/18 확정, D06 2.1)
 # 그 아래 camera_color_optical_frame 은 RealSense 드라이버가 발행한다
