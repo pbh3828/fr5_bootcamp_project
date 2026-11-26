@@ -1,23 +1,175 @@
-# C922 고정 영상 전용 설정이다. 블록 확인 서비스는 M3까지 비활성이다 (D06).
+# ==============================================================================
+# webcam.yaml
+# Logitech C922 Pro Stream 고정 웹캠의 영상 발행과
+# 향후 이송 중 블록 확인 기능의 설정을 관리한다.
+#
+# 주로 고치는 파트(문의처): D (박봉현)
+#
+# 현재 읽는 노드:
+#   - kitting_webcam/kitting_webcam/node.py
+#   - web_video_server
+#
+# 향후 구현 예정:
+#   - kitting_webcam/config.py
+#       웹캠 판별 관련 파라미터 검사 및 변환
+#   - kitting_webcam/held_block.py
+#       ROI 안의 HSV 색상과 면적으로 블록 종류 판별
+#   - /webcam/check_held_block
+#       현재 들고 있는 블록 확인 서비스
+#
+# 영상 토픽:
+#   - /webcam/image_raw
+#
+# 규칙:
+#   - GUI 영상은 640x360, 10fps 이하
+#   - 아직 측정하지 않은 정수 값은 -1
+#   - 아직 사용하지 않는 기능은 enabled: false
+#   - 값을 변경하면 바로 위에 [이력] 주석 추가
+# ==============================================================================
+
 kitting_webcam:
   ros__parameters:
-   
+    # --------------------------------------------------------------------------
+    # 현재 사용 중: C922 영상 입력
+    # --------------------------------------------------------------------------
+
+    # /dev/video 번호 대신 /dev/v4l/by-id에서 C922를 자동 검색한다.
+    # [이력] 11-25 박봉현 신규 → auto (영상 장치 번호 변경 대응)
     device: auto
+
+    # C922의 영상 입력 스트림(index0)을 선택한다.
+    # [이력] 11-25 박봉현 신규 → C922 video-index0
     device_pattern: 'usb-*C922*video-index0'
-   
+
+    # [이력] 11-25 박봉현 신규 → 640
     capture_width: 640
+
+    # [이력] 11-25 박봉현 신규 → 360
     capture_height: 360
+
+    # [이력] 11-25 박봉현 신규 → 10.0
     capture_fps: 10.0
+
+    # [이력] 11-25 박봉현 신규 → MJPG
     fourcc: MJPG
+
+    # [이력] 11-25 박봉현 신규 → 640
     output_width: 640
+
+    # [이력] 11-25 박봉현 신규 → 360
     output_height: 360
+
+    # [이력] 11-25 박봉현 신규 → 10.0
     publish_fps: 10.0
+
+    # 장치 재연결 대기 시간(초)
+    # [이력] 11-25 박봉현 신규 → 2.0
     reconnect_interval_s: 2.0
+
+    # 이 시간보다 오래된 영상은 발행하지 않는다(초).
+    # [이력] 11-25 박봉현 신규 → 2.0
     frame_timeout_s: 2.0
+
+    # [이력] 11-25 박봉현 신규 → webcam_optical_frame
     frame_id: webcam_optical_frame
+
+    # [이력] 11-25 박봉현 신규 → /webcam/image_raw
     image_topic: /webcam/image_raw
+
+    # --------------------------------------------------------------------------
+    # 향후 구현: 카메라 초점·노출·화이트밸런스 고정
+    #
+    # 현재 node.py에서는 아래 값을 읽지 않는다.
+    # 구현 시 cv2.CAP_PROP_* 또는 v4l2 설정과 연결한다.
+    # --------------------------------------------------------------------------
+
+    camera_controls_enabled: false
+
+    autofocus: false
+    auto_exposure: false
+    auto_white_balance: false
+
+    # -1은 실측값 미정 또는 설정하지 않음을 의미한다.
+    focus: -1
+    exposure: -1
+    white_balance_k: -1
+
+    # --------------------------------------------------------------------------
+    # 향후 구현: /webcam/check_held_block
+    #
+    # V4 시험과 held_block.py 구현 전까지 false로 유지한다.
+    # --------------------------------------------------------------------------
+
+    held_block_check_enabled: false
+
+    # 판정에 사용할 영상의 최대 나이(초)
+    held_block_frame_max_age_s: 1.0
+
+    # ROI 좌표. -1은 실측하지 않았음을 의미한다.
+    held_block_roi_x_px: -1
+    held_block_roi_y_px: -1
+    held_block_roi_width_px: -1
+    held_block_roi_height_px: -1
+
+    # 블록으로 판단할 최소 색상 픽셀 수
+    held_block_min_area_px: -1
+
+    # 가장 많은 색상이 전체 색상 픽셀에서 차지해야 하는 최소 비율
+    held_block_dominant_ratio_min: 0.6
+
+    # 크기별 기준 색상 픽셀 수. -1은 실측 전이다.
+    held_block_size_1x1_area_px: -1
+    held_block_size_1x2_area_px: -1
+    held_block_size_2x2_area_px: -1
+
+    # 크기 판별 면적 허용 오차 비율
+    held_block_size_tolerance: 0.3
+
+    # --------------------------------------------------------------------------
+    # 향후 구현: HSV 색상 범위
+    #
+    # OpenCV HSV 기준:
+    #   H: 0~179
+    #   S: 0~255
+    #   V: 0~255
+    #
+    # h_ranges 값은 [시작, 끝]을 연속해서 기록한다.
+    # 빨강처럼 범위가 2개이면 [0, 8, 170, 179]로 기록한다.
+    # --------------------------------------------------------------------------
+
+    # 실물 측정을 완료하면 날짜와 측정자를 기록한다.
+    hsv_measured_on: ''
+
+    red_h_ranges: [0, 8, 170, 179]
+    red_s_min: 100
+    red_v_min: 70
+
+    orange_h_ranges: [9, 20]
+    orange_s_min: 100
+    orange_v_min: 70
+
+    yellow_h_ranges: [21, 35]
+    yellow_s_min: 80
+    yellow_v_min: 80
+
+    green_h_ranges: [36, 85]
+    green_s_min: 60
+    green_v_min: 50
+
+    blue_h_ranges: [86, 125]
+    blue_s_min: 60
+    blue_v_min: 50
+
+    purple_h_ranges: [126, 169]
+    purple_s_min: 50
+    purple_v_min: 40
+
 web_video_server:
   ros__parameters:
- 
+    # 같은 네트워크의 다른 PC에서도 영상을 받을 수 있게 한다.
+    # [이력] 11-25 박봉현 신규 → 0.0.0.0
     address: '0.0.0.0'
+
+    # D11 GUI 설계서의 영상 서버 포트
+    # [이력] 11-25 박봉현 신규 → 8080
     port: 8080
