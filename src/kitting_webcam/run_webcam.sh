@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 별도 빌드 없이 수업용 Ubuntu에서 카메라와 영상 서버를 실행한다 (D06).
+#run_webcam.sh는 colcon 빌드를 하지 않고도 웹캠 노드와 영상 서버를 실행할 수 있도록 만든 Bash 스크립트
 set -e
 package_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source /opt/ros/humble/setup.bash

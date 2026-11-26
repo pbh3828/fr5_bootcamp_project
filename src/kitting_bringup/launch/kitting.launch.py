@@ -16,6 +16,8 @@ kitting.launch.py
                        예: inject_case:="Q3,I1@10"
   inject_at_attempt  대상 호출이 몇 번째 불릴 때 주입할지 (default: 1). @N 이 없는 사례에 쓴다
   config_dir         설정 폴더 (default: 설치된 kitting_bringup/config)
+  recorder           기록 노드 실행 여부 (default: true)
+  recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
 
 [실행 조합 예]
   # 로봇 없이 주문 흐름 확인
@@ -35,7 +37,7 @@ kitting.launch.py
     TODO(A): kitting_vision, realsense2_camera            (mode:=real)
     TODO(B): kitting_motion, ros2_cmd_server, move_group   (mode:=real)
              motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
-    TODO(D): kitting_webcam (mode:=real), kitting_dashboard, kitting_recorder,
+    TODO(D): kitting_webcam (mode:=real), kitting_dashboard,
              web_video_server (두 모드 공통)
     대시보드가 없는 동안 관리자 버튼은 서비스로 누른다:
       ros2 topic echo /task/prompt --once
@@ -62,6 +64,8 @@ def generate_launch_description() -> LaunchDescription:
     inject_case = LaunchConfiguration("inject_case")
     inject_at_attempt = LaunchConfiguration("inject_at_attempt")
     config_dir = LaunchConfiguration("config_dir")
+    recorder = LaunchConfiguration("recorder")
+    recorder_data_dir = LaunchConfiguration("recorder_data_dir")
 
     bringup_share = FindPackageShare("kitting_bringup")
 
@@ -92,6 +96,17 @@ def generate_launch_description() -> LaunchDescription:
             "config_dir",
             default_value=PathJoinSubstitution([bringup_share, "config"]),
             description="products·boxes·cell·task.yaml 이 있는 폴더",
+        ),
+        DeclareLaunchArgument(
+            "recorder",
+            default_value="true",
+            choices=["true", "false"],
+            description="kitting_recorder 실행 여부",
+        ),
+        DeclareLaunchArgument(
+            "recorder_data_dir",
+            default_value="~/kitting_data",
+            description="SQLite·보고서·영상 저장 루트",
         ),
     ]
 
@@ -135,6 +150,20 @@ def generate_launch_description() -> LaunchDescription:
                 executable="task_manager",
                 output="screen",
                 parameters=params,
+            ),
+            # ---------------- D: 작업 기록 (두 모드 공통) ----------------
+            Node(
+                package="kitting_recorder",
+                executable="recorder",
+                output="screen",
+                parameters=[
+                    {
+                        "data_dir": ParameterValue(
+                            recorder_data_dir, value_type=str
+                        )
+                    }
+                ],
+                condition=IfCondition(recorder),
             ),
             # ---------------- 가짜 노드 (mode:=fake) ----------------
             fake_node("fake_vision"),  # A를 대신한다
