@@ -1,0 +1,21 @@
+gripper_server:
+  ros__parameters:
+
+    robot_ip: '192.168.57.2'
+
+    gripper_index: 1
+
+    enable_hardware: true
+
+    joint_name: 'pgea_finger_joint'
+
+    joint_max_m: 0.02
+
+    open_percent: 100.0
+    closed_percent: 0.0
+
+    speed_percent: 20
+    force_percent: 20
+
+    timeout_s: 8.0
+    tolerance_m: 0.001
