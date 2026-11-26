@@ -1,6 +1,6 @@
 # ==============================================================================
 # cell.yaml
-# 셀의 위치와 로봇 동작 값을 정한다: 속도, 도착 기준, tcp, 높이, 이름 붙은 자세,
+# 셀의 위치와 로봇 동작 값을 정한다: 속도, 도착 기준, flange, tcp, 높이, 이름 붙은 자세,
 # 보관 자리 S1~S9, NG 트레이, 상자 대기 자리와 지그, 기준 마커, 충돌 물체, MoveIt 확인 기준.
 #
 # 주로 고치는 파트(문의처): B (임현진)
@@ -32,6 +32,7 @@
 #     robot.joint_limits_deg, arrive_consecutive, grip_poll_period_s, stop_command,
 #     stop_confirm_timeout_s, action_timeout_margin_s, protective_stop_codes,
 #     place_yaw_offset_deg / tcp.camera_axis / moveit 묶음 / collision_objects 의 yaw_deg
+#     flange 묶음 (11-26 확정. 매뉴얼 2.4 RT-13: wrist3_link 원점이 플랜지보다 100 mm 안쪽)
 #     slots 의 yaw_deg 는 D12 3.1의 제안을 따라 넣었다 (D09 9.1 예시에도 있음).
 # ==============================================================================
 
@@ -120,15 +121,53 @@ robot:
   #     이 값을 맞춘다. 틀리면 손가락이 구멍 사이 살(6 mm)에 닿는다. (D09 9.1에 없는 키)
   place_yaw_offset_deg: 90.0
 
+# ---------------- 플랜지 (11/26 확정, 매뉴얼 2.4 RT-13) ----------------
+# 실물 URDF(frcobot_ros2 fairino5_v6.urdf)의 마지막 링크 wrist3_link 는 원점이 플랜지 면이 아니라
+# 그보다 손목 쪽으로 100 mm 안쪽(마지막 관절 위)에 있다. 방향(회전)은 플랜지와 같다.
+# 컨트롤러 Tool 0, tcp(Tool 1), Hand-Eye 결과는 모두 플랜지 면 기준이므로, wrist3_link 에서
+# z 로 100 mm 앞에 flange 좌표계를 하나 더 두고 tcp 와 camera_link 를 그 아래에 붙인다.
+#   base_link → ... → wrist3_link → flange ─┬→ tcp          (아래 tcp, B)
+#                                           └→ camera_link  (hand_eye.yaml, A)
+# 이 값으로 정적 TF(parent_link → name)를 발행한다.
+# TODO(B): tcp TF 를 발행하는 노드(kitting_motion)에서 이 TF 도 함께 발행한다 (제안).
+#          그 노드가 생기기 전에는 아래 한 줄로 대신한다 (A 단독 시험 등):
+#          ros2 run tf2_ros static_transform_publisher --z 0.1 --frame-id wrist3_link --child-frame-id flange
+# [!] 이 TF 가 없으면 tcp 와 camera_link 가 로봇과 끊어져, TF 를 쓰는 서비스가 모두 시간 초과가 된다.
+# [주의] flange 는 URDF 링크가 아니라 정적 TF 좌표계다. MoveIt 은 URDF 링크만 알므로, 충돌 상자를
+#        붙이는 링크와 IK 끝 링크는 wrist3_link 로 두고 이 xyz_mm 을 더해서 넘긴다
+#        (wrist3_link → tcp = z 100 + 155 = 255 mm). MoveIt 설정에 flange 링크를 더하는 방법도 있다 (B가 정함).
+# [근거] 매뉴얼 2.4 RT-13 (11-26): 다섯 자세 모두 차이가 플랜지 z 방향 98.9~99.2 mm, 옆 0.5 mm 이하,
+#        회전 차 0.004° 이하. FR5 마지막 마디 길이 d6 = 100 mm.
+# [설계서와의 차이] v0.8 문서(D06 2.1·2.5, D09 7.4·9.1, D13 5·7·10절 등)는 손목 끝 링크를 플랜지로
+#        보고 tcp 와 camera_link 를 바로 붙인다. 다음 개정에서 고친다 (README 7.2.3).
+flange:
+  # 새로 만드는 좌표계 이름. tcp.parent_link 와 hand_eye.yaml parent_frame 이 이 이름을 쓴다.
+  # default: flange
+  name: flange
+  # 부모 링크 이름 (URDF 의 마지막 링크). default: wrist3_link
+  parent_link: wrist3_link
+  # wrist3_link 에서 본 플랜지 면 중심 [x, y, z] (mm). default: [0.0, 0.0, 100.0]
+  # 실측은 z 98.9~99.2 였다. 남는 약 1 mm 는 컨트롤러가 쓰는 로봇별 공장 보정값과 URDF 공칭값의
+  # 차이(자세와 상관없이 일정, 11/25 공칭 계산에서도 1.1 mm)라서 URDF 와 같은 공칭값 100 을 쓴다.
+  xyz_mm: [0.0, 0.0, 100.0]
+  # wrist3_link 에서 본 플랜지 방향 [rx, ry, rz] (도). 회전은 같다 (RT-13). default: [0.0, 0.0, 0.0]
+  rpy_deg: [0.0, 0.0, 0.0]
+
 # ---------------- TCP (D06 2.5, D13 5절) ----------------
-# 컨트롤러 Tool 1과 똑같은 값을 넣는다. 이 값으로 정적 TF(손목 끝 링크 → tcp)를 발행한다.
+# 컨트롤러 Tool 1과 똑같은 값을 넣는다. 이 값으로 정적 TF(flange → tcp)를 발행한다.
 # 원점은 두 손가락 끝 사이 중심, z축은 손가락 방향, x축은 손가락이 닫히는 방향이다 (D13 5.1).
 tcp:
-  # 손목 끝 링크 이름 (URDF). null 이면 tcp TF 를 발행하지 않고 CheckReach 는 NO_CONFIG 다.
-  #     hand_eye.yaml parent_link도 값을 같이 해 준다. 초기값 null.
+  # tcp 의 부모 좌표계 이름. 위 flange.name 과 같게 쓴다 (11/26 확정).
+  #     null 이면 tcp TF 를 발행하지 않고 CheckReach 는 NO_CONFIG 다.
+  #     hand_eye.yaml parent_frame 도 값을 같이 해 준다. 초기값 null.
+  # [주의] 키 이름은 parent_link 지만 flange 는 URDF 링크가 아니다. MoveIt 에 넘길 때는
+  #        wrist3_link 기준으로 바꾼다 (위 flange 묶음의 [주의]).
   #! [이력] 11-25 문강호 null -> wrist3_link (실물 URDF의 마지막 링크 이름)
-  parent_link: wrist3_link
-  # 손목 끝 링크에서 본 tcp 위치 [x, y, z] (mm). 초기값 [null, null, null]
+  #! [이력] 11-26 문강호 wrist3_link -> flange (wrist3_link 원점은 플랜지보다 100 mm 안쪽. 매뉴얼 2.4 RT-13)
+  # parent_link: wrist3_link
+  parent_link: flange
+  # flange(플랜지 면 중심)에서 본 tcp 위치 [x, y, z] (mm). 초기값 [null, null, null]
+  #     처음부터 플랜지에서 잰 값이라 부모를 flange 로 바꿀 때 값은 그대로 두었다. (11-26 문강호)
   #! [이력] 11-25 문강호  [null, null, null] -> [0.0, 0.0, 155.0] (D13 5.2로 실측한 값. 계산 153·직접 155. 5.3(CT-2, 기준 핀) 미확인)
   xyz_mm: [0.0, 0.0, 155.0]
   # 손목 끝 링크에서 본 tcp 방향 [rx, ry, rz] (도). rx, ry 는 0, rz 는 그리퍼를 붙인 각도 (D13 5.2). default: [0.0, 0.0, 0.0]
@@ -252,7 +291,8 @@ ref_marker:
 #   xyz_m   상자 '중심'의 위치 [x, y, z] (m). attach 가 없으면 base_link 기준,
 #           있으면 그 링크 기준
 #   yaw_deg z축 회전 (도). 없으면 0 (D09 9.1에 없는 키. 지그가 base 축과 나란하지 않을 때 쓴다)
-#   attach  붙일 링크. "tcp.parent_link" 는 위 tcp.parent_link 값으로 바뀐다
+#   attach  붙일 링크. "tcp.parent_link" 는 위 tcp.parent_link 값(11-26부터 flange)으로 바뀐다. (문강호)
+#           MoveIt 에는 wrist3_link 에 붙이고 위치에 flange.xyz_mm 을 더한다 (flange 묶음의 [주의])
 # 값이 null 인 물체는 장면에 넣지 않고 경고를 낸다.
 # 쌓인 블록 더미와 잡은 블록은 넣지 않는다. 더미는 camera_side 규칙으로 피한다 (D09 7.4).
 # 웹캠(C922 Pro Stream)은 로봇 도달 범위 밖에 두므로 넣지 않는다. 범위 안에 두게 되면 한 줄 더한다
@@ -273,7 +313,8 @@ collision_objects:
   # 손목 카메라 D435 외형 90 × 25 × 25 mm 와 브래킷. 손목 끝 링크에 붙인다. 초기값 [0.090, 0.025, 0.025]
   #! [이력] 11-25 문강호. [0.090, 0.025, 0.025] -> [0.106, 0.064, 0.035] (실측: 흰 판 106 × 64 × 9 + 카메라 85 × 22 × 26)
   #   크기: 닫히는 방향 106 mm, 그와 직각(카메라 쪽) 64 mm, 높이 35 mm(판 9 + 카메라 26). 위쪽 받침(64 mm)까지 넣으면 높이 0.099 m.
-  #   가운데 위치 어림값(wrist3_link 기준, 손가락 쪽이 +z): x 0, y ±0.048 m(카메라 쪽 부호는 실물에서 확인), z 0.0995 m. 받침까지 넣은 상자면 z 0.0675 m.
+  #   가운데 위치 어림값(11-26 문강호: flange 기준 = 플랜지 면 중심, 손가락 쪽이 +z): 
+  #       x 0, y ±0.048 m(카메라 쪽 부호는 실물에서 확인), z 0.0995 m. 받침까지 넣은 상자면 z 0.0675 m.
   #   계산: 판은 축에서 16~80 mm(G3 80, 판 길이 64), 판 윗면은 손가락 끝 위 73 mm, 카메라 아랫면은 38 mm(G5). 플랜지에서 손가락 끝까지 155 mm.
   #   판이 TCP 축에 대해 닫히는 방향 가운데에 있다고 보고 x 0으로 했음. 치우쳐 있으면 그만큼 x를 옮긴다.
   - {name: wrist_camera, attach: tcp.parent_link, size_m: [0.106, 0.064, 0.035],
