@@ -67,7 +67,8 @@ def test_boxes_units_and_order():
     # 깊이와 끼운 높이는 structure 블록의 값을 구멍 크기로 찾아 넣는다 (D10 9.2)
     assert basic.hole(0).depth_m == pytest.approx(0.040)  # 2x2
     assert basic.hole(1).depth_m == pytest.approx(0.015)  # 1x2
-    assert basic.hole(1).seated_top_m == pytest.approx(0.010)
+    assert basic.hole(1).seated_top_m == pytest.approx(0.010)  # 1x2
+    assert basic.hole(0).seated_top_m == pytest.approx(0.006)  # 2x2 는 크기별 표의 다른 값
     assert basic.hole(99) is None
     # PREMIUM 구성: 1x1 3개, 1x2 4개, 2x2 2개 (D07 2절, 11/23 확정)
     sizes = [h.hole_size for h in boxes["PREMIUM"].holes]
@@ -77,7 +78,7 @@ def test_boxes_units_and_order():
 def test_boxes_structure_null_values_become_zero_and_are_listed():
     """boxes.yaml structure의 null(실측 전)은 0.0으로 읽고 키 이름을 null_keys에 모은다."""
     data = boxes_data()
-    data["structure"]["seated_top_mm"] = None
+    data["structure"]["seated_top_by_size_mm"] = {"1x1": None, "1x2": None, "2x2": None}
     data["structure"]["depth_by_size_mm"] = {"1x1": None, "1x2": None, "2x2": None}
     null_keys: list[str] = []
     boxes = parse_boxes(data, null_keys)
@@ -89,7 +90,9 @@ def test_boxes_structure_null_values_become_zero_and_are_listed():
         "boxes.yaml structure.depth_by_size_mm.1x1",
         "boxes.yaml structure.depth_by_size_mm.1x2",
         "boxes.yaml structure.depth_by_size_mm.2x2",
-        "boxes.yaml structure.seated_top_mm",
+        "boxes.yaml structure.seated_top_by_size_mm.1x1",
+        "boxes.yaml structure.seated_top_by_size_mm.1x2",
+        "boxes.yaml structure.seated_top_by_size_mm.2x2",
     ]
 
 
@@ -160,9 +163,10 @@ def test_load_real_config_files():
     # 구멍 표는 2x2 쪽부터 번호를 매긴다 (D10 9.2)
     assert [h.hole_size for h in cfg.boxes["BASIC"].holes[:3]] == ["2x2", "1x2", "1x2"]
     assert [h.hole_size for h in cfg.boxes["PREMIUM"].holes[:2]] == ["2x2", "2x2"]
-    # 상자 높이는 실측 전이라 null이다. 0.0으로 읽고 cell.yaml의 null과 함께 알린다
-    assert cfg.boxes["BASIC"].hole(0).seated_top_m == 0.0
-    assert "boxes.yaml structure.seated_top_mm" in cfg.null_keys
+    # 상자 높이는 11/26 실측값이 들어 있다. 2x2(구멍 0)는 1x2(구멍 1)보다 낮게 앉는다
+    assert 0.0 < cfg.boxes["BASIC"].hole(0).seated_top_m < cfg.boxes["BASIC"].hole(1).seated_top_m
+    assert not any(key.startswith("boxes.yaml structure") for key in cfg.null_keys)
+    # cell.yaml 의 자리 값은 아직 실측 전이라 null 로 알린다
     assert "slots.S1.floor_z_m" in cfg.null_keys
 
 

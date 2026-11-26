@@ -21,6 +21,10 @@ kitting_bringup/config 의 YAML을 읽어 검사하고, SI 단위로 바꿔 돌�
     4) boxes.yaml structure 의 벽 두께(grip.wall_thickness_mm)가 null 인 동안 상자를 집고
        놓는 Goal 의 expected_width_mm 에는 0을 넣는다 (제안, BoxStructure.grip_width_mm).
     5) boxes.yaml 의 n_2x2 가 구멍 표의 2x2 구멍 수와 다르면 노드를 시작하지 않는다 (제안).
+    6) boxes.yaml structure 의 끼운 높이는 크기별 표 seated_top_by_size_mm 로 읽는다.
+       D10 9.2는 한 값 seated_top_mm 이지만, 11/26 실측에서 2x2 가 다른 크기보다 낮게 앉아
+       설정 파일의 키가 크기별로 바뀌었다 (boxes.yaml 머리말). C는 이 값을 계산에 쓰지 않고
+       파일이 새 형식인지만 확인한다.
 ==============================================================================
 """
 
@@ -131,8 +135,10 @@ class BoxStructure:
     #: 구멍 크기 → 가이드 벽 윗면에서 블록이 놓이는 면까지 (m). YAML은 depth_by_size_mm.
     #: 크기마다 실측 전 None
     depth_by_size_m: Mapping[str, float | None]
-    #: 제대로 끼웠을 때 블록 윗면 높이 (m, 마커 면 기준, 세 크기 같음). YAML은 seated_top_mm
-    seated_top_m: float | None
+    #: 구멍 크기 → 제대로 끼웠을 때 블록 윗면 높이 (m, 받침판 윗면 = 마커 면 기준).
+    #: YAML은 seated_top_by_size_mm. 2x2는 상자 바닥에 놓여 다른 크기보다 낮게 앉으므로
+    #: 크기마다 값이 다르다 (11/26 실측). 크기마다 실측 전 None
+    seated_top_by_size_m: Mapping[str, float | None]
     #: 상자를 잡는 곳. YAML은 grip.at ("long_wall_center": 긴 벽 가운데, 11/24 확정)
     grip_at: str
     #: 상자 긴 벽 두께 (m). YAML은 grip.wall_thickness_mm. 실측 전 None
@@ -409,22 +415,32 @@ def parse_box_structure(data: Mapping[str, Any]) -> BoxStructure:
     """
     where = "boxes.yaml structure"
     structure = _need(data, "structure", "boxes.yaml")
-    keys = ("plate_above_floor_mm", "guide_wall_mm", "depth_by_size_mm", "seated_top_mm", "grip")
+    keys = (
+        "plate_above_floor_mm",
+        "guide_wall_mm",
+        "depth_by_size_mm",
+        "seated_top_by_size_mm",
+        "grip",
+    )
     for key in keys:
         if key not in structure:
             raise ConfigError(f"{where}: '{key}' 키가 없습니다")
     depth = _need(structure, "depth_by_size_mm", where)
+    seated = _need(structure, "seated_top_by_size_mm", where)
     grip = _need(structure, "grip", where)
+    # 크기별 표 둘은 세 크기를 모두 가져야 한다
     for size in SIZES:
         if size not in depth:
             raise ConfigError(f"{where}.depth_by_size_mm: '{size}' 키가 없습니다")
+        if size not in seated:
+            raise ConfigError(f"{where}.seated_top_by_size_mm: '{size}' 키가 없습니다")
     if "wall_thickness_mm" not in grip:
         raise ConfigError(f"{where}.grip: 'wall_thickness_mm' 키가 없습니다")
     return BoxStructure(
         plate_above_floor_m=_opt_mm(structure["plate_above_floor_mm"]),
         guide_wall_m=_opt_mm(structure["guide_wall_mm"]),
         depth_by_size_m={size: _opt_mm(depth[size]) for size in SIZES},
-        seated_top_m=_opt_mm(structure["seated_top_mm"]),
+        seated_top_by_size_m={size: _opt_mm(seated[size]) for size in SIZES},
         grip_at=str(_need(grip, "at", f"{where}.grip")),
         wall_thickness_m=_opt_mm(grip["wall_thickness_mm"]),
     )

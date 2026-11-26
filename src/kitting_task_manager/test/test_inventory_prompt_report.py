@@ -388,22 +388,42 @@ def test_config_requires_recovery_attempts_key(config_dir):
         parse_task(data)
 
 
-def test_config_box_structure_reads_null_as_none(cfg):
-    """D10 9.2: boxes.yaml structure 를 읽는다. 실측 전 값(null)은 None 으로 남는다."""
+def test_config_box_structure_reads_measured_values(cfg):
+    """D10 9.2: boxes.yaml structure 를 읽는다. 높이와 벽 두께는 11/26 실측값이다 (mm → m)."""
     structure = cfg.box_structure
     assert structure.grip_at == "long_wall_center"  # 긴 벽 가운데 (11/24 확정)
     assert set(structure.depth_by_size_m) == {"1x1", "1x2", "2x2"}
-    assert structure.seated_top_m is None and structure.wall_thickness_m is None
+    assert set(structure.seated_top_by_size_m) == {"1x1", "1x2", "2x2"}
+    # 2x2 는 상자 바닥에 놓여 다른 크기보다 낮게 앉는다
+    assert structure.seated_top_by_size_m["2x2"] < structure.seated_top_by_size_m["1x1"]
+    assert structure.guide_wall_m == pytest.approx(0.011)
+    assert structure.wall_thickness_m == pytest.approx(0.003)
     assert [box.n_2x2 for box in (cfg.boxes["BASIC"], cfg.boxes["PREMIUM"])] == [1, 2]
+
+
+def test_config_box_structure_keeps_null_as_none(config_dir):
+    """실측 전 값(null)은 오류가 아니고 None 으로 남는다 (실측 후 기입, D12 6.3)."""
+    import yaml
+
+    from kitting_task_manager.config import parse_box_structure
+
+    with open(f"{config_dir}/boxes.yaml", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    data["structure"]["plate_above_floor_mm"] = None
+    data["structure"]["seated_top_by_size_mm"] = {"1x1": None, "1x2": None, "2x2": None}
+    data["structure"]["grip"]["wall_thickness_mm"] = None
+    structure = parse_box_structure(data)
+    assert structure.plate_above_floor_m is None and structure.wall_thickness_m is None
+    assert set(structure.seated_top_by_size_m.values()) == {None}
 
 
 def test_config_box_grip_width_is_zero_until_measured(cfg):
     """벽 두께가 null 이면 상자 Goal 의 expected_width_mm 은 0, 재서 넣으면 그 값이다 (제안)."""
     from dataclasses import replace  # 사본을 만들며 일부 값만 바꾼다
 
-    assert cfg.box_structure.grip_width_mm == 0.0
-    measured = replace(cfg.box_structure, wall_thickness_m=0.005)
-    assert measured.grip_width_mm == pytest.approx(5.0)
+    assert cfg.box_structure.grip_width_mm == pytest.approx(3.0)  # 11/26 실측 3 mm
+    unmeasured = replace(cfg.box_structure, wall_thickness_m=None)
+    assert unmeasured.grip_width_mm == 0.0
 
 
 def test_config_requires_structure_block(config_dir):
@@ -414,12 +434,18 @@ def test_config_requires_structure_block(config_dir):
 
     with open(f"{config_dir}/boxes.yaml", encoding="utf-8") as f:
         data = yaml.safe_load(f)
-    assert parse_box_structure(data).plate_above_floor_m is None  # 값은 null 이어도 된다
+    assert parse_box_structure(data).plate_above_floor_m is not None
     del data["structure"]["grip"]["wall_thickness_mm"]
     with pytest.raises(ConfigError, match="wall_thickness_mm"):
         parse_box_structure(data)
     del data["structure"]["depth_by_size_mm"]["2x2"]
     with pytest.raises(ConfigError, match="2x2"):
+        parse_box_structure(data)
+    data["structure"]["depth_by_size_mm"]["2x2"] = 40.5
+    data["structure"]["grip"]["wall_thickness_mm"] = 3.0
+    # 끼운 높이를 한 값으로 적던 옛 키(seated_top_mm)만 있는 파일은 받지 않는다
+    data["structure"]["seated_top_mm"] = data["structure"].pop("seated_top_by_size_mm")
+    with pytest.raises(ConfigError, match="seated_top_by_size_mm"):
         parse_box_structure(data)
     del data["structure"]
     with pytest.raises(ConfigError, match="structure"):

@@ -77,8 +77,9 @@ class FakeHole:
     #: 가이드 벽 윗면에서 블록이 놓이는 면까지 (m). boxes.yaml structure.depth_by_size_mm의
     #: 이 구멍 크기 값이다. 실측 전(null)이면 0.0
     depth_m: float
-    #: 제대로 끼웠을 때 블록 윗면 높이 (m, 마커 면 기준, 세 크기 같음).
-    #: boxes.yaml structure.seated_top_mm. 실측 전(null)이면 0.0
+    #: 제대로 끼웠을 때 블록 윗면 높이 (m, 받침판 윗면 = 마커 면 기준).
+    #: boxes.yaml structure.seated_top_by_size_mm 의 이 구멍 크기 값이다 (2x2는 다른 크기보다
+    #: 낮게 앉는다, 11/26 실측). 실측 전(null)이면 0.0
     seated_top_m: float
 
 
@@ -220,11 +221,13 @@ def parse_boxes(data: Any, null_keys: list[str] | None = None) -> dict[str, Fake
     structure = structure if isinstance(structure, dict) else {}
     depth_by_size = structure.get("depth_by_size_mm")
     depth_by_size = depth_by_size if isinstance(depth_by_size, dict) else {}
+    seated_by_size = structure.get("seated_top_by_size_mm")
+    seated_by_size = seated_by_size if isinstance(seated_by_size, dict) else {}
     where_structure = f"{BOXES_FILE} structure"
-    seated_top_m = _num(structure.get("seated_top_mm"), f"{where_structure}.seated_top_mm", nulls)
-    seated_top_m /= 1000.0
     #: 구멍 크기 → 깊이 (m). 쓰는 크기만 한 번씩 읽어 null_keys에 겹쳐 적지 않는다
     depth_m: dict[str, float] = {}
+    #: 구멍 크기 → 끼운 블록 윗면 높이 (m). 깊이와 같은 방식으로 크기마다 한 번씩 읽는다
+    seated_top_m: dict[str, float] = {}
     raw_boxes = _get(data, "boxes", BOXES_FILE)
     if not isinstance(raw_boxes, dict) or not raw_boxes:
         raise FakeConfigError(f"{BOXES_FILE}: boxes는 비어 있지 않은 맵이어야 한다")
@@ -238,6 +241,8 @@ def parse_boxes(data: Any, null_keys: list[str] | None = None) -> dict[str, Fake
             if hole_size not in depth_m:
                 key = f"{where_structure}.depth_by_size_mm.{hole_size}"
                 depth_m[hole_size] = _num(depth_by_size.get(hole_size), key, nulls) / 1000.0
+                key = f"{where_structure}.seated_top_by_size_mm.{hole_size}"
+                seated_top_m[hole_size] = _num(seated_by_size.get(hole_size), key, nulls) / 1000.0
             holes.append(
                 FakeHole(
                     hole_index=int(_get(raw, "hole_index", where)),
@@ -246,7 +251,7 @@ def parse_boxes(data: Any, null_keys: list[str] | None = None) -> dict[str, Fake
                     y_m=float(xy_mm[1]) / 1000.0,
                     yaw_rad=math.radians(float(raw.get("yaw_deg", 0.0))),
                     depth_m=depth_m[hole_size],
-                    seated_top_m=seated_top_m,
+                    seated_top_m=seated_top_m[hole_size],
                 )
             )
         # lambda: 이름 없는 한 줄 함수. 여기서는 정렬 기준(구멍 번호)을 준다.

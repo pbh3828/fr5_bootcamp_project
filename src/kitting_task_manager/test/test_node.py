@@ -135,9 +135,10 @@ def test_order_flow_is_plan_box_pick_overview_holes(rig):
     assert (pick.source_type, pick.item_code) == (action.Pick.Goal.SOURCE_BOX, "BASIC")
     assert (pick.slot_id, pick.hole_index, pick.grasp_yaw) == ("", -1, 0.0)
     assert pick.top_pose.position.x == pytest.approx(0.2)  # 대기 자리 LocateBox 의 box_pose
-    assert pick.expected_width_mm == 0.0  # 벽 두께가 null 인 동안 0 (제안)
+    assert pick.expected_width_mm == pytest.approx(3.0)  # boxes.yaml 의 벽 두께 (11/26 실측)
     assert place.target_type == action.Place.Goal.TARGET_JIG
-    assert (place.target_pose.position.x, place.expected_width_mm) == (0.0, 0.0)  # 비운다
+    assert place.target_pose.position.x == 0.0  # 놓을 곳은 비운다 (B가 box_jig 를 쓴다)
+    assert place.expected_width_mm == pytest.approx(3.0)  # 벽 두께
     # 구멍 목표는 지그에서 잰 값으로 바뀌었다 (가짜 셀은 x = 0.4 + 구멍 x 를 돌려준다)
     hole_places = [g for name, g, _ in rig.cell.goals if name == "place"]
     assert hole_places[0].target_pose.position.x == pytest.approx(0.4 - 0.095)

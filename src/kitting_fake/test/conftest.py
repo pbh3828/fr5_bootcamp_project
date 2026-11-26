@@ -74,13 +74,13 @@ _PREMIUM_HOLES = [
     ("1x1", 76, 46.5),
 ]
 
-#: 시험용 상자 구조 (boxes.yaml structure). 저장소 파일은 실측 전이라 null 이지만,
-#: 단위 변환을 시험하려고 여기서는 숫자를 넣는다
+#: 시험용 상자 구조 (boxes.yaml structure). 저장소 파일의 값과 관계없이 단위 변환과
+#: 크기별 값 찾기를 시험하려고 여기서는 따로 숫자를 넣는다
 _STRUCTURE = {
     "plate_above_floor_mm": 25,
     "guide_wall_mm": 10,
     "depth_by_size_mm": {"1x1": 15, "1x2": 15, "2x2": 40},
-    "seated_top_mm": 10,
+    "seated_top_by_size_mm": {"1x1": 10, "1x2": 10, "2x2": 6},
     "grip": {"at": "long_wall_center", "wall_thickness_mm": 5},
 }
 
