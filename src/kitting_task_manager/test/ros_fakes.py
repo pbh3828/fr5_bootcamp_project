@@ -100,8 +100,8 @@ class FakeAction:
     def server_is_ready(self) -> bool:
         return True
 
-    def send_goal_async(self, goal: Any) -> Deferred:
-        return _ready(self._cell.accept_goal(self.name, goal))
+    def send_goal_async(self, goal: Any, feedback_callback: Any = None) -> Deferred:
+        return _ready(self._cell.accept_goal(self.name, goal, feedback_callback))
 
 
 class Recorder:
@@ -231,8 +231,11 @@ class FakeCell:
         return names
 
     # ---------------- 액션 (B) ----------------
-    def accept_goal(self, name: str, goal: Any) -> Any:
-        """Goal 하나를 받는다. 진행 중이거나 잠겨 있으면 거부한다 (D09 2.3, D07 6.3)."""
+    def accept_goal(self, name: str, goal: Any, feedback_callback: Any = None) -> Any:
+        """Goal 하나를 받는다. 진행 중이거나 잠겨 있으면 거부한다 (D09 2.3, D07 6.3).
+
+        [인자] feedback_callback: 피드백을 받을 함수. send_feedback 이 이 함수로 단계를 보낸다
+        """
         rejected = self.busy is not None or self.status.soft_estop
         key = self._action_key(name, goal)
         self.goals.append((key, goal, not rejected))  # 상자 액션은 box_pick, box_place 로 적는다
@@ -245,12 +248,19 @@ class FakeCell:
             "goal": goal,
             "left": self.action_ticks,
             "result": result,
+            "feedback": feedback_callback,
         }
         return SimpleNamespace(
             accepted=True,
             get_result_async=lambda: result,
             cancel_goal_async=self.cancel,
         )
+
+    def send_feedback(self, stage: str) -> None:
+        """진행 중인 액션의 피드백으로 단계 이름을 보낸다 (D07 7절). 예: "lift", "retreat"."""
+        callback = self.busy["feedback"] if self.busy is not None else None
+        if callback is not None:
+            callback(SimpleNamespace(feedback=SimpleNamespace(stage=stage)))
 
     def cancel(self) -> None:
         """진행 중인 액션을 취소한다. 209로 끝내고 다음 Goal 을 받을 수 있게 한다."""

@@ -65,8 +65,12 @@ node.py
    13) 로봇 오류(RobotStatus 의 fault·estop)를 봤을 때, 진행 중 액션의 결과가 이미 2xx 로
        와 있으면 207이 아니라 그 코드로 정지한다 (보호 정지 202 → 사례 P7·I2). 결과가 아직
        없으면 한 tick 기다린 뒤 정한다 (제안, D07 3절·D02 7절은 코드와 사례만 정했다).
-   14) 뼈대 단계라 아직 없는 것: 구멍 작업 중의 204 뒤 LocateBox 다시 하기(D10 6.4의 2번).
-       TODO(C)로 표시했다.
+   14) 구멍 작업 중 204(상자가 어긋남)로 멈춘 뒤의 RETRY 는 SAFE_LIFT 뒤 GoPose(BOX_VIEW) 와
+       LocateBox 로 구멍 위치를 다시 구하고 나서 멈춘 구멍을 이어 간다 (D10 6.4의 2번).
+       다시 재는 동작이 실패하면 재개 동작이 실패한 것으로 보고 버튼 창을 다시 연다.
+       D10 6.4는 구멍 작업의 RETRY 만 적었다. 204 뒤의 NEXT·MANUAL_DONE, 그리고 06 품질검사가
+       204(Q6)로 멈춘 뒤의 RETRY·MANUAL_DONE 도 똑같이 다시 구한다 (제안). 다시 재지 않으면
+       다음 구멍의 확인이나 다시 하는 검사에서 같은 204가 되풀이된다.
    16) 05 상자 꺼내기: 정지 창은 재시도·주문 중단 둘이고(D10 6.1), 화면 E-STOP 을 해제한
        뒤에도 그 둘만 보인다 (제안. 건너뛸 구멍이 없다). 상자를 든 채 멈춰도 NG 트레이로
        가지 않는다. 관리자가 상자를 내려놓는다 (11/25 임현진 님 답).
@@ -78,7 +82,43 @@ node.py
        하나로 바꾼다 (D07 6.3, D06 3.1, 11/19 확정). 이때 처음 정지의 원인과 다시 시작할
        단계는 그대로 두어, 해제 뒤의 창은 처음 원인을 다시 보인다 (제안. 명세는 해제 뒤 창의
        버튼만 정했다). WAITING_RESTOCK·IDLE·DONE·ABORTED 에서 걸린 경우는 여기서 다루지
-       않는다. D06 전이표에 그 전이가 없다 (미정, D06 전이 16).
+       않는다. D06 전이표에 그 전이가 없다 (미정, D06 전이 16). WAITING_RESTOCK 은 26)이 다룬다.
+   20) 재개의 첫 동작 SAFE_LIFT 를 마치지 못하고 다시 멈추면(이동 실패, 화면 E-STOP 등),
+       처음 정지의 원인과 단계를 그대로 두고 창에만 새 원인을 보인다. 다음 RETRY 는 처음
+       정지 기준으로 다시 시작한다. SAFE_LIFT 만 하다 멈췄으므로 블록과 구멍의 상태는 처음
+       정지 때와 같기 때문이다 (제안. D10 6.4는 '다시 버튼 창을 열고 RETRY'만 정했다).
+       SAFE_LIFT 뒤의 동작(NG 트레이 놓기, 상자 다시 재기, HOME)에서 멈췄으면 새 원인으로 바꾼다.
+   21) 구멍 작업의 RETRY 가 주는 한 번은 SAFE_LIFT 를 마친 뒤에 준다 (D10 6.3 "SAFE_LIFT 뒤").
+       주는 방법은 그 구멍의 시도 한도를 '지금 attempt + 1'로 두는 것이다 (HoleJob.retry_limit,
+       D06 5.1 "한 번만 더 시도합니다. 실패하면 바로 버튼 창으로 돌아갑니다", 11/26 팀과 정함).
+       D10 5.1·6.3의 extra_attempts 는 쓰지 않는다. SAFE_LIFT 가 실패해 RETRY 를 다시 눌러도
+       attempt 가 그대로라 한도도 그대로다.
+   22) 주문 중 정지 창의 버튼(RETRY, NEXT, MANUAL_DONE, ABORT)을 처리하기 전에 GetGripState 를
+       한 번 부르고, 간격을 믿을 수 있고(verified) 든 상태가 OrderContext.holding 과 다르면
+       GetGripState 를 따른다 (D10 6.3). D10에 없어서 정한 것 (제안): 응답을 받지 못하면
+       (서버 없음, 시간 초과, 코드가 OK 가 아님) holding 을 그대로 두고 버튼을 처리한다.
+       상자 꺼내기에서 멈췄을 때는 부르지 않는다. 그리퍼가 문 것이 상자일 수 있어 블록을
+       든 것으로 잘못 보게 되기 때문이다.
+   23) 자리에서 집는 동작(pick 단계)이 도중에 끝나 정지했으면 블록을 들고 있다고 본다
+       (제안, policy.pick_outcome_unknown). Pick 의 결과를 받지 못했거나 결과가 2xx라
+       집었는지 알 수 없기 때문이다. 22)의 GetGripState 가 믿을 수 있는 값을 주면 그 값으로
+       바로잡고, 믿을 수 없으면(verified 가 false) 들고 있다고 본 채로 둔다. 그 뒤의 RETRY 는
+       재관찰부터 다시 해서 자리 관찰로 가린다 (policy.resume_point 의 5번).
+   24) Pick·Place 가 도중에 끝나 정지했으면, B가 마지막으로 보낸 피드백의 단계(D07 7절)로
+       든 상태를 먼저 정한다 (제안, policy.holding_by_progress). 정할 수 없는 단계이거나
+       피드백을 받지 못했으면 23)을 따른다. 구멍에 놓는 Place 가 그리퍼를 연 뒤(retreat)에
+       멈췄으면 블록은 이미 구멍에 있으므로, RETRY 가 끼운 직후 확인부터 하도록 멈춘 단계를
+       post_insert_check 로 적는다. 화면에 나가는 단계 이름과 기록은 place 그대로다.
+   25) /motion/reset_stop 의 서버가 떠 있지 않거나 응답이 시간 안에(task.yaml timeouts_s.vision)
+       오지 않으면 해제에 실패한 것으로 보고 RESET 창을 다시 연다. D10 6.3은 "실패하면 RESET
+       창을 그대로 둠"만 정했다. 응답이 없는 경우를 실패로 보는 것과 기다리는 시간은 제안이다.
+   26) 보충 대기(WAITING_RESTOCK) 중의 정지 (제안. D06 전이표에 없다): HOME 으로 물러나는 이동이
+       실패하거나, 화면 E-STOP·로봇 오류·연결 끊김이 생기면 WAITING_OPERATOR 로 가서 재시도·
+       주문 중단 창을 연다 (화면 E-STOP 이면 먼저 정지 해제 창). 재시도는 보충 대기로 돌아가
+       SAFE_LIFT → HOME 을 한 뒤 보충 창을 다시 연다. 주문 중단은 다른 정지와 같이 SAFE_LIFT →
+       HOME 뒤에 보고서를 낸다. 보충 대기 중 로봇은 HOME 에 있어야 한다 (D06 8절 7번).
+       [보충 완료]나 [주문 중단]을 받은 뒤의 HOME 이동이 실패한 경우도 창을 연다: 보충 완료
+       뒤면 구멍 작업의 정지 창, 주문 중단 뒤면 주문 중단 하나인 창이다 (10번).
 ==============================================================================
 """
 
@@ -101,6 +141,7 @@ from std_srvs.srv import Trigger
 from kitting_interfaces.action import GoPose, Pick, Place
 from kitting_interfaces.msg import AttemptRecord as AttemptRecordMsg
 from kitting_interfaces.msg import (
+    GripState,
     InventoryState,
     OperatorPrompt,
     OrderItem,
@@ -131,7 +172,7 @@ from kitting_task_manager.cell_state import (
     InvalidTransition,
     state_name,
 )
-from kitting_task_manager.codes import EventLevel, ResultCode, StockLevel
+from kitting_task_manager.codes import EventLevel, GripStateValue, ResultCode, StockLevel
 from kitting_task_manager.codes import TaskStateValue as S
 from kitting_task_manager.config import ConfigError, load_config
 from kitting_task_manager.inventory import InventoryTable, SlotRecord, StockNotice
@@ -144,7 +185,10 @@ from kitting_task_manager.order import (
     HOLE_SKIPPED,
     STEP_BOX_LOCATE,
     STEP_INSPECT,
+    STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
+    STEP_PLACE,
+    STEP_POST_INSERT_CHECK,
     HoleJob,
     OrderContext,
 )
@@ -170,7 +214,10 @@ STAGE_INSPECT = "inspect"  # 06 품질검사
 STAGE_CLEAR_EXTRA = "clear_extra"  # 07 복구: 포장 위 남는 블록을 NG 트레이로 치우기
 STAGE_FINISH = "finish"  # 08 기록: DONE 에서 보고서를 낸 뒤 HOME 복귀 (도착하면 IDLE)
 STAGE_RESUME = "resume"  # 정지 뒤 SAFE_LIFT 등
-STAGE_HOME = "home"  # 보충 대기에 들어가며 하는 HOME 이동 (실패해도 상태는 그대로)
+STAGE_HOME = "home"  # 보충 대기에 들어가며 하는 HOME 이동
+STAGE_RESTOCK = (
+    "restock"  # 보충 대기 중에 멈춤 (HOME 이동 실패, 화면 E-STOP 등). 정지 단계로만 쓴다
+)
 
 
 #: AttemptRecord.operator_action 에 적는 버튼 (D07 5.2)
@@ -223,9 +270,11 @@ class KittingTaskManager(Node):
         self._stage: str = STAGE_NONE
         #: 정지했을 때의 트리 종류. 버튼을 처리할 때 '무엇을 하다 멈췄는지' 알려 준다
         self._halt_stage: str = STAGE_NONE
-        #: 정지를 일으킨 결과 코드
+        #: 정지를 일으킨 결과 코드. RETRY 뒤 다시 시작할 곳을 고르는 데 쓴다.
+        #: 재개의 첫 동작(SAFE_LIFT)에서 다시 멈췄을 때는 바꾸지 않는다 (처음 정지의 코드 그대로)
         self._halt_code: int = 0
-        #: 정지했을 때의 단계 이름 (order.STEP_*). RETRY 뒤 다시 시작할 곳을 고르는 데 쓴다
+        #: 정지했을 때의 단계 이름 (order.STEP_*). RETRY 뒤 다시 시작할 곳을 고르는 데 쓴다.
+        #: _halt_code 와 함께 바뀐다
         self._halt_step: str = ""
         #: STAGE_RESUME 트리가 성공한 뒤 이어서 할 일
         self._then: Callable[[], None] | None = None
@@ -249,6 +298,20 @@ class KittingTaskManager(Node):
         self._pending_command: str = ""
         #: /motion/reset_stop 응답을 기다리는 future
         self._reset_future: Any | None = None
+        #: 그 요청을 보낸 시각 (s). 응답이 너무 늦으면 해제 실패로 본다
+        self._reset_asked_at: float = 0.0
+        #: 보충 창을 다시 열 때 쓸 재료: (구멍, 결과 코드, 사례 번호, 그 시도의 기록).
+        #: 보충 대기에 들어갈 때 적는다 (_wait_restock)
+        self._restock: tuple[Any, int, str, Any] | None = None
+        #: 가장 최근 정지 때 돌던 트리의 종류 (STAGE_*). _halt_stage 와 달리 재개 동작
+        #: (STAGE_RESUME) 중의 정지면 STAGE_RESUME 이다
+        self._halt_tree: str = STAGE_NONE
+        #: 버튼 처리 전에 부른 GetGripState 의 응답을 기다리는 future. 기다리지 않으면 None
+        self._grip_future: Any | None = None
+        #: 그 응답을 받은 뒤 처리할 버튼
+        self._grip_command: str = ""
+        #: 그 요청을 보낸 시각 (s). 시간 제한(task.yaml timeouts_s.vision)에 쓴다
+        self._grip_asked_at: float = 0.0
         #: 06에서 MANUAL_DONE 을 누른 뒤의 검사인지 (또 불합격이면 FAILED 로 끝낸다)
         self._manual_inspect: bool = False
         #: 06에서 MANUAL_DONE 을 누를 때 불합격이던 구멍 번호. 다음 검사에서 합격하면 MANUAL 이 된다
@@ -715,7 +778,8 @@ class KittingTaskManager(Node):
     def _on_tick(self) -> None:
         """[호출] tick 타이머 (기본 10 Hz).
 
-        [순서] 1) 로봇 상태 감시 → 2) 시작 조건 → 3) RESET 응답 → 4) 버튼 → 5) 트리 tick
+        [순서] 1) 로봇 상태 감시 → 2) 시작 조건 → 3) RESET 응답 → 4) 버튼
+               (→ GetGripState 로 든 상태 확인) → 5) 트리 tick
         """
         now = self.now()
         # 1) 매 tick 로봇 상태를 본다. 문제가 있으면 호출 결과를 기다리지 않고 정지한다.
@@ -729,12 +793,23 @@ class KittingTaskManager(Node):
                 self._start_self_check()
             return
         # 3) /motion/reset_stop 응답
-        if self._reset_future is not None and self._reset_future.done():
-            self._on_reset_done()
-        # 4) 콜백이 받아 둔 버튼
+        if self._reset_future is not None:
+            if self._reset_future.done():
+                self._on_reset_done()
+            elif now - self._reset_asked_at > self.cfg.task.timeouts.vision_s:
+                # 응답이 시간 안에 오지 않았다. 창이 닫힌 채 남지 않도록 실패로 보고 RESET 창을
+                # 다시 연다 (D10 6.3. 기다리는 시간은 짧은 서비스의 제한을 쓴다, 제안)
+                self._reset_future.cancel()
+                self._reset_future = None
+                self.get_logger().warn("/motion/reset_stop 응답이 없어 정지를 해제하지 못했습니다")
+                self._open_halt_prompt(prompt.SIT_SOFT_ESTOP)
+        # 4) 콜백이 받아 둔 버튼. 든 블록을 따지는 버튼이면 먼저 GetGripState 를 부른다
         if self._pending_command:
             command, self._pending_command = self._pending_command, ""
-            self._apply_command(command)
+            self._begin_command(command, now)
+        # 4-1) 그 GetGripState 의 응답이 왔으면 든 상태를 맞춘 뒤 버튼을 처리한다
+        if self._grip_future is not None:
+            self._finish_grip_check(now)
         # 5) 트리 tick
         if self._tree is not None:
             scanning = self._stage in (STAGE_SCAN_OVERVIEW, STAGE_SCAN_SLOTS)
@@ -778,7 +853,8 @@ class KittingTaskManager(Node):
         [반환] 이번 tick 을 여기서 끝내면 True (정지했거나, 로봇 오류 뒤 액션 결과를 기다리는 중)
         [순서] 1) 연결 끊김 시각을 갱신한다
                2) 로봇이 움직이는 상태(RUNNING, SCANNING_INVENTORY, 주문 완료 뒤 HOME 으로
-                  돌아가는 DONE): 화면 E-STOP, 로봇 오류, 연결 끊김이면 정지한다
+                  돌아가는 DONE)와 보충 대기(WAITING_RESTOCK): 화면 E-STOP, 로봇 오류, 연결
+                  끊김이면 정지한다
                3) 정지 창이 열려 있는 동안(WAITING_OPERATOR) 화면 E-STOP 이 걸리면 창을 정지 해제
                   하나로 바꾼다
                4) 202·207 뒤 로봇 오류가 풀리면 버튼이 있는 창을 다시 연다
@@ -794,8 +870,10 @@ class KittingTaskManager(Node):
         elif self._disconnected_since is None:
             self._disconnected_since = now
 
-        # DONE 도 본다: 보고서를 낸 뒤 HOME 으로 돌아가는 동안 로봇이 움직인다
-        if self.machine.state in (S.RUNNING, S.SCANNING_INVENTORY, S.DONE):
+        # DONE 도 본다: 보고서를 낸 뒤 HOME 으로 돌아가는 동안 로봇이 움직인다.
+        # WAITING_RESTOCK 도 본다: HOME 으로 물러나는 중이거나, 관리자가 자리를 채우는 동안
+        # 화면 E-STOP 을 누를 수 있다 (제안. D07 6.3 "어느 화면에서든")
+        if self.machine.state in (S.RUNNING, S.SCANNING_INVENTORY, S.DONE, S.WAITING_RESTOCK):
             if robot.soft_estop:
                 self._halt(ResultCode.SOFT_ESTOP)  # 전이 16 (X4)
                 return True
@@ -987,17 +1065,21 @@ class KittingTaskManager(Node):
             then, self._then = self._then, None
             if not ok:
                 # SAFE_LIFT 가 실패하면 다시 버튼 창을 연다. 관리자가 티칭 펜던트로
-                # 로봇을 옮긴 뒤 RETRY 를 누른다 (D10 6.4).
-                self._halt(code, self._halt_stage)
+                # 로봇을 옮긴 뒤 RETRY 를 누른다 (D10 6.4). 재개 동작 중의 정지임을 알려,
+                # 멈춘 단계(_halt_stage)와 처음 정지의 원인을 _halt 가 그대로 두게 한다
+                self._halt(code, STAGE_RESUME)
             elif then is not None:
                 then()
         elif stage == STAGE_HOME:
             after, self._after_home = self._after_home, None
             if not ok:
-                # 보충 대기에 들어가며 한 HOME 이동이 실패했다. 상태는 그대로 두고 알리기만 한다.
-                # TODO(C): 이때 관리자 창을 열지 정한다 (D06 전이표에 없는 경우다).
-                self.emit(EventLevel.WARN, f"HOME 이동 실패 ({code})", code=code)
-            if after is not None:
+                # 보충 대기의 HOME 이동이 실패했다. 로봇이 HOME 이 아닌 곳에 멈춰 있으므로
+                # 정지 창을 연다 (제안). 그동안 받아 둔 버튼(after)은 버린다. 어느 창이
+                # 열리는지는 지금 상태가 정한다 (_halt): 보충 대기면 재시도·주문 중단,
+                # 보충 완료를 받은 뒤(RUNNING)면 구멍 작업의 정지 창, 주문 중단을 받은 뒤
+                # (ABORTED)면 주문 중단 하나
+                self._halt(code, STAGE_HOME)
+            elif after is not None:
                 after()  # 보충 대기 중 받은 버튼의 처리를 이어 간다
 
     # ==================== 05 처음: 상자 꺼내기와 전체 보기 ====================
@@ -1072,8 +1154,9 @@ class KittingTaskManager(Node):
     ) -> None:
         """구멍 트리를 start_step 부터 돌린다.
 
-        [인자] count: 시도 수를 1 늘릴지. 세지 않는 경우는 둘이다: 보충 완료 뒤 이어 갈 때
-                      (3xx는 세지 않는다), 109 시도 소진 뒤 RETRY 로 끼운 직후 확인만 다시 할 때
+        [인자] count: 시도 수를 1 늘릴지. 세지 않는 경우: 보충 완료 뒤 이어 갈 때 (3xx는
+                      세지 않는다), 그리고 RETRY 뒤 확인만 다시 할 때
+                      (policy.resume_counts_attempt)
         """
         job.status = HOLE_ACTIVE
         if count:
@@ -1317,7 +1400,7 @@ class KittingTaskManager(Node):
             job.status = HOLE_PENDING
             job.repair_code = int(inspect_codes[hole_index])
             job.recovery_base = job.attempt
-            job.extra_attempts = 0
+            job.retry_limit = None  # 05에서 받은 RETRY 의 한도는 07로 넘기지 않는다
         if holes:
             self.bb.last_code = max(inspect_codes[h] for h in holes)
         self._next_hole()
@@ -1423,6 +1506,7 @@ class KittingTaskManager(Node):
             STAGE_OVERVIEW: prompt.SIT_OVERVIEW_HALT,
             STAGE_INSPECT: prompt.SIT_INSPECT_FAILED,
             STAGE_FINISH: prompt.SIT_FINISH_HALT,
+            STAGE_RESTOCK: prompt.SIT_RESTOCK_HALT,
         }.get(self._halt_stage, prompt.SIT_HOLE_HALT)
 
     def _open_prompt(
@@ -1466,10 +1550,20 @@ class KittingTaskManager(Node):
                record: 정지를 일으킨 시도의 기록 (부르는 쪽이 이미 남긴 경우). None 이면
                        구멍 작업 중일 때 여기서 하나 남긴다 (화면 E-STOP, 로봇 오류 등)
         [순서] 1) 진행 중인 액션 취소 2) 상태 전이 3) 버튼 창 4) HALT 이벤트
+        [주의] 재개 동작(STAGE_RESUME) 중의 정지는 멈춘 단계(_halt_stage)를 바꾸지 않는다.
+               그 첫 동작 SAFE_LIFT 에서 멈췄으면 정지 코드와 단계(_halt_code, _halt_step)도
+               처음 정지의 값 그대로 둔다 (_stopped_at_safe_lift).
         [!] 2xx 뒤 로봇은 그 자리에 멈춘다. 자동으로 안전 자세로 옮기지 않는다 (FR-506).
         """
         if stage is None:
             stage = self._stage
+        if self.machine.state == S.WAITING_RESTOCK:
+            # 보충 대기 중의 정지다. HOME 으로 가던 중이든 HOME 에서 기다리던 중이든 같은
+            # 단계로 적어, 재시도·주문 중단 창을 열게 한다 (제안)
+            stage = STAGE_RESTOCK
+        # 재개의 첫 동작(SAFE_LIFT)을 마치지 못하고 다시 멈춘 것인지 본다.
+        # 트리를 멈추면 자식의 상태가 지워지므로 멈추기 전에 본다
+        keep_cause = stage == STAGE_RESUME and self._stopped_at_safe_lift()
         if stage == STAGE_CLEAR_EXTRA:
             # 남는 블록을 치우다 멈췄다. 06 정지로 다루고(버튼: RETRY, MANUAL_DONE, ABORT),
             # 블록 위치가 달라졌을 수 있으니 앞선 검사 결과는 버린다 (RETRY 는 검사부터 다시 한다).
@@ -1484,11 +1578,22 @@ class KittingTaskManager(Node):
         self._stage = STAGE_NONE
         self._fault_waited = False
         self._after_home = None  # HOME 도착을 기다리던 일은 버린다
+        # GetGripState 응답을 기다리던 버튼도 버린다 (이 정지가 새 창을 연다)
+        self._grip_future, self._grip_command = None, ""
         # 재개 동작(RESUME)이나 HOME 이동 중의 정지는 그 앞 정지의 단계를 그대로 둔다
         if stage not in (STAGE_RESUME, STAGE_HOME):
             self._halt_stage = stage
-        self._halt_code = int(code)
-        self._halt_step = self.bb.step
+        # RETRY 뒤 다시 시작할 곳을 정하는 재료(정지 코드, 멈춘 단계)를 적어 둔다.
+        # SAFE_LIFT 에서 다시 멈춘 경우에는 적지 않는다. 블록과 구멍의 상태가 처음 정지 때와
+        # 같으므로 처음 정지의 코드로 다시 시작해야 한다. 새 코드는 창과 이벤트에만 쓴다 (제안)
+        if not keep_cause:
+            self._halt_code = int(code)
+            self._halt_step = self.bb.step
+        # 도중에 끝난 Pick·Place 가 블록을 손에 남겼는지 정한다 (제안)
+        self._halt_tree = stage
+        order = self.bb.order
+        if order is not None:
+            self._settle_holding(order, at_halt=True)
 
         # 2) 상태 전이. 이미 WAITING_OPERATOR 면(재개 동작이 실패한 경우) 그대로 둔다.
         if self.machine.state != S.WAITING_OPERATOR:
@@ -1522,6 +1627,60 @@ class KittingTaskManager(Node):
         self.emit(EventLevel.HALT, text.line, code=code, case_id=case_id)
         self.publish_state()
 
+    def _settle_holding(self, order: OrderContext, *, at_halt: bool) -> None:
+        """도중에 끝난 Pick·Place 가 블록을 손에 남겼는지 정한다 (제안).
+
+        [호출] _halt — 정지 코드와 멈춘 단계를 적은 직후 (at_halt 가 True)
+               _begin_command — 주문 중 정지 창의 버튼을 처리하기 직전 (at_halt 가 False).
+               정지한 뒤에 늦게 도착한 피드백을 반영하려고 한 번 더 본다
+        [순서] 1) 마지막 액션이 도중에 끝났고 그 피드백 단계로 알 수 있으면 그 값을 쓴다
+                  (policy.holding_by_progress, D07 7절의 단계 이름)
+               2) 정지할 때, 알 수 없고 자리에서 집는 동작이 도중에 끝난 정지면 들고 있다고
+                  본다 (policy.pick_outcome_unknown)
+               3) 정지할 때, 자리에서 집다 멈췄고 들고 있다고 보면 집은 직후의 간격을 '모름'으로
+                  적어 둔다. RETRY 뒤의 재관찰 판정이 이 값을 읽는다
+               4) 구멍에 놓는 동작이 그리퍼를 연 뒤에 멈췄으면, 다시 시작할 곳을 정하는 단계를
+                  끼운 직후 확인으로 적는다. 블록이 이미 구멍에 있어, 자리 관찰부터 다시 하면
+                  한 구멍에 블록을 둘 넣게 된다
+        [주의] 여기서 정한 값은 버튼을 처리하기 전의 GetGripState 가 믿을 수 있는 값을 주면
+               그 값으로 바뀐다 (_match_holding, D10 6.3).
+               2)와 3)은 정지할 때만 한다. 버튼 때 다시 하면, 그 사이의 GetGripState 가
+               '빈손'으로 바로잡은 값을 '들고 있음'으로 되돌리게 된다.
+        """
+        progress = self.bb.action
+        known = policy.holding_by_progress(progress.kind, progress.stage, progress.code)
+        in_hole_tree = self._halt_tree == STAGE_HOLE
+        if known is not None:
+            order.holding = known
+        if at_halt:
+            pick_unknown = in_hole_tree and policy.pick_outcome_unknown(
+                self._halt_code, self._halt_step
+            )
+            if known is None and pick_unknown:
+                order.holding = True
+            if pick_unknown and order.holding:
+                self.bb.data["grip"] = GripState(state=int(GripStateValue.UNKNOWN), verified=False)
+        released = policy.place_released(progress.kind, progress.stage, progress.code)
+        if in_hole_tree and self._halt_step == STEP_PLACE and released:
+            self._halt_step = STEP_POST_INSERT_CHECK
+
+    def _stopped_at_safe_lift(self) -> bool:
+        """재개 동작 묶음이 첫 동작(SAFE_LIFT)에서 멈췄는지 본다.
+
+        묶음의 순서는 SAFE_LIFT → NG 트레이 놓기 → 상자 다시 재기 → HOME 이다.
+
+        [호출] _halt — 재개 동작 중에 다시 정지할 때, 트리를 멈추기 전에
+        [반환] SAFE_LIFT 를 마치지 못했으면 True. 이때는 그리퍼가 든 것과 구멍·자리의 상태가
+               처음 정지 때와 같다. SAFE_LIFT 를 마치고 그 뒤 동작에서 멈췄으면 False
+               (NG 트레이에 놓다 멈췄으면 든 블록의 상태가 달라졌을 수 있다)
+        [순서] 1) 트리가 돌던 중이면 (화면 E-STOP, 로봇 오류): 첫 자식이 아직 끝나지 않았는지
+               2) 트리가 실패로 끝난 뒤면: 실패한 자식이 첫 번째인지 (_failed_index)
+        """
+        if self._tree is not None:
+            children = self._tree.root.children
+            return bool(children) and children[0].status != Status.SUCCESS
+        return self._failed_index == 0
+
     def _new_halt_record(self, code: int, case_id: str, stage: str) -> AttemptRecord | None:
         """부르는 쪽이 기록을 남기지 않은 정지에 기록 하나를 남긴다.
 
@@ -1538,7 +1697,7 @@ class KittingTaskManager(Node):
             return self._record_box_pick(code, case_id)
         if order is None or job is None or step not in STEP_TO_STAGE:
             return None
-        if stage not in (STAGE_HOLE, STAGE_MANUAL_CHECK, STAGE_RESUME, STAGE_HOME):
+        if stage not in (STAGE_HOLE, STAGE_MANUAL_CHECK, STAGE_RESUME, STAGE_HOME, STAGE_RESTOCK):
             return None
         return self._record_attempt(job, step, code, case_id)
 
@@ -1603,28 +1762,61 @@ class KittingTaskManager(Node):
 
         [인자] record: 자리가 비었다는 그 시도의 기록. 주문 중단을 누르면 여기에 적는다
         """
-        self._halt_stage = STAGE_HOLE
-        self._halt_code = int(code)
-        self._halt_record = record
+        # 보충 대기 중에 멈췄다가 돌아올 때 같은 창을 다시 열 수 있게 재료를 적어 둔다
+        self._restock = (job, int(code), case_id, record)
         if not self._go(Event.OUT_OF_STOCK):
             return
+        self._open_restock_window()
+        # 보충은 로봇이 HOME 에 멈춰 있을 때 한다 (D06 8절 7번, HOME 이동은 제안)
+        self._start(STAGE_HOME, trees.build_home_tree(self))
+
+    def _open_restock_window(self) -> None:
+        """보충 창(보충 완료, 주문 중단)을 연다. 재료는 _wait_restock 이 적어 둔 것이다.
+
+        [호출] _wait_restock (자리가 비었을 때), _back_to_restock (보충 대기 중 정지 뒤 재시도)
+        """
+        job, code, case_id, record = self._restock
+        self.bb.job = job
+        self._halt_stage = STAGE_HOLE
+        self._halt_code = code
+        self._halt_record = record
         # 창에는 품목과 빈 자리 번호, 채울 수 없을 때 주문을 끝내는 방법([주문 중단])을 함께 보인다
         self._remember_halt(code, case_id)  # 원인 문장이 품목과 빈 자리 번호를 적는다
         text = self._open_halt_prompt(prompt.SIT_RESTOCK)
         self._state_text = text.line
         self.emit(EventLevel.HALT, text.line, code=code, case_id=case_id)
-        # 보충은 로봇이 HOME 에 멈춰 있을 때 한다 (D06 8절 7번, HOME 이동은 제안)
-        self._start(STAGE_HOME, trees.build_home_tree(self))
+
+    def _back_to_restock(self) -> None:
+        """보충 대기 중 정지 창의 RETRY: 보충 대기로 돌아가 HOME 으로 다시 물러난다 (제안).
+
+        [호출] _handle_command — 상태는 이미 WAITING_RESTOCK 으로 돌아와 있다
+        [순서] 1) 보충 창을 다시 연다 (처음 자리가 비었을 때와 같은 문장)
+               2) SAFE_LIFT → HOME 을 한다. 정지 뒤 첫 동작이라 SAFE_LIFT 가 먼저다 (FR-507)
+        [주의] 이 이동도 보충 대기의 HOME 이동으로 돌린다 (STAGE_HOME). 그동안 누른 보충 완료·
+               주문 중단은 도착한 뒤에 처리되고(_when_home), 다시 실패하면 정지 창이 다시 열린다.
+        """
+        self._open_restock_window()
+        self._start(STAGE_HOME, trees.build_resume_tree(self, go_home=True))
 
     # ==================== 버튼 처리 (D10 6.3) ====================
     def _resume_then(
-        self, then: Callable[[], None], *, to_ng_tray: bool = False, go_home: bool = False
+        self,
+        then: Callable[[], None],
+        *,
+        to_ng_tray: bool = False,
+        go_home: bool = False,
+        relocate_box: bool = False,
     ) -> None:
-        """SAFE_LIFT(와 뒤 동작)를 먼저 하고, 성공하면 then 을 부른다."""
+        """SAFE_LIFT(와 뒤 동작)를 먼저 하고, 성공하면 then 을 부른다.
+
+        [인자] to_ng_tray, go_home, relocate_box: SAFE_LIFT 뒤에 이어 할 동작
+               (trees.build_resume_tree). relocate_box 는 상자 위치를 다시 재는 것이다
+        """
         self._then = then
-        self._start(
-            STAGE_RESUME, trees.build_resume_tree(self, to_ng_tray=to_ng_tray, go_home=go_home)
+        tree = trees.build_resume_tree(
+            self, to_ng_tray=to_ng_tray, go_home=go_home, relocate_box=relocate_box
         )
+        self._start(STAGE_RESUME, tree)
 
     def _when_home(self, then: Callable[[], None]) -> None:
         """보충 대기에 들어가며 시작한 HOME 이동이 끝난 뒤 then 을 부른다.
@@ -1640,10 +1832,113 @@ class KittingTaskManager(Node):
         else:
             then()
 
+    def _needs_grip_check(self, command: str) -> bool:
+        """이 버튼을 처리하기 전에 GetGripState 로 든 상태를 확인할지 정한다 (D10 6.3).
+
+        [반환] 주문 중 정지 창(WAITING_OPERATOR)의 RETRY, NEXT, MANUAL_DONE, ABORT 면 True.
+               이 버튼들은 '블록을 들고 있는지'에 따라 NG 트레이에 놓을지와 다시 시작할
+               단계가 달라진다 (_handle_command)
+        [주의] 아래 경우는 확인하지 않는다 (제안):
+               RESET, RESTOCK_DONE     로봇이 움직이지 않거나 HOME 에서 기다리는 중이다
+               주문이 없는 정지         자가 점검, 재고 스캔. 블록을 집지 않는다
+               상자 꺼내기에서 멈춤     그리퍼가 문 것이 상자일 수 있다. GetGripState 는 그것을
+                                       HOLDING 으로 답하므로 블록을 든 것으로 잘못 보게 된다
+        """
+        order = self.bb.order
+        if order is None or command not in RECORDED_COMMANDS:
+            return False
+        if self.machine.state != S.WAITING_OPERATOR:
+            return False
+        return self._halt_stage != STAGE_BOX_PICK and not order.holding_box
+
+    def _begin_command(self, command: str, now: float) -> None:
+        """받아 둔 버튼의 처리를 시작한다. 필요하면 먼저 GetGripState 를 부른다 (D10 6.3).
+
+        [호출] _on_tick (콜백이 버튼을 적어 둔 다음 tick)
+        [순서] 0) 주문 중 정지 창의 버튼이면, 멈춘 액션의 마지막 피드백 단계로 든 상태를
+                  먼저 맞춘다 (_settle_holding)
+               1) 든 상태를 확인할 버튼이면 GetGripState 를 보내고 응답을 기다린다.
+                  응답은 _finish_grip_check 가 받아 버튼을 처리한다
+               2) 확인하지 않는 버튼이거나 서버가 떠 있지 않으면 바로 처리한다
+        [주의] 응답을 기다리며 멈추지 않는다 (call_async). 그동안 창은 닫혀 있어 다른 버튼은
+               들어오지 않는다.
+        """
+        order = self.bb.order
+        if order is not None and self.machine.state == S.WAITING_OPERATOR:
+            # 정지한 뒤에 도착한 피드백이 있으면 든 상태를 한 번 더 맞춘다 (제안)
+            self._settle_holding(order, at_halt=False)
+        if self._needs_grip_check(command) and self.cl_get_grip_state.service_is_ready():
+            self._grip_future = self.cl_get_grip_state.call_async(GetGripState.Request())
+            self._grip_command = command
+            self._grip_asked_at = now
+            return
+        self._apply_command(command)
+
+    def _finish_grip_check(self, now: float) -> None:
+        """버튼 처리 전에 부른 GetGripState 의 응답을 받아 든 상태를 맞추고 버튼을 처리한다.
+
+        [호출] _on_tick — 응답을 기다리는 동안 tick 마다
+        [순서] 1) 응답이 왔으면 _match_holding 으로 OrderContext.holding 을 맞춘다
+               2) 시간 제한(task.yaml timeouts_s.vision)을 넘으면 holding 을 그대로 둔다 (제안)
+               3) 어느 쪽이든 기다리던 버튼을 처리한다
+        """
+        future = self._grip_future
+        if future.done():
+            self._match_holding(future.result())
+        elif now - self._grip_asked_at > self.cfg.task.timeouts.vision_s:
+            future.cancel()
+            self.get_logger().warn(
+                "GetGripState 응답이 없어 든 상태를 확인하지 못했습니다. 그대로 버튼을 처리합니다"
+            )
+        else:
+            return  # 아직 기다린다
+        command, self._grip_command = self._grip_command, ""
+        self._grip_future = None
+        self._apply_command(command)
+
+    def _match_holding(self, response: Any) -> None:
+        """GetGripState 응답과 OrderContext.holding 이 다르면 응답을 따른다 (D10 6.3).
+
+        [인자] response: GetGripState 응답. 받지 못했으면 None
+        [순서] 1) 응답이 없거나 코드가 OK 가 아니면 holding 을 그대로 둔다 (제안)
+               2) 받은 간격을 블랙보드 data["grip"] 에 둔다. RETRY 가 재관찰부터 다시 할 때
+                  그 판정이 '지금 손이 비었는지'를 이 값으로 본다 (제안)
+               3) 간격을 믿을 수 없으면(verified 가 false) holding 을 그대로 둔다.
+                  집다가 멈춘 경우에는 정지할 때 이미 '들고 있음'으로 해 두었다 (_halt)
+               4) HOLDING·ABNORMAL 은 '들고 있음', EMPTY 는 '빈손'으로 보고, holding 과
+                  다르면 고친다. ABNORMAL 도 무언가 들고 있다는 뜻이다 (Pick 결과와 같은 기준)
+        [주의] 액션 도중에 멈추면(화면 E-STOP, 로봇 오류) Pick·Place 의 결과를 읽지 못해
+               holding 이 실제와 달라질 수 있다. 예: 집어 올리는 중에 멈추면 블록은 손에 있는데
+               holding 은 false 다. 이 확인이 그 차이를 바로잡는다.
+        """
+        order = self.bb.order
+        if order is None:
+            return
+        if response is None or response.code != ResultCode.OK:
+            self.get_logger().warn("GetGripState 가 실패해 든 상태를 확인하지 못했습니다")
+            return
+        grip = response.grip
+        self.bb.data["grip"] = grip
+        if not grip.verified:
+            return
+        if grip.state in (GripStateValue.HOLDING, GripStateValue.ABNORMAL):
+            actual = True
+        elif grip.state == GripStateValue.EMPTY:
+            actual = False
+        else:
+            return  # 모르는 값이면 바꾸지 않는다
+        if actual != order.holding:
+            order.holding = actual
+            self.emit_info(
+                "그리퍼 간격으로 확인: 블록을 들고 있습니다"
+                if actual
+                else "그리퍼 간격으로 확인: 블록을 들고 있지 않습니다"
+            )
+
     def _apply_command(self, command: str) -> None:
         """받아 둔 버튼을 처리한다. 멈춘 단계가 처리하지 못하는 버튼이면 창을 다시 연다.
 
-        [호출] _on_tick (콜백이 버튼을 적어 둔 다음 tick)
+        [호출] _begin_command (바로 처리할 때), _finish_grip_check (든 상태를 확인한 뒤)
         [주의] 창의 버튼은 멈춘 단계가 처리할 수 있는 것만 보이게 되어 있다
                (prompt.ALLOWED, prompt.after_reset_allowed). 그래도 처리하지 못하는 버튼이
                들어오면 창이 닫힌 채 WAITING_OPERATOR 에 남지 않도록 같은 창을 다시 연다.
@@ -1661,18 +1956,28 @@ class KittingTaskManager(Node):
 
         [반환] 처리했으면 True. 그 단계에서 뜻이 없는 버튼이거나 전이가 거부되면 False
         [순서] 1) RESET 2) 보충 완료 3) 주문이 없는 정지 (자가 점검, 재고 스캔)
-               4) 08 기록의 HOME 복귀 5) 주문 중단 6) 04 순서 계획, 05 상자 꺼내기와
-               전체 보기 7) 06 품질검사
+               4) 08 기록의 HOME 복귀 4-1) 보충 대기 중 정지 5) 주문 중단
+               6) 04 순서 계획, 05 상자 꺼내기와 전체 보기 7) 06 품질검사
                8) '확인 후 계속' 뒤 확인 중 9) 05 구멍 작업
-        [주의] 블록을 들고 있는지는 OrderContext.holding 으로 본다.
-               TODO(C): 처리 전에 GetGripState 를 한 번 더 불러 맞춰 본다 (D10 6.3, 제안).
+        [주의] 블록을 들고 있는지는 OrderContext.holding 으로 본다. 이 값은 버튼을 처리하기
+               직전에 GetGripState 로 한 번 맞춘 것이다 (_begin_command, D10 6.3).
         """
         order, job, stage = self.bb.order, self.bb.job, self._halt_stage
         holding = bool(order and order.holding)
+        # 204(상자가 어긋남)로 멈췄으면 SAFE_LIFT 뒤 구멍 위치를 다시 구한다. 구멍 작업의
+        # RETRY 는 D10 6.4의 2번이고, 아래에서 이 값을 쓰는 다른 버튼은 제안이다
+        relocate = policy.needs_box_relocate(self._halt_code)
 
         # --- 1) 화면 E-STOP 해제: 로봇은 움직이지 않는다 (전이 17) ---
         if command == codes.CMD_RESET:
+            if not self.cl_reset_stop.service_is_ready():
+                # 해제 서비스가 떠 있지 않다. 해제에 실패한 것으로 보고 RESET 창을 그대로 둔다
+                # (D10 6.3 "실패하면 RESET 창을 그대로 둠". 서버 없음을 실패로 보는 것은 제안)
+                self.get_logger().warn("/motion/reset_stop 서버가 없어 정지를 해제하지 못했습니다")
+                self._open_halt_prompt(prompt.SIT_SOFT_ESTOP)
+                return True
             self._reset_future = self.cl_reset_stop.call_async(Trigger.Request())
+            self._reset_asked_at = self.now()
             return True
 
         # --- 2) 보충 완료: 그 자리만 다시 보고 멈춘 구멍을 이어 간다 (전이 13) ---
@@ -1708,6 +2013,14 @@ class KittingTaskManager(Node):
                 return False
             # SAFE_LIFT → HOME 을 다시 하고, 닿으면 IDLE. 보고서는 다시 내지 않는다
             self._resume_then(self._order_at_home, go_home=True)
+            return True
+
+        # --- 4-1) 보충 대기 중 정지 (제안): 재시도는 보충 대기로 돌아가 HOME 으로 다시 물러난다.
+        #          주문 중단은 아래 5)가 다른 정지와 같이 처리한다 (SAFE_LIFT → HOME → 보고서) ---
+        if stage == STAGE_RESTOCK and command != codes.CMD_ABORT:
+            if command != codes.CMD_RETRY or not self._go(Event.RESTOCK_RETRY):
+                return False
+            self._back_to_restock()
             return True
 
         # --- 5) 주문 중단: 끝내지 못한 구멍은 FAILED, 보고서는 HOME 에서 낸다 ---
@@ -1762,16 +2075,18 @@ class KittingTaskManager(Node):
 
         # --- 7) 06 품질검사 정지 ---
         if stage == STAGE_INSPECT:
+            # 검사가 204(Q6)로 멈췄으면 관리자가 상자를 바로 놓은 뒤 누른다. 다시 하는 검사가
+            # 같은 204를 내지 않게 구멍 위치를 먼저 다시 구한다 (제안, relocate)
             if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):
                 order.extra_kit_inspections += 1  # 복구와 검사를 한 번 더 허용
-                self._resume_then(self._retry_inspect, to_ng_tray=holding)
+                self._resume_then(self._retry_inspect, to_ng_tray=holding, relocate_box=relocate)
                 return True
             if command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):
                 # 관리자가 손으로 고쳤다. 검사를 한 번 더 해서 합격한 구멍만 MANUAL 로 둔다
                 inspect_codes = self.bb.data.get("inspect_codes", {})
                 self._manual_pending = [h for h, c in inspect_codes.items() if c != ResultCode.OK]
                 self._manual_inspect = True
-                self._resume_then(self._start_inspect, to_ng_tray=holding)
+                self._resume_then(self._start_inspect, to_ng_tray=holding, relocate_box=relocate)
                 return True
             return False
 
@@ -1785,36 +2100,67 @@ class KittingTaskManager(Node):
         if stage == STAGE_MANUAL_CHECK and command == codes.CMD_RETRY:
             if not self._go(Event.OP_RETRY):
                 return False
-            self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
+            self._resume_then(
+                lambda: self._start_manual_check(job), to_ng_tray=holding, relocate_box=relocate
+            )
             return True
 
         # --- 9) 05 구멍 작업 중 정지 ---
         if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
-            job.extra_attempts += 1  # 시도 수는 초기화하지 않고 한 번만 더 준다
+            # 다시 시작할 단계는 처음 정지의 코드와 단계, 든 블록으로 정한다 (D10 6.4)
             step, pre = policy.resume_point(self._halt_code, self._halt_step, holding)
-            # 끼운 직후 확인만 다시 하는 경우(109 시도 소진)는 시도 수에 세지 않는다.
-            # 방금 준 한 번은 확인 뒤 블록을 다시 집어 끼우는 데 쓴다 (제안)
-            count = policy.resume_counts_attempt(self._halt_code, self._halt_step)
-            self._resume_then(lambda: self._start_hole(job, step, pre, count=count))
+            # 확인만 다시 하는 경우(109 시도 소진, 끼운 뒤 확인을 마치지 못함)는 시도 수에
+            # 세지 않는다. RETRY 가 주는 한 번은 확인 뒤 고치는 동작에 쓴다 (제안)
+            count = policy.resume_counts_attempt(self._halt_code, self._halt_step, holding)
+            # 204로 멈췄으면 구멍 위치를 다시 구한 뒤 이어 간다 (D10 6.4의 2번, relocate)
+            self._resume_then(
+                lambda: self._retry_hole(job, step, pre, count), relocate_box=relocate
+            )
             return True
         if command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9
             job.status = HOLE_SKIPPED
-            self._resume_then(self._next_hole, to_ng_tray=holding)
+            # 204로 멈췄으면 다음 구멍도 같은 상자에 끼우므로 구멍 위치를 다시 구한다 (제안)
+            self._resume_then(self._next_hole, to_ng_tray=holding, relocate_box=relocate)
             return True
         if command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):  # 전이 10
             # SAFE_LIFT → (든 블록은 NG 트레이) → BOX_VIEW 에서 그 구멍을 확인한다.
             # 합격이면 MANUAL 로 두고 다음 구멍, 불합격이면 버튼 창을 다시 연다.
-            self._resume_then(lambda: self._start_manual_check(job), to_ng_tray=holding)
+            # 204로 멈췄으면 그 확인 전에 구멍 위치를 다시 구한다 (제안)
+            self._resume_then(
+                lambda: self._start_manual_check(job), to_ng_tray=holding, relocate_box=relocate
+            )
             return True
         return False
+
+    def _retry_hole(
+        self, job: HoleJob, step: str, pre_actions: tuple[str, ...], count: bool
+    ) -> None:
+        """구멍 작업 정지 창의 RETRY: SAFE_LIFT 를 마친 뒤 멈춘 구멍을 다시 시작한다.
+
+        [호출] _handle_command 가 건 재개 동작(SAFE_LIFT)이 성공했을 때
+        [인자] step, pre_actions: 다시 시작할 단계와 그 전 동작 (policy.resume_point)
+               count: 이 작업을 시도 수에 셀지 (policy.resume_counts_attempt)
+        [순서] 1) RETRY 가 주는 한 번: 시도 한도를 '지금 attempt + 1'로 둔다. 시도 수는
+                  초기화하지 않는다. 그 한 번이 실패하면 남은 시도와 관계없이 바로 버튼
+                  창으로 돌아간다 (D06 5.1). SAFE_LIFT 를 마친 뒤에 둔다 (D10 6.3)
+               2) 다시 시작할 단계가 '확인 후 계속' 뒤 확인이면 그 확인 트리를,
+                  아니면 구멍 트리를 그 단계부터 돌린다
+        [주의] 확인만 다시 하는 경우(count 가 False)에는 attempt 가 늘지 않으므로, 그 확인이
+               불합격일 때 고치는 동작이 이 한 번을 쓴다.
+        """
+        job.retry_limit = job.attempt + 1
+        if step == STEP_MANUAL_CHECK:
+            # 손으로 끼운 구멍의 확인을 마치지 못하고 멈췄던 경우: 블록을 집지 않고 확인만 다시
+            self._start_manual_check(job)
+        else:
+            self._start_hole(job, step, pre_actions, count=count)
 
     def _abort_done(self) -> None:
         """ABORT 의 로봇 동작이 끝난 뒤: 보고서를 내고 IDLE 로 (전이 11·18 → 15).
 
         [주의] 정지 뒤 중단은 SAFE_LIFT → HOME 을 마친 뒤에, 보충 대기 중 중단은 보충 대기의
                HOME 이동이 끝난 뒤에 부른다. 그래서 IDLE 로 갈 때 로봇은 HOME 에 있다.
-               예외: 보충 대기의 HOME 이동이 실패했던 경우에는 HOME 이 아닐 수 있다
-               (_on_tree_done 의 STAGE_HOME, TODO).
+               그 HOME 이동이 실패하면 여기로 오지 않고 정지 창이 열린다 (_on_tree_done).
         """
         self._publish_report()
         self._close_order()

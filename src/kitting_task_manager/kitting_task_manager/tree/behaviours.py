@@ -36,6 +36,18 @@ from kitting_task_manager.order import HoleJob, OrderContext
 
 
 @dataclass
+class ActionProgress:
+    """가장 최근에 보낸 액션이 어디까지 갔는지. 액션이 도중에 끝났을 때 node.py 가 읽는다."""
+
+    #: 액션의 종류 (codes.ACTION_PICK, ACTION_PLACE). 그 밖의 액션(GoPose, 상자 옮기기)은 ""
+    kind: str = ""
+    #: B가 마지막으로 보낸 피드백의 stage (D07 7절). 받은 적이 없으면 ""
+    stage: str = ""
+    #: 결과 코드. 결과를 받기 전(진행 중이거나, 밖에서 멈춰 결과를 읽지 못함)이면 None
+    code: int | None = None
+
+
+@dataclass
 class Blackboard:
     """행동들이 함께 읽고 쓰는 칠판. node.py 가 하나 만들어 모든 트리에 넘긴다."""
 
@@ -51,6 +63,8 @@ class Blackboard:
     last_code: int = 0
     #: 마지막으로 본 HoleInspection.verdict. 108의 사례(Q1·Q2)를 가를 때 쓴다
     last_verdict: int | None = None
+    #: 가장 최근에 보낸 액션의 진행 상황. 액션을 보낼 때마다 새것으로 바뀐다
+    action: ActionProgress = field(default_factory=ActionProgress)
     #: 응답 보관함. 뒤 단계가 앞 단계의 응답을 읽는다.
     #: 예: "detection"(집기 전 BlockDetection), "grip"(GripState), "held_code"
     data: dict[str, Any] = field(default_factory=dict)
@@ -158,16 +172,22 @@ class ActionCall(_CallBase):
         make_goal: Callable[[], Any],
         on_result: Callable[[Any], int] | None = None,
         step: str = "",
+        kind: str = "",
     ) -> None:
         """
         [인자] client: rclpy.action.ActionClient
                make_goal: goal 메시지를 만드는 함수 (행동이 시작될 때 부른다)
                on_result: 결과를 읽어 결과 코드를 돌려주는 함수. 없으면 result.code
+               kind: 블록을 집거나 놓는 액션이면 codes.ACTION_PICK, ACTION_PLACE.
+                     피드백의 단계로 '블록이 손에 있는지'를 가릴 액션에만 준다
         """
         super().__init__(name, node, bb, timeout_s, step)
         self._client = client
         self._make_goal = make_goal
         self._on_result = on_result
+        self._kind = kind
+        #: 이 액션의 진행 상황. 시작할 때 블랙보드의 action 에도 같은 객체를 둔다
+        self._progress = ActionProgress(kind=kind)
         #: goal 수락을 기다리는 future
         self._goal_future: Any | None = None
         #: 수락된 goal 의 손잡이. 취소할 때 쓴다
@@ -181,34 +201,58 @@ class ActionCall(_CallBase):
         self._goal_future = None
         self._goal_handle = None
         self._result_future = None
+        # 진행 상황을 새로 시작한다. 앞선 액션의 기록은 여기서 지워진다
+        self._progress = ActionProgress(kind=self._kind)
+        self._bb.action = self._progress
         if self._client.server_is_ready():
-            self._goal_future = self._client.send_goal_async(self._make_goal())
+            self._goal_future = self._client.send_goal_async(
+                self._make_goal(), feedback_callback=self._on_feedback
+            )
+
+    def _on_feedback(self, message: Any) -> None:
+        """[호출] B가 이 액션의 피드백을 보낼 때마다. 지금 단계 이름을 적어 둔다 (D07 7절).
+
+        [주의] 액션이 밖에서 멈춘 뒤에 늦게 도착한 피드백도 적는다. 멈춘 순간에 더 가까운
+               값이기 때문이다. stage 가 없는 피드백이면 아무것도 적지 않는다.
+        """
+        stage = getattr(message.feedback, "stage", "")
+        if stage:
+            self._progress.stage = str(stage)
+
+    def _done(self, code: int) -> Status:
+        """결과 코드를 진행 상황에도 적고 끝낸다. 이 행동이 스스로 끝나는 모든 길에서 부른다."""
+        self._progress.code = int(code)
+        return self._finish(code)
 
     def update(self) -> Status:
         """[호출] tick 마다. 1) goal 수락 → 2) 결과 순서로 기다린다."""
         if self._goal_future is None:
-            return self._finish(ResultCode.NODE_TIMEOUT)  # 액션 서버가 없음
+            return self._done(ResultCode.NODE_TIMEOUT)  # 액션 서버가 없음
         # 1) goal 수락을 기다린다
         if self._goal_handle is None:
             if self._goal_future.done():
                 handle = self._goal_future.result()
                 if handle is None or not handle.accepted:
-                    # B는 한 번에 액션 하나만 받는다 (D09 2.3). 거부는 이동 실패로 본다.
-                    return self._finish(ResultCode.MOTION_FAILED)
+                    # B가 Goal 을 받지 않았다. 두 경우다: 다른 액션을 실행 중이거나 (D09 2.3),
+                    # 화면 E-STOP 으로 잠겨 있다 (D07 6.3 "새 Goal 거부(잠금)").
+                    # 거부에는 이유가 실리지 않으므로 어느 쪽이든 이동 실패(208)로 본다.
+                    # 잠긴 경우는 곧 /robot/status 의 soft_estop 을 보고 창이 정지 해제
+                    # 하나로 바뀐다 (node.py 머리말 15번)
+                    return self._done(ResultCode.MOTION_FAILED)
                 self._goal_handle = handle
                 self._result_future = handle.get_result_async()
         # 2) 결과를 기다린다
         elif self._result_future is not None and self._result_future.done():
             wrapped = self._result_future.result()
             if wrapped is None:
-                return self._finish(ResultCode.NODE_TIMEOUT)
+                return self._done(ResultCode.NODE_TIMEOUT)
             result = wrapped.result
             code = self._on_result(result) if self._on_result else result.code
             self._goal_handle = None
-            return self._finish(code)
+            return self._done(code)
         if self._timed_out():
             self._cancel()
-            return self._finish(ResultCode.NODE_TIMEOUT)
+            return self._done(ResultCode.NODE_TIMEOUT)
         return Status.RUNNING
 
     def arrived_code(self) -> int | None:

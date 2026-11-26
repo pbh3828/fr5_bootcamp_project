@@ -17,15 +17,18 @@ from kitting_task_manager.codes import Verdict as V
 from kitting_task_manager.order import HOLE_DONE, HOLE_MANUAL, HOLE_SKIPPED, HoleJob
 
 
-def _job(attempt=1, extra=0, recovery_base=None):
-    """시도 수만 다른 구멍 작업을 만든다. recovery_base 를 주면 07 복구 중인 구멍이다."""
+def _job(attempt=1, retry_limit=None, recovery_base=None):
+    """시도 수만 다른 구멍 작업을 만든다. recovery_base 를 주면 07 복구 중인 구멍이다.
+
+    retry_limit 을 주면 관리자 RETRY 를 받은 구멍이다 (RETRY 를 받은 때의 attempt + 1).
+    """
     return HoleJob(
         0,
         "1x1",
         "1x1_yellow",
         "S1",
         attempt=attempt,
-        extra_attempts=extra,
+        retry_limit=retry_limit,
         recovery_base=recovery_base,
     )
 
@@ -62,8 +65,24 @@ def test_pt3_halt_when_attempts_used_up(cfg):
     limit = cfg.task.max_attempts  # task.yaml attempts = 3
     assert policy.decide(103, _job(attempt=limit - 1), cfg.task).kind == policy.KIND_RETRY
     assert policy.decide(103, _job(attempt=limit), cfg.task).kind == policy.KIND_HALT
-    assert policy.decide(103, _job(attempt=limit, extra=1), cfg.task).kind == policy.KIND_RETRY
-    assert policy.decide(103, _job(attempt=limit + 1, extra=1), cfg.task).kind == policy.KIND_HALT
+    # 시도 3에서 멈춘 뒤 RETRY: 한도는 4다. 확인만 다시 한 경우(attempt 3)는 한 번 더 고친다
+    retried = limit + 1
+    assert policy.decide(103, _job(limit, retry_limit=retried), cfg.task).kind == policy.KIND_RETRY
+    assert policy.decide(103, _job(retried, retry_limit=retried), cfg.task).kind == policy.KIND_HALT
+
+
+def test_pt3_operator_retry_gives_one_attempt_even_when_attempts_remain(cfg):
+    """PT-3: 시도가 남은 채 멈춘 구멍도 관리자 RETRY 뒤에는 한 번만 더 한다 (D06 5.1).
+
+    시도 1에서 2xx 로 멈춘 뒤 RETRY 를 받으면 한도는 2다. 시도 2가 1xx 로 실패하면
+    남은 자동 재시도(시도 3)를 쓰지 않고 바로 버튼 창으로 돌아간다.
+    """
+    assert cfg.task.max_attempts == 3
+    job = _job(attempt=2, retry_limit=2)
+    assert policy.attempt_limit(job, cfg.task) == 2
+    assert policy.decide(103, job, cfg.task).kind == policy.KIND_HALT
+    # RETRY 를 받지 않은 구멍은 시도 2에서 실패해도 한 번 더 자동으로 한다
+    assert policy.decide(103, _job(attempt=2), cfg.task).kind == policy.KIND_RETRY
 
 
 def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
@@ -107,6 +126,26 @@ def test_pt3_empty_hole_after_insert_is_reinserted_from_pose(cfg):
         (107, "manual_check", False, ("place", ("PICK_SOURCE_HOLE",))),  # 빼서 다시 끼움
         (108, "manual_check", False, ("observe_slot", ("PICK_SOURCE_HOLE", "PLACE_NG_TRAY"))),
         (109, "manual_check", False, ("observe_slot", ())),  # 비어 있음 → 자리에서 새로
+        # 블록을 구멍에 놓은 뒤 확인을 마치지 못하고 멈춘 경우: 손은 비었지만 블록은 구멍에
+        # 있다. 자리에서 또 집지 않고 그 확인부터 다시 한다
+        (210, "post_insert_check", False, ("post_insert_check", ())),  # BOX_VIEW 로 가다 E-STOP
+        (208, "post_insert_check", False, ("post_insert_check", ())),  # BOX_VIEW 이동 실패
+        (206, "post_insert_check", False, ("post_insert_check", ())),  # 검사 응답 없음
+        (204, "post_insert_check", False, ("post_insert_check", ())),  # 상자가 어긋남
+        (202, "post_insert_check", False, ("post_insert_check", ())),  # 이동 중 보호 정지
+        (208, "manual_check", False, ("manual_check", ())),  # 손으로 끼운 뒤 확인하러 가다 실패
+        (203, "manual_check", False, ("manual_check", ())),  # 모르는 판정 → 다시 확인
+        # 끼운 직후 확인이 '구멍이 비었다'고 판정한 경우는 자리에서 새로 집는다
+        (203, "post_insert_check", False, ("observe_slot", ())),
+        # 집는 동작이 도중에 끝나 집었는지 모르는 경우: 들고 있다고 보면 재관찰로 가린다
+        (210, "pick", True, ("reobserve", ())),  # 집는 중 화면 E-STOP
+        (202, "pick", True, ("reobserve", ())),  # 집는 중 보호 정지 (P7)
+        (208, "pick", True, ("reobserve", ())),  # 이동 실패
+        (210, "pick", False, ("observe_slot", ())),  # 그리퍼 간격이 빈손이라고 알려 준 경우
+        # 집기가 끝까지 가서 폭 이상(104)으로 판정된 것은 그 코드의 규칙대로 자리에 되돌린다
+        (104, "pick", True, ("observe_slot", ("PLACE_SHELF_SLOT",))),
+        # 집는 단계가 아니면 든 것을 다시 확인한 뒤 끼운다 (D10 6.4의 3번)
+        (210, "place", True, ("transit_check", ())),
     ],
 )
 def test_pt3_resume_point_after_operator_retry(halt_code, halt_step, holding, expected):
@@ -141,14 +180,126 @@ def test_pt4_holding_after_unknown_drop_at_reobserve(grip_state, verified, holdi
         (107, "post_insert_check", True),  # 빼서 다시 끼운다
         (203, "post_insert_check", True),
         (103, "pick", True),
+        # 구멍에 놓은 뒤의 확인을 마치지 못하고 멈춘 경우도 확인만 다시 한다 → 세지 않는다
+        (210, "post_insert_check", False),
+        (208, "post_insert_check", False),
+        (206, "manual_check", False),
+        (205, "post_insert_check", True),  # 구멍이 비었다고 판정 → 자리에서 새로 집는다
     ],
 )
 def test_pt3_recheck_after_operator_retry_is_not_counted(halt_code, halt_step, counts):
-    """PT-3: 109로 시도를 다 쓴 뒤의 RETRY 는 '끼운 직후 확인 다시 하기'를 시도 수에 세지 않는다.
+    """PT-3: RETRY 뒤에 확인만 다시 하는 경우는 그 확인을 시도 수에 세지 않는다.
 
-    RETRY 가 준 한 번은 그 확인 뒤 블록을 다시 집어 끼우는 데 쓴다.
+    RETRY 가 준 한 번은 그 확인 뒤 고치는 동작(다시 집어 끼우기 등)에 쓴다.
     """
     assert policy.resume_counts_attempt(halt_code, halt_step) is counts
+
+
+@pytest.mark.parametrize(
+    "halt_code, halt_step, expected",
+    [
+        (210, "post_insert_check", True),  # 판정이 나오기 전에 멈췄다
+        (206, "post_insert_check", True),
+        (208, "manual_check", True),
+        (203, "manual_check", True),  # 모르는 판정: 구멍이 비었다는 보장이 없다
+        (107, "post_insert_check", False),  # 불합격 판정이 났다
+        (109, "manual_check", False),
+        (203, "post_insert_check", False),  # '구멍이 비었다'는 판정이 났다
+        (205, "post_insert_check", False),
+        (210, "place", False),  # 구멍에 놓기 전 단계다
+        (210, "pick", False),
+    ],
+)
+def test_pt3_check_not_finished(halt_code, halt_step, expected):
+    """PT-3: 구멍에 놓은 뒤의 확인을 마치지 못하고 멈췄는지 가른다."""
+    assert policy.check_not_finished(halt_code, halt_step) is expected
+
+
+@pytest.mark.parametrize(
+    "halt_code, expected",
+    [
+        (204, True),  # 상자가 어긋남 → 구멍 위치를 다시 구한다
+        (203, False),
+        (208, False),
+        (210, False),
+        (107, False),
+    ],
+)
+def test_pt3_box_is_located_again_only_after_box_problem(halt_code, expected):
+    """PT-3: 204로 멈춘 뒤에만 상자 위치를 다시 잰다 (D10 6.4의 2번)."""
+    assert policy.needs_box_relocate(halt_code) is expected
+
+
+@pytest.mark.parametrize(
+    "halt_code, halt_step, expected",
+    [
+        (210, "pick", True),  # 화면 E-STOP: 내려가는 중이었는지 올리는 중이었는지 모른다
+        (202, "pick", True),  # 보호 정지
+        (206, "pick", True),  # 응답 없음
+        (207, "pick", True),
+        (208, "pick", True),
+        (209, "pick", True),
+        (103, "pick", False),  # 끝까지 가서 빈손으로 판정했다
+        (104, "pick", False),  # 끝까지 가서 폭 이상으로 판정했다
+        (210, "observe_slot", False),  # 집는 단계가 아니다
+        (210, "place", False),
+        (210, "reobserve", False),
+    ],
+)
+def test_pt3_pick_outcome_unknown(halt_code, halt_step, expected):
+    """PT-3: 자리에서 집는 동작이 도중에 끝나 집었는지 알 수 없는 정지를 가른다."""
+    assert policy.pick_outcome_unknown(halt_code, halt_step) is expected
+
+
+def test_pt3_reobserve_after_interrupted_pick_is_not_counted():
+    """PT-3: 집었는지 가리는 재관찰은 시도 수에 세지 않는다. 빈손으로 알면 평소대로 센다."""
+    assert policy.resume_counts_attempt(210, "pick", True) is False
+    assert policy.resume_counts_attempt(210, "pick", False) is True
+    assert policy.resume_counts_attempt(104, "pick", True) is True
+
+
+@pytest.mark.parametrize(
+    "kind, stage, code, expected",
+    [
+        # Pick 이 도중에 끝남: 그리퍼를 닫기 전이면 빈손, 닫고 올리는 중이면 들고 있음
+        ("pick", "approach", None, False),
+        ("pick", "descend", 210, False),
+        ("pick", "lift", None, True),
+        ("pick", "lift", 202, True),  # 올리다 보호 정지
+        ("pick", "close", None, None),  # 닫는 중: 잡았는지 모른다
+        ("pick", "", None, None),  # 피드백을 받지 못했다
+        ("pick", "somewhere", None, None),  # 모르는 단계 이름
+        # Pick 이 끝까지 감: 결과를 읽은 쪽이 이미 정했다
+        ("pick", "lift", 0, None),
+        ("pick", "lift", 103, None),
+        ("pick", "lift", 104, None),
+        # Place 가 도중에 끝남: 그리퍼를 열고 물러나는 중이면 빈손
+        ("place", "retreat", None, False),
+        ("place", "retreat", 210, False),
+        ("place", "descend", None, None),  # 놓기 전: 든 상태 그대로
+        ("place", "release", None, None),  # 여는 중: 놓았는지 모른다
+        ("place", "retreat", 0, None),
+        # 블록을 다루지 않는 액션 (GoPose, 상자 옮기기)
+        ("", "moving", None, None),
+    ],
+)
+def test_pt3_holding_by_progress(kind, stage, code, expected):
+    """PT-3: 도중에 끝난 Pick·Place 의 마지막 피드백 단계로 든 상태를 정한다 (D07 7절의 단계)."""
+    assert policy.holding_by_progress(kind, stage, code) is expected
+
+
+def test_pt3_place_released_only_after_the_gripper_opened():
+    """PT-3: 놓는 액션이 retreat 에서 도중에 끝났을 때만 '이미 놓였다'고 본다."""
+    assert policy.place_released("place", "retreat", None) is True
+    assert policy.place_released("place", "retreat", 0) is False  # 끝까지 갔다
+    assert policy.place_released("place", "release", None) is False
+    assert policy.place_released("pick", "retreat", None) is False
+
+
+def test_pt3_holding_block_is_checked_first_even_at_post_insert_step():
+    """PT-3: 끼운 직후 확인 단계에서 멈췄어도 블록을 들고 있다고 보면 든 것부터 확인한다."""
+    assert policy.resume_point(208, "post_insert_check", True) == ("transit_check", ())
+    assert policy.resume_counts_attempt(208, "post_insert_check", True) is True
 
 
 def test_pt3_recovery_gives_one_more_attempt_without_reset(cfg):
@@ -166,10 +317,10 @@ def test_pt3_recovery_gives_one_more_attempt_without_reset(cfg):
     used_up = _job(attempt=4, recovery_base=3)
     assert policy.attempt_limit(used_up, cfg.task) == 4
     assert policy.decide(103, used_up, cfg.task).kind == policy.KIND_HALT
-    # 관리자 RETRY 는 07에서도 한 번씩 더 준다
-    assert policy.decide(103, _job(attempt=2, extra=1, recovery_base=1), cfg.task).kind == (
-        policy.KIND_RETRY
-    )
+    # 관리자 RETRY 는 07에서도 한 번만 더 준다: 시도 2에서 멈춘 뒤 RETRY 를 받으면 한도는 3
+    retried = _job(attempt=3, retry_limit=3, recovery_base=1)
+    assert policy.attempt_limit(retried, cfg.task) == 3
+    assert policy.decide(103, retried, cfg.task).kind == policy.KIND_HALT
 
 
 def test_pt3_recovery_attempts_two_allows_one_retry(cfg):

@@ -209,6 +209,7 @@ def test_pt7_restock_prompt_has_restock_done_and_abort():
         (prompt.SIT_SELF_CHECK_FAILED, ("RETRY",)),
         (prompt.SIT_ABORT_FAILED, ("ABORT",)),
         (prompt.SIT_FINISH_HALT, ("RETRY",)),
+        (prompt.SIT_RESTOCK_HALT, ("RETRY", "ABORT")),  # 보충 대기 중 정지 (제안)
     ],
 )
 def test_pt7_after_reset_shows_only_buttons_the_stage_can_handle(normal_situation, expected):

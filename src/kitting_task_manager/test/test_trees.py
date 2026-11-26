@@ -96,7 +96,7 @@ class _Action:
     def server_is_ready(self):
         return True
 
-    def send_goal_async(self, goal):
+    def send_goal_async(self, goal, feedback_callback=None):
         self.goals.append(goal)
         result = self._responder(goal)
         handle = SimpleNamespace(

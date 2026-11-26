@@ -42,6 +42,31 @@ A와 B는 자기 호출의 결과만 돌려주고, 여러 결과를 맞춰 보�
    10) 06 품질검사에서 로봇이 끼운 구멍이 비어 있을 때, 상자 위의 남는 블록이 그 구멍
        수만큼 있으면 203으로 멈추지 않고 109로 고친다 (11/25 팀과 정함). D10 5.2와 5.4는
        로봇이 끼운 구멍이 비면 언제나 203으로 적었다 (empty_holes_explained).
+   13) 블록을 구멍에 놓은 뒤의 확인(끼운 직후 확인, '확인 후 계속' 뒤 확인)을 마치지 못하고
+       멈췄으면, 관리자 RETRY 는 그 확인부터 다시 한다. D02 8절은 재시도를 '멈춘 동작을 같은
+       품목으로 한 번 더', D03 FR-503은 '지금 동작을 한 번 더'로 적었다. D10 6.4의 4번
+       '들고 있지 않으면 observe_slot부터'를 그대로 따르면, 이때는 손이 비어 있어도 블록이
+       이미 구멍에 놓여 있어 한 구멍에 블록이 둘 들어간다 (check_not_finished).
+       이 다시 확인을 시도 수에 세지 않는 것은 문서에 없다 (제안).
+   14) 구멍 작업 중 204(상자가 어긋남)로 멈춘 뒤의 RETRY 는 먼저 구멍 위치를 다시 구한다
+       (D10 6.4의 2번, needs_box_relocate). 그 동작은 재개 묶음이 한다 (trees.build_resume_tree).
+       D10 6.4는 구멍 작업의 RETRY 만 적었다. 204 뒤의 NEXT·MANUAL_DONE 과 06 품질검사의
+       RETRY·MANUAL_DONE 도 같은 상자를 다시 보므로 똑같이 다시 구한다 (제안).
+   15) 자리에서 집는 동작(pick 단계)이 도중에 끝났으면(화면 E-STOP, 로봇 오류, 이동 실패,
+       응답 없음) 블록을 집었는지 알 수 없다. 이때는 들고 있다고 보고, RETRY 는 재관찰부터
+       다시 해서 집었는지를 자리 관찰로 가린다. 이 재관찰은 시도 수에 세지 않는다
+       (제안, pick_outcome_unknown). D10 6.4의 3번은 '들고 있으면 transit_check부터'지만,
+       그대로 하면 재고가 줄지 않고, 빈손이었을 때는 빈 그리퍼로 끼우러 간다.
+   17) Pick·Place 가 도중에 끝났을 때(결과를 받지 못했거나 결과가 2xx), B가 마지막으로 보낸
+       피드백의 단계(D07 7절)로 블록이 손에 있는지 정한다 (제안, holding_by_progress).
+       Pick 의 approach·descend 면 빈손, lift 면 들고 있음, Place 의 retreat 면 빈손이다.
+       그 밖의 단계(close, release)나 피드백을 받지 못했으면 정하지 않고 15)의 규칙을 따른다.
+       구멍에 놓는 Place 가 retreat 에서 멈췄으면 블록은 이미 구멍에 있으므로, RETRY 는
+       끼운 직후 확인부터 한다 (place_released). D07 7절은 단계 이름만 정했다.
+   16) 관리자 RETRY 뒤의 시도 한도를 'RETRY 를 받은 때의 attempt + 1'로 둔다 (attempt_limit).
+       D10 5.1의 코드 예는 'attempt >= max_attempts + extra_attempts'라, 시도가 남은 채 2xx 로
+       멈춘 구멍은 RETRY 뒤에도 남은 자동 재시도를 다 쓴다. D06 5.1과 D10 5.1의 문장은
+       '한 번만 더, 실패하면 바로 버튼 창'이고, 11/26 팀이 문장 쪽으로 정했다.
 ==============================================================================
 """
 
@@ -50,7 +75,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from kitting_task_manager.codes import GripStateValue, ResultCode, Verdict, code_group
+from kitting_task_manager.codes import (
+    ACTION_PICK,
+    ACTION_PLACE,
+    PICK_STAGES_AFTER_GRASP,
+    PICK_STAGES_BEFORE_GRASP,
+    PLACE_STAGES_AFTER_RELEASE,
+    GripStateValue,
+    ResultCode,
+    Verdict,
+    code_group,
+)
 from kitting_task_manager.config import TaskConfig
 from kitting_task_manager.order import (
     BOX_STEPS,
@@ -150,17 +185,23 @@ def attempt_limit(job: HoleJob, cfg: TaskConfig) -> int:
     """이 구멍의 시도 한도를 돌려준다. attempt 가 이 값에 닿으면 더 재시도하지 않는다.
 
     [인자] job: 구멍 작업, cfg: task.yaml (max_attempts, recovery_attempts)
-    [반환] 05 (recovery_base 가 None): max_attempts + extra_attempts
-           07 (recovery_base 가 있음): recovery_base + recovery_attempts + extra_attempts
-    [주의] 07에서는 attempt 를 0으로 되돌리지 않는다. 복구를 시작할 때의 attempt 에서
+    [반환] 관리자 RETRY 뒤 (retry_limit 이 있음): retry_limit = RETRY 를 받은 때의 attempt + 1
+           05 (recovery_base 가 None)        : max_attempts
+           07 (recovery_base 가 있음)        : recovery_base + recovery_attempts
+    [주의] 관리자 RETRY 는 남은 시도와 관계없이 한 번만 더 준다. 그 한 번이 실패하면 바로
+           버튼 창으로 돌아간다 (D06 5.1 "한 번만 더 시도합니다. 실패하면 바로 버튼 창으로
+           돌아갑니다", 11/18 확정. 11/26 팀과 다시 확인함). 예: 시도 1에서 2xx 로 멈춘 뒤
+           RETRY 를 받으면 한도는 2다. 시도 2가 1xx 로 실패하면 시도 3은 하지 않는다.
+           07에서는 attempt 를 0으로 되돌리지 않는다. 복구를 시작할 때의 attempt 에서
            recovery_attempts(기본 1)번만 더 준다 (D06 4.3, FR-403, 11/23 확정).
-           관리자 RETRY 는 어느 쪽이든 한 번씩 더 준다 (extra_attempts).
            recovery_base 는 07에 들어올 때마다 새로 잡는다. 곧 '07 한 번에 구멍마다
            recovery_attempts 번'이다 (제안. 주문 전체에서 한 번으로도 읽을 수 있다).
     """
+    if job.retry_limit is not None:
+        return job.retry_limit
     if job.recovery_base is None:
-        return cfg.max_attempts + job.extra_attempts
-    return job.recovery_base + cfg.recovery_attempts + job.extra_attempts
+        return cfg.max_attempts
+    return job.recovery_base + cfg.recovery_attempts
 
 
 def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision:
@@ -172,9 +213,10 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision
            cfg: task.yaml (max_attempts)
            step: 실패한 단계 (order.STEP_*). 단계별 재시도 규칙을 고르는 데 쓴다
     [반환] Decision
-    [주의] 1) 관리자 RETRY 는 attempt 를 초기화하지 않고 extra_attempts 를 1 늘린다
-              (11/18 확정, D06 5.1). 한도는 attempt_limit() 이 계산한다
-              (05: max_attempts + extra_attempts, 07: 복구 시작 때 + recovery_attempts).
+    [주의] 1) 관리자 RETRY 는 attempt 를 초기화하지 않고 한 번만 더 준다 (11/18 확정,
+              D06 5.1). 한도는 attempt_limit() 이 계산한다
+              (RETRY 뒤: 그때의 attempt + 1, 05: max_attempts, 07: 복구 시작 때 +
+              recovery_attempts).
            2) 3xx 보충 대기는 attempt 를 바꾸지 않는다 (11/18 확정).
            3) 4xx 는 서비스 응답에만 쓰므로 여기로 오지 않는다. 오더라도, 그리고
               모르는 코드도 2xx처럼 정지한다 (제안, '모르면 멈춤').
@@ -201,6 +243,111 @@ def decide(code: int, job: HoleJob, cfg: TaskConfig, step: str = "") -> Decision
     return Decision(KIND_HALT)  # 2xx, 4xx, 모르는 코드
 
 
+#: 끼운 직후 확인이 '구멍이 비어 있다'고 판정해 멈춘 코드 (judge_post_insert).
+#: 203은 떨어진 블록을 찾지 못한 경우, 205는 찾았지만 집을 수 없는 경우다.
+#: 이 둘은 확인을 마친 것이고 구멍에 블록이 없으므로, 자리에서 새로 집어도 된다
+_HOLE_FOUND_EMPTY = (ResultCode.DROPPED_UNKNOWN, ResultCode.EXTRA_BLOCK_ON_BOX)
+
+
+def check_not_finished(halt_code: int, halt_step: str) -> bool:
+    """블록을 구멍에 놓은 뒤의 확인을 마치지 못하고 멈췄는지 본다 (제안).
+
+    [호출] resume_point, resume_counts_attempt
+    [인자] halt_code: 정지를 일으킨 결과 코드, halt_step: 멈춘 단계 (order.STEP_*)
+    [반환] 멈춘 단계가 끼운 직후 확인이나 '확인 후 계속' 뒤 확인이고, 그 확인의 판정이
+           나오기 전에 멈췄으면 True. 이때 구멍에 무엇이 들었는지는 아직 모른다
+             1xx (107, 108, 109)          : False — 확인이 끝나 불합격 판정이 난 것이다
+             끼운 직후 확인의 203, 205     : False — 확인이 끝나 '구멍이 비었다'고 판정한 것이다
+             그 밖 (204 상자 어긋남, 206 응답 없음, 207·202 로봇 오류, 208 이동 실패,
+                   209 취소, 210 화면 E-STOP): True — BOX_VIEW 로 가는 중이거나 검사 응답을
+                   기다리는 중에 멈췄다
+    [주의] '확인 후 계속' 뒤 확인의 203은 모르는 판정을 받았다는 뜻이라(judge_manual_check)
+           구멍이 비었다는 보장이 없다. 그래서 그 단계에서는 203도 True 다.
+    """
+    if halt_step not in (STEP_POST_INSERT_CHECK, STEP_MANUAL_CHECK):
+        return False
+    if code_group(halt_code) == 1:
+        return False
+    if halt_step == STEP_POST_INSERT_CHECK and halt_code in _HOLE_FOUND_EMPTY:
+        return False
+    return True
+
+
+def pick_outcome_unknown(halt_code: int, halt_step: str) -> bool:
+    """자리에서 집는 동작이 도중에 끝나, 블록을 집었는지 알 수 없는 정지인지 본다 (제안).
+
+    [호출] node.py 가 정지할 때 (든 상태를 정한다), resume_point, resume_counts_attempt
+    [인자] halt_code: 정지를 일으킨 결과 코드, halt_step: 멈춘 단계 (order.STEP_*)
+    [반환] 멈춘 단계가 pick 이고 코드가 1xx가 아니면 True
+             1xx (103 빈손, 104 폭 이상) : False — Pick 이 끝까지 가서 간격으로 판정한 것이다
+             그 밖 (202 보호 정지, 206 응답 없음, 207 로봇 오류, 208 이동 실패, 209 취소,
+                   210 화면 E-STOP)     : True — 내려가는 중이었는지, 잡은 뒤 올리는 중이었는지
+                                           C는 알 수 없다
+    [주의] B는 화면 E-STOP 에서 그리퍼를 열지 않는다 (D07 6.3). 그래서 잡은 뒤에 멈췄으면
+           블록은 손에 있다. 이때 '빈손'으로 보고 자리 관찰부터 다시 하면 다음 Pick 이
+           그리퍼를 열어 든 블록을 떨어뜨린다. 들고 있다고 보는 쪽이 안전하다
+           (holding_after_reobserve_drop 과 같은 방향).
+    """
+    return halt_step == STEP_PICK and code_group(halt_code) != 1
+
+
+def _ended_midway(code: int | None) -> bool:
+    """액션이 끝까지 가지 못하고 끝났는지 본다.
+
+    [인자] code: 액션의 결과 코드. 결과를 받지 못했으면 None
+    [반환] 결과가 없거나(밖에서 멈춤), OK 도 1xx 도 아니면 True. OK 와 1xx(103 빈손, 104 폭 이상
+           등)는 B가 끝까지 가서 간격으로 판정한 것이라 False 다
+    """
+    if code is None:
+        return True
+    return code != ResultCode.OK and code_group(code) != 1
+
+
+def place_released(kind: str, stage: str, code: int | None) -> bool:
+    """놓는 액션이 그리퍼를 연 뒤에 도중에 끝났는지 본다 (제안).
+
+    [호출] holding_by_progress, 그리고 node.py 가 구멍에 놓다가 정지했을 때
+    [인자] kind: 액션의 종류 (codes.ACTION_*), stage: 마지막으로 받은 피드백의 단계 (D07 7절),
+           code: 결과 코드 (없으면 None)
+    [반환] Place 가 retreat 단계에서 도중에 끝났으면 True. 블록은 이미 목표에 놓였다
+    """
+    return kind == ACTION_PLACE and _ended_midway(code) and stage in PLACE_STAGES_AFTER_RELEASE
+
+
+def holding_by_progress(kind: str, stage: str, code: int | None) -> bool | None:
+    """Pick·Place 가 도중에 끝났을 때, 마지막 피드백 단계로 블록을 들고 있는지 정한다 (제안).
+
+    [호출] node.py 가 정지할 때. 그 값을 OrderContext.holding 에 적는다
+    [인자] kind: 가장 최근 액션의 종류 (codes.ACTION_PICK, ACTION_PLACE, 그 밖은 "")
+           stage: B가 마지막으로 보낸 피드백의 단계 (D07 7절). 받은 적이 없으면 ""
+           code: 그 액션의 결과 코드. 결과를 받지 못했으면 None
+    [반환] True 들고 있음 / False 빈손 / None 이 값으로는 정할 수 없음
+             끝까지 간 액션 (결과 OK, 1xx)    : None — 결과를 읽은 쪽이 이미 정했다
+             Pick, approach·descend            : False — 그리퍼를 닫기 전이다
+             Pick, lift                        : True — 그리퍼를 닫고 올리는 중이었다
+             Pick, close 이거나 단계를 모름    : None — 닫는 중이라 잡았는지 모른다
+             Place, retreat                    : False — 그리퍼를 열고 물러나는 중이었다
+             Place, 그 밖의 단계               : None — 놓기 전이거나(든 상태 그대로) 여는 중이다
+             그 밖의 액션                      : None
+    [주의] B는 화면 E-STOP 에서 그리퍼를 열지 않는다 (D07 6.3). 그래서 그리퍼가 닫힌 뒤의
+           단계에서 멈췄으면 블록은 손에 그대로 있다.
+           이 값은 그리퍼 간격을 믿을 수 없을 때(verified 가 false)에도 쓸 수 있다. 간격을
+           믿을 수 있으면 버튼을 처리하기 전의 GetGripState 가 한 번 더 바로잡는다 (D10 6.3).
+           B가 피드백을 보내지 않거나 단계 이름이 다르면 None 이 되어 앞선 규칙으로 돌아간다.
+    """
+    if not _ended_midway(code):
+        return None
+    if kind == ACTION_PICK:
+        if stage in PICK_STAGES_BEFORE_GRASP:
+            return False
+        if stage in PICK_STAGES_AFTER_GRASP:
+            return True
+        return None
+    if place_released(kind, stage, code):
+        return False
+    return None
+
+
 def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tuple[str, ...]]:
     """관리자 RETRY 뒤 구멍 작업을 다시 시작할 단계와 그 전 동작을 정한다 (D10 6.4, 제안).
 
@@ -211,42 +358,88 @@ def resume_point(halt_code: int, halt_step: str, holding: bool) -> tuple[str, tu
     [순서] 1) 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우: 끼운 직후 확인부터 다시 한다.
               정지한 동안 블록 위치가 바뀌었을 수 있어 앞서 받은 자세를 쓰지 않는다 (제안).
               이 확인은 시도 수에 세지 않는다 (resume_counts_attempt)
-           2) 재관찰 판정이 203(T2, 자리 높이가 예상과 다름)이었던 경우: 자리 관찰부터 다시 한다.
+           2) 블록을 구멍에 놓은 뒤의 확인을 마치지 못하고 멈췄고 손이 비어 있는 경우
+              (check_not_finished): 그 확인부터 다시 한다. 블록은 이미 구멍에 있으므로
+              자리에서 새로 집지 않는다. 확인 결과가 불합격이면 그때 그 코드의 규칙을 따른다.
+              이 확인도 시도 수에 세지 않는다 (제안)
+           3) 재관찰 판정이 203(T2, 자리 높이가 예상과 다름)이었던 경우: 자리 관찰부터 다시 한다.
               블록을 들고 있으면 먼저 NG 트레이에 놓는다. 재관찰을 되풀이해도 높이는 그대로라
               같은 203이 다시 나오기 때문이다 (제안)
-           3) 블록을 든 채 재관찰 단계에서 멈춘 경우 (높이를 얻지 못함): 재관찰부터 다시 한다.
+           4) 블록을 든 채 재관찰 단계에서 멈춘 경우 (높이를 얻지 못함): 재관찰부터 다시 한다.
               재관찰을 건너뛰면 재고가 줄지 않고, 자리 관찰부터 하면 든 블록을 떨어뜨린다 (제안)
-           4) 1xx 시도 소진: 그 코드의 재시도 규칙대로
-           5) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다
-           6) 들고 있지 않으면: 자리 관찰부터
+           5) 집는 동작이 도중에 끝났고 블록을 들고 있다고 보는 경우 (pick_outcome_unknown):
+              재관찰부터 다시 한다. 자리의 개수가 그대로면 집지 못한 것이라(105) 자리 관찰부터
+              다시 하고, 하나 줄었으면 집은 것이라 재고를 줄이고 이어 간다.
+              이 재관찰은 시도 수에 세지 않는다 (제안)
+           6) 1xx 시도 소진: 그 코드의 재시도 규칙대로
+           7) 블록을 들고 있으면: 무엇을 들었는지 다시 확인한 뒤 끼운다 (D10 6.4의 3번)
+           8) 들고 있지 않으면: 자리 관찰부터 (D10 6.4의 4번)
+    [주의] 2)의 답이 STEP_MANUAL_CHECK 이면 구멍 트리가 아니라 '확인 후 계속' 뒤 확인 트리를
+           돌려야 한다 (node.py 가 가른다).
+           정지 코드가 204였으면 이 단계를 시작하기 전에 구멍 위치를 다시 구한다
+           (D10 6.4의 2번, needs_box_relocate).
     """
     if halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK:
         return STEP_POST_INSERT_CHECK, ()
+    if not holding and check_not_finished(halt_code, halt_step):
+        # 손은 비었지만 블록은 구멍에 놓여 있다. 구멍 상태를 먼저 확인한다
+        return halt_step, ()
     if halt_code == ResultCode.DROPPED_UNKNOWN and halt_step == STEP_REOBSERVE:
         return STEP_OBSERVE_SLOT, ((PRE_PLACE_NG_TRAY,) if holding else ())
     if holding and halt_step == STEP_REOBSERVE:
         return STEP_REOBSERVE, ()
+    if holding and pick_outcome_unknown(halt_code, halt_step):
+        # 집었는지 모른다. 자리를 다시 봐서 블록이 줄었는지로 가린다
+        return STEP_REOBSERVE, ()
     rule = retry_rule(halt_code, halt_step)
     if rule is not None:
         return rule.restart_step, rule.pre_actions
-    # TODO(C): 204였으면 GoPose(BOX_VIEW)·LocateBox 로 구멍 위치를 다시 구한다.
     if holding:
         return STEP_TRANSIT_CHECK, ()
     return STEP_OBSERVE_SLOT, ()
 
 
-def resume_counts_attempt(halt_code: int, halt_step: str) -> bool:
+def needs_box_relocate(halt_code: int) -> bool:
+    """버튼 뒤 작업을 이어 가기 전에 상자 위치를 다시 재야 하는지 정한다 (D10 6.4의 2번).
+
+    [호출] node.py 가 정지 창의 버튼을 받았을 때:
+             구멍 작업의 RETRY                         D10 6.4의 2번
+             구멍 작업의 NEXT, MANUAL_DONE             (제안) 다음 구멍과 그 구멍의 확인도
+                                                       같은 상자를 본다
+             06 품질검사의 RETRY, MANUAL_DONE (Q6)     (제안) 다시 하는 검사도 같은 상자를 본다
+    [반환] 정지 코드가 204 BOX_PROBLEM 이면 True. InspectBox 가 '상자가 처음 잰 위치에서
+           벗어났다'고 답한 경우다 (D06 4.2의 7번, 06 검사에서는 Q6)
+    [주의] 관리자가 상자를 바로 놓은 뒤 버튼을 누른다. 다시 재지 않으면 구멍 위치는 처음
+           잰 값이고, A도 처음 잰 상자 위치와 견주므로 같은 204가 되풀이된다.
+           상자 꺼내기 중의 204(K1~K3)에는 쓰지 않는다. 그때는 box_resume_step 이 정한다.
+           주문 중단(ABORT)에도 쓰지 않는다. 상자를 더 보지 않기 때문이다.
+    """
+    return halt_code == ResultCode.BOX_PROBLEM
+
+
+def resume_counts_attempt(halt_code: int, halt_step: str, holding: bool = False) -> bool:
     """관리자 RETRY 뒤 다시 시작하는 구멍 작업을 시도 수에 셀지 정한다 (제안).
 
     [호출] node.py 가 구멍 작업 중 정지 창에서 RETRY 를 받았을 때 (resume_point 와 함께)
     [인자] halt_code: 정지를 일으킨 결과 코드, halt_step: 멈춘 단계 (order.STEP_*)
-    [반환] 세면 True. 떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우만 False 다
-    [주의] 그 경우 RETRY 뒤에는 끼운 직후 확인만 다시 한다 (resume_point 의 1번).
-           이 확인을 세면 RETRY 가 준 한 번을 확인이 써 버려, 구멍이 여전히 비어 있을 때
-           블록을 다시 집지 못하고 같은 창만 다시 뜬다. 그래서 확인은 세지 않고,
-           확인 결과가 다시 109면 그때 한 번을 써서 블록을 집어 끼운다.
+           holding: 그리퍼에 블록이 있다고 보는지 (resume_point 에 넘긴 값과 같아야 한다)
+    [반환] 세면 True. RETRY 뒤에 확인만 다시 하는 세 경우는 False 다:
+             떨어진 블록을 다시 끼우려다(109) 시도를 다 쓴 경우 (resume_point 의 1번)
+             구멍에 놓은 뒤의 확인을 마치지 못하고 멈춘 경우 (resume_point 의 2번)
+             집는 동작이 도중에 끝나 재관찰로 집었는지 가리는 경우 (resume_point 의 5번).
+               집은 것이면 멈췄던 그 시도를 이어 가는 것이고, 집지 못한 것이면(105) 그때
+               한 번을 써서 자리 관찰부터 다시 한다
+    [주의] 이 확인을 세면 RETRY 가 준 한 번을 확인이 써 버린다. 그러면 확인 결과가
+           불합격(107, 108, 109)일 때 고치는 동작을 하지 못하고 같은 창만 다시 뜬다.
+           그래서 확인은 세지 않고, 확인 결과가 불합격이면 그때 한 번을 써서 고친다.
     """
-    return not (halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK)
+    if halt_code == ResultCode.HOLE_EMPTY and halt_step == STEP_POST_INSERT_CHECK:
+        return False
+    if not holding and check_not_finished(halt_code, halt_step):
+        return False
+    if holding and pick_outcome_unknown(halt_code, halt_step):
+        return False
+    return True
 
 
 # ---------------- 검사 지점 판정 (D10 5.2) ----------------

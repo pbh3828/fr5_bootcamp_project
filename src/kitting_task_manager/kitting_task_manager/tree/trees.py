@@ -34,8 +34,10 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        품목을 넣고, 06의 남는 블록(Q5)을 치울 때는 품목을 몰라 item_code 를 비운다.
        두 경우 모두 top_pose 만 채우고 grasp_yaw 는 0으로 둔다 (제안, B 확인 필요).
        품목을 모르는 블록의 expected_width_mm 은 25로 둔다 (미정. 명세에 정한 곳이 없다).
-    5) 아직 없는 것 (TODO): CheckReach 에 자리(관찰 자세, 네 귀퉁이)와 NG 트레이 목표 넣기
-       (D10 4.2의 3번). cell.yaml 값이 채워지면 넣는다. 지금은 상자 대기 자리, 지그, 구멍만 넣는다.
+    5) CheckReach 목표(D10 4.2의 3번): 상자 대기 자리, 지그, 구멍에 더해, 주문이 쓰는 보관
+       자리마다 '자리 중심의 블록 윗면' 한 점과 NG 트레이 바닥 중심을 넣는다. cell.yaml 값이
+       null 인 곳은 넣지 않고 경고를 남긴다 (제안). D10이 적은 '자리 안 네 귀퉁이'와 '관찰
+       자세'는 넣지 못했다 (planner.py 머리말).
     6) 04 순서 계획이 구멍 목표를 계산할 때 cell.yaml box_jig·box_stage 와 boxes.yaml 의
        가이드 벽 높이가 null 이면 0으로 본다 (제안, 임시. config.BoxPlace.xyz_or_zero).
     7) 상자 꺼내기의 Goal: Pick(SOURCE_BOX) 은 top_pose = 대기 자리 LocateBox 의 box_pose,
@@ -44,6 +46,9 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
        null 이면 0이다 (제안).
     8) 상자 대기 자리에서 LocateBox 가 OK 인데 box_type 이 주문과 다르면 204(K2)로 본다 (제안).
     9) 주문마다 하는 전체 보기는 UNKNOWN 자리를 다시 보러 가지 않는다 (D10 7.5).
+   10) 204로 멈춘 뒤 구멍 위치를 다시 구할 때(D10 6.4의 2번)는 '주문한 구멍이 차 있으면
+       204' 검사를 하지 않는다. 이미 채운 구멍이 있기 때문이다 (제안, _jig_check).
+       다시 재는 동안의 단계 이름(TaskState.step)은 멈춘 단계 그대로 둔다 (제안).
 ==============================================================================
 """
 
@@ -67,6 +72,8 @@ from kitting_interfaces.srv import (
 )
 from kitting_task_manager import policy
 from kitting_task_manager.codes import (
+    ACTION_PICK,
+    ACTION_PLACE,
     POSE_BOX_STAGE_VIEW,
     POSE_BOX_VIEW,
     POSE_HOME,
@@ -98,7 +105,13 @@ from kitting_task_manager.order import (
     STEP_TRANSIT_CHECK,
     HoleJob,
 )
-from kitting_task_manager.planner import hole_position, order_text, plan_order
+from kitting_task_manager.planner import (
+    hole_position,
+    ng_tray_reach_point,
+    order_text,
+    plan_order,
+    slot_reach_point,
+)
 from kitting_task_manager.tree.behaviours import ActionCall, Check, ServiceCall
 
 OK = ResultCode.OK
@@ -177,7 +190,10 @@ def _place(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
         return res.code
 
     timeout = node.cfg.task.timeouts.place_s
-    return ActionCall(name, node, bb, node.ac_place, timeout, make_goal, on_result, step)
+    # 종류를 줘서, 도중에 끝났을 때 마지막 피드백 단계로 블록이 손을 떠났는지 가리게 한다
+    return ActionCall(
+        name, node, bb, node.ac_place, timeout, make_goal, on_result, step, ACTION_PLACE
+    )
 
 
 def _pick(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
@@ -199,7 +215,10 @@ def _pick(node: Any, name: str, fill: Any, step: str = "") -> ActionCall:
         return res.code
 
     timeout = node.cfg.task.timeouts.pick_s
-    return ActionCall(name, node, bb, node.ac_pick, timeout, make_goal, on_result, step)
+    # 종류를 줘서, 도중에 끝났을 때 마지막 피드백 단계로 블록을 잡았는지 가리게 한다
+    return ActionCall(
+        name, node, bb, node.ac_pick, timeout, make_goal, on_result, step, ACTION_PICK
+    )
 
 
 # ---------------- 00 자가 점검 (D10 3.3 SelfCheckTree, FR-701) ----------------
@@ -322,7 +341,8 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
 
     [순서] 1) 구멍마다 HoleJob.target 을 지그의 기준 자세(cell.yaml box_jig)와 boxes.yaml
               구멍 표로 계산하고 순서(rank)를 정한다
-           2) CheckReach 로 상자 대기 자리, 지그, 구멍 위치를 한 번에 확인한다
+           2) CheckReach 로 상자 대기 자리, 지그, 구멍 위치, 주문이 쓰는 보관 자리,
+              NG 트레이를 한 번에 확인한다 (D10 4.2의 3번)
     [주의] 상자는 phase 5 처음의 상자 꺼내기에서 꺼내고, 지그에서 잰 LocateBox 결과로
            HoleJob.target 을 바꾼다 (build_box_pick_tree).
     """
@@ -347,10 +367,8 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
         return OK
 
     def make_reach() -> Any:
-        # 목표: 상자 대기 자리의 상자를 잡는 자세, 지그에 놓는 자세, 구멍 위치 (D10 4.2의 3번).
-        # 넘기는 값은 중심 위치와 긴 축 방향이다 (D09 7.2).
-        # TODO(C): 쓰는 자리마다 관찰 자세와 자리 안 네 귀퉁이, NG 트레이 위치도 넣는다.
-        #          cell.yaml 실측값이 필요하다.
+        # 목표: 상자 대기 자리의 상자를 잡는 자세, 지그에 놓는 자세, 구멍 위치, 주문이 쓰는
+        # 보관 자리, NG 트레이 (D10 4.2의 3번). 넘기는 값은 중심 위치와 긴 축 방향이다 (D09 7.2).
         stage = cfg.box_stage.get(bb.order.box_type)
         req = CheckReach.Request()
         labels: list[str] = []
@@ -365,6 +383,36 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
             req.targets.append(job.target.pose)
             req.yaws.append(float(job.target.yaw))
             labels.append(f"구멍 {job.hole_index}")
+        # 주문이 쓰는 보관 자리마다 한 점: 자리 중심에 놓인 블록의 윗면 (제안).
+        # 아직 재지 않은(null) 자리는 넣지 못하므로 이름을 모아 경고로 남긴다.
+        # [팀원과 상의가 필요] (B) D10 4.2의 3번은 '자리 안 네 귀퉁이의 블록 위치'와 '관찰
+        # 자세(SLOT_VIEW_Sn)'를 적었다. cell.yaml 에 자리의 크기가 없어 귀퉁이를 계산할 수
+        # 없고, 관찰 자세는 관절 자세라 targets(위치, D09 7.2)로 넘길 방법이 없다
+        unmeasured: list[str] = []
+        # dict.fromkeys: 같은 자리를 여러 구멍이 써도 한 번만, 처음 나온 순서대로 남긴다
+        for slot_id in dict.fromkeys(job.slot_id for job in bb.order.holes):
+            slot = cfg.slots[slot_id]
+            product = next(p for p in cfg.products.values() if p.slot_id == slot_id)
+            point = slot_reach_point(slot.center_xy_m, slot.floor_z_m, product.stack_height_m)
+            if point is None:
+                unmeasured.append(f"자리 {slot_id}")
+                continue
+            req.targets.append(_pose_at(point))
+            req.yaws.append(float(slot.yaw_rad or 0.0))
+            labels.append(f"자리 {slot_id}")
+        # NG 트레이: 놓는 점은 바닥 중심 한 곳이다. 방향 제약이 없어 yaw 는 0 으로 둔다
+        tray = ng_tray_reach_point(cfg.ng_tray.center_xy_m, cfg.ng_tray.floor_z_m)
+        if tray is None:
+            unmeasured.append("NG 트레이")
+        else:
+            req.targets.append(_pose_at(tray))
+            req.yaws.append(0.0)
+            labels.append("NG 트레이")
+        if unmeasured:
+            node.get_logger().warn(
+                "cell.yaml 값이 null 이라 CheckReach 로 확인하지 못한 목표: "
+                + ", ".join(unmeasured)
+            )
         bb.data["reach_labels"] = labels  # 닿지 않는 목표를 창에 이름으로 보이려고 적어 둔다
         return req
 
@@ -401,11 +449,18 @@ def _locate_request(bb: Any) -> Any:
     return req
 
 
-def _jig_check(node: Any) -> list[Any]:
-    """box_place 의 뒷부분: GoPose(BOX_VIEW) → LocateBox → HoleJob.target 을 잰 값으로 바꾼다.
+def _jig_check(node: Any, *, check_occupied: bool = True, step: str = STEP_BOX_PLACE) -> list[Any]:
+    """지그 위 상자를 다시 잰다: GoPose(BOX_VIEW) → LocateBox → HoleJob.target 을 잰 값으로 바꾼다.
 
-    [주의] 종류가 주문과 다르거나, 주문한 구멍이 응답에 없거나 이미 차 있으면 204(T6)다
-           (D10 3.3 "지그에서 잰 LocateBox 결과가 틀리면 T6(204)").
+    [호출] box_place 의 뒷부분 (상자를 지그에 놓은 직후), 그리고 구멍 작업이나 06 품질검사가
+           204로 멈춘 뒤의 버튼 (build_resume_tree 의 relocate_box, D10 6.4의 2번)
+    [인자] check_occupied: 주문한 구멍이 이미 차 있으면 204로 볼지. 빈 상자를 막 놓았을 때는
+                           True, 구멍을 채우던 중에 다시 잴 때는 False (채운 구멍이 있다)
+           step: 이 묶음이 도는 동안의 단계 이름. ""이면 지금 단계 이름을 그대로 둔다
+    [주의] 종류가 주문과 다르거나, 주문한 구멍이 응답에 없거나 (check_occupied 일 때) 이미
+           차 있으면 204(T6)다 (D10 3.3 "지그에서 잰 LocateBox 결과가 틀리면 T6(204)").
+           A는 이 LocateBox 때의 상자 위치를 기억해 InspectBox 에서 상자가 움직였는지 견준다
+           (D08 5.4). 그래서 상자를 바로 놓은 뒤에는 이 묶음을 다시 돌려야 204가 풀린다.
     """
     bb = node.bb
 
@@ -414,7 +469,9 @@ def _jig_check(node: Any) -> list[Any]:
         if code == OK:
             targets = {hole.hole_index: hole for hole in res.holes}
             found = [targets.get(job.hole_index) for job in bb.order.holes]
-            if res.box_type != bb.order.box_type or any(t is None or t.occupied for t in found):
+            # 응답에 없는 구멍이 있거나, 빈 상자여야 하는데 차 있는 구멍이 있는지
+            bad_hole = any(t is None or (check_occupied and t.occupied) for t in found)
+            if res.box_type != bb.order.box_type or bad_hole:
                 code = int(ResultCode.BOX_PROBLEM)
             else:
                 for job, target in zip(bb.order.holes, found, strict=True):
@@ -425,7 +482,7 @@ def _jig_check(node: Any) -> list[Any]:
 
     timeout = node.cfg.task.timeouts.vision_s
     return [
-        go_pose(node, POSE_BOX_VIEW, step=STEP_BOX_PLACE),
+        go_pose(node, POSE_BOX_VIEW, step=step),
         ServiceCall(
             "LocateBox(지그)",
             node,
@@ -434,7 +491,7 @@ def _jig_check(node: Any) -> list[Any]:
             timeout,
             lambda: _locate_request(bb),
             on_locate,
-            step=STEP_BOX_PLACE,
+            step=step,
         ),
     ]
 
@@ -1002,17 +1059,24 @@ def build_clear_extra_tree(node: Any, poses: Sequence[Any]) -> py_trees.composit
 
 # ---------------- 정지 뒤 재개와 마무리 (D10 6.3, 6.4) ----------------
 def build_resume_tree(
-    node: Any, *, to_ng_tray: bool = False, go_home: bool = False
+    node: Any, *, to_ng_tray: bool = False, go_home: bool = False, relocate_box: bool = False
 ) -> py_trees.composites.Sequence:
-    """정지 뒤 첫 동작 묶음: SAFE_LIFT → (든 블록을 NG 트레이에) → (HOME).
+    """정지 뒤 첫 동작 묶음: SAFE_LIFT → (든 블록을 NG 트레이에) → (상자 다시 재기) → (HOME).
 
     [!] 정지 뒤 첫 동작은 버튼과 관계없이 항상 SAFE_LIFT 다 (FR-507, 11/18 확정).
     [인자] to_ng_tray: 블록을 들고 있어 NG 트레이에 놓아야 하는지 (NEXT, ABORT, MANUAL_DONE)
            go_home: 끝에 HOME 으로 갈지 (ABORT)
+           relocate_box: 204(상자가 어긋남)로 멈춘 뒤 상자를 계속 쓰는 버튼인지
+                         (policy.needs_box_relocate). True 면 GoPose(BOX_VIEW) 와 LocateBox 로
+                         HoleJob.target 을 다시 구한다 (D10 6.4의 2번). 관리자가 상자를 바로
+                         놓은 뒤 누른다
     """
     children: list[Any] = [go_pose(node, POSE_SAFE_LIFT)]
     if to_ng_tray:
         children.append(place_ng_tray(node))
+    if relocate_box:
+        # 구멍을 채우던 중이라 찬 구멍이 있다. 단계 이름은 멈춘 단계 그대로 둔다
+        children += _jig_check(node, check_occupied=False, step="")
     if go_home:
         children.append(go_pose(node, POSE_HOME))
     return _seq("Resume", children)

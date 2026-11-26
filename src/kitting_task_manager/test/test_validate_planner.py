@@ -8,9 +8,17 @@ test_validate_planner.py
 ==============================================================================
 """
 
+import pytest
+
 from kitting_task_manager.codes import ResultCode
 from kitting_task_manager.order import HOLE_DONE, HOLE_SKIPPED
-from kitting_task_manager.planner import order_text, plan_order, remaining_jobs
+from kitting_task_manager.planner import (
+    ng_tray_reach_point,
+    order_text,
+    plan_order,
+    remaining_jobs,
+    slot_reach_point,
+)
 from kitting_task_manager.validate import validate_order
 
 #: D10 4.1 표의 PREMIUM 주문 예 (구멍 번호, 품목)
@@ -142,3 +150,23 @@ def test_hole_position_from_jig_pose():
     assert hole_position((0.40, 0.10, 0.05), math.pi / 2, (0.076, 0.0)) == pytest.approx(
         (0.40, 0.176, 0.05)
     )
+
+
+def test_slot_reach_point_is_top_of_a_block_at_slot_centre():
+    """CheckReach 에 넘길 자리의 위치: 자리 중심에 놓인 블록의 윗면 (D10 4.2의 3번)."""
+    assert slot_reach_point((0.30, 0.10), 0.02, 0.025) == pytest.approx((0.30, 0.10, 0.045))
+
+
+@pytest.mark.parametrize(
+    "center, floor",
+    [((None, 0.10), 0.02), ((0.30, None), 0.02), ((0.30, 0.10), None)],
+)
+def test_slot_reach_point_is_none_until_the_slot_is_measured(center, floor):
+    """cell.yaml 값이 하나라도 null 이면 그 자리는 목표에 넣지 않는다."""
+    assert slot_reach_point(center, floor, 0.025) is None
+
+
+def test_ng_tray_reach_point():
+    """NG 트레이는 바닥 중심 한 점이다. 아직 재지 않았으면 넣지 않는다."""
+    assert ng_tray_reach_point((0.5, -0.2), 0.01) == pytest.approx((0.5, -0.2, 0.01))
+    assert ng_tray_reach_point((None, None), None) is None

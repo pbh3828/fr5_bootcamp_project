@@ -148,6 +148,25 @@ class GripStateValue(IntEnum):
     UNKNOWN = 3  # 간격 값을 믿을 수 없음 (gripper.yaml verified = false)
 
 
+# ---------------- 액션 피드백의 단계 (D07 7절) ----------------
+# B는 Pick·Place 를 실행하는 동안 지금 단계를 피드백의 stage 로 알려 준다.
+#   Pick : "approach", "descend", "close", "lift"
+#   Place: "transit", "above_target", "descend", "release", "retreat"
+# C는 액션이 도중에 끝났을 때 마지막으로 받은 단계로 블록이 손에 있는지 가린다
+# (policy.holding_by_progress). 아래 묶음에 없는 단계(close, release)와 모르는 이름은
+# '알 수 없음'으로 다룬다.
+#: 블록을 집는 액션 (Pick 의 SOURCE_SLOT, SOURCE_HOLE, SOURCE_POSE). 상자 집기는 넣지 않는다
+ACTION_PICK = "pick"
+#: 블록을 놓는 액션 (Place 의 TARGET_HOLE, TARGET_NG_TRAY, TARGET_SHELF_SLOT)
+ACTION_PLACE = "place"
+#: Pick: 그리퍼를 닫기 전의 단계. 여기서 멈췄으면 블록은 손에 없다
+PICK_STAGES_BEFORE_GRASP = ("approach", "descend")
+#: Pick: 그리퍼를 닫은 뒤의 단계. 여기서 멈췄으면 블록이 손에 있다고 본다
+PICK_STAGES_AFTER_GRASP = ("lift",)
+#: Place: 그리퍼를 연 뒤의 단계. 여기서 멈췄으면 블록은 이미 목표에 놓였다
+PLACE_STAGES_AFTER_RELEASE = ("retreat",)
+
+
 # ---------------- 주문 결과 (D07 5.2, msg/OrderReport.msg) ----------------
 class ReportResult(IntEnum):
     """OrderReport.result 값. 고르는 규칙은 report.py (D10 8.1)."""

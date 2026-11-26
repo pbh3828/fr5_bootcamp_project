@@ -16,7 +16,8 @@ cell_state.py
     2) D06 표에 없는 전이를 EXTRA_TRANSITIONS 에 따로 둔다 (모두 제안):
        재고 스캔 중 정지(D10 6.1), 그 뒤 RETRY, 그 뒤 ABORT,
        주문 중단 동작(SAFE_LIFT, NG 트레이, HOME)이 실패했을 때 ABORTED 에서 다시 정지,
-       주문 완료 뒤 HOME 복귀가 멈췄을 때 DONE 에서 정지와 그 뒤 RETRY 로 DONE 복귀.
+       주문 완료 뒤 HOME 복귀가 멈췄을 때 DONE 에서 정지와 그 뒤 RETRY 로 DONE 복귀,
+       보충 대기 중 정지(HOME 이동 실패, 화면 E-STOP, 로봇 오류)와 그 뒤 RETRY 로 보충 대기 복귀.
 ==============================================================================
 """
 
@@ -55,6 +56,7 @@ class Event(Enum):
     SCAN_RETRY = auto()  # 재고 스캔·자가 점검 정지 뒤 '재시도'
     SCAN_ABORT = auto()  # 재고 스캔 정지 뒤 '주문 중단' (= IDLE로 돌아감)
     FINISH_RETRY = auto()  # 주문 완료 뒤 HOME 복귀가 멈춘 뒤 '재시도' (= DONE 으로 돌아감)
+    RESTOCK_RETRY = auto()  # 보충 대기 중 정지 뒤 '재시도' (= 보충 대기로 돌아감)
 
 
 S = TaskStateValue  # 아래 표를 짧게 쓰기 위한 별명
@@ -104,6 +106,14 @@ EXTRA_TRANSITIONS: dict[tuple[int, Event], int] = {
     (S.DONE, Event.HALT): S.WAITING_OPERATOR,
     (S.DONE, Event.SOFT_ESTOP): S.WAITING_OPERATOR,
     (S.WAITING_OPERATOR, Event.FINISH_RETRY): S.DONE,
+    # 보충 대기 중에 HOME 이동이 실패하거나, 화면 E-STOP·로봇 오류·연결 끊김이 생겼을 때:
+    # 버튼 창을 연다. D07 6.3은 화면 E-STOP 을 '어느 화면에서든 … C는 WAITING_OPERATOR 로'라고
+    # 적었지만 D06 전이 16에는 WAITING_RESTOCK 이 없다. 이 전이가 없으면 화면에는 보충 창이
+    # 떠 있는데 로봇은 HOME 이 아닌 곳에 멈춰 있게 된다.
+    # 창의 버튼은 재시도와 주문 중단이다. 재시도는 보충 대기로 돌아가 HOME 으로 다시 물러난다
+    (S.WAITING_RESTOCK, Event.HALT): S.WAITING_OPERATOR,
+    (S.WAITING_RESTOCK, Event.SOFT_ESTOP): S.WAITING_OPERATOR,
+    (S.WAITING_OPERATOR, Event.RESTOCK_RETRY): S.WAITING_RESTOCK,
 }
 
 

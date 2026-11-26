@@ -19,6 +19,8 @@ node.py 의 흐름(주문 → 정지 → 버튼 → 보고서)을 가짜 셀에 
 
 import os
 import shutil
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -29,7 +31,7 @@ try:
     import py_trees  # noqa: F401  (노드를 만들 수 있는지 확인만 한다)
     import rclpy
     from py_trees.common import Status
-    from ros_fakes import Deferred, NodeRig
+    from ros_fakes import BASIC_ITEMS, Deferred, NodeRig
 
     from kitting_interfaces import action, msg, srv
     from kitting_task_manager.tree.behaviours import ActionCall, Blackboard
@@ -323,10 +325,42 @@ def test_plan_halt_when_a_target_is_unreachable(rig):
     assert "지그: IK_FAIL" in prompt.text
     assert len(rig.cell.goals) == before  # 로봇은 움직이지 않았다
     # CheckReach 에 넘긴 목표: 상자 대기 자리, 지그, 구멍 9개 (D10 4.2)
+    # 보관 자리와 NG 트레이는 cell.yaml 값이 null 이라 넣지 않았다
     assert len(rig.cell.reach_requests[-1].targets) == 2 + 9
     rig.cell.unreachable = {}
     rig.press("RETRY")
     assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_plan_checks_reach_of_used_slots_and_ng_tray_when_measured(rig):
+    """cell.yaml 에 자리와 NG 트레이 값이 있으면 CheckReach 목표에 넣는다 (D10 4.2의 3번).
+
+    주문이 쓰는 자리마다 한 점(자리 중심의 블록 윗면)이고, 같은 자리는 한 번만 넣는다.
+    """
+    cfg = rig.node.cfg
+    for number, slot_id in enumerate(sorted(cfg.slots)):
+        cfg.slots[slot_id] = replace(
+            cfg.slots[slot_id], center_xy_m=(0.3, 0.05 * number), floor_z_m=0.02, yaw_rad=0.0
+        )
+    # frozen dataclass 라 object.__setattr__ 로 바꾼다 (시험에서만)
+    tray = replace(cfg.ng_tray, center_xy_m=(0.5, -0.2), floor_z_m=0.01)
+    object.__setattr__(cfg, "ng_tray", tray)
+    used = list(dict.fromkeys(cfg.products[item].slot_id for _, item in BASIC_ITEMS))
+    rig.cell.unreachable = {2 + 9: "COLLISION"}  # 구멍 다음의 첫 목표 = 첫 자리
+
+    rig.submit()
+    prompt = rig.wait_prompt()
+
+    request = rig.cell.reach_requests[-1]
+    assert len(request.targets) == 2 + 9 + len(used) + 1
+    assert rig.node.bb.data["reach_labels"][-(len(used) + 1) :] == [
+        *(f"자리 {slot_id}" for slot_id in used),
+        "NG 트레이",
+    ]
+    assert prompt.code == 208 and f"자리 {used[0]}: COLLISION" in prompt.text
+    # 자리의 목표 높이는 바닥 + 그 품목의 블록 높이다
+    first = cfg.products[BASIC_ITEMS[0][1]]
+    assert request.targets[2 + 9].position.z == pytest.approx(0.02 + first.stack_height_m)
 
 
 def test_after_reset_in_hole_offers_retry_next_abort(rig):
@@ -651,7 +685,7 @@ def test_action_stopped_before_goal_accepted_is_cancelled_on_accept(ros):
     client = type(
         "Client",
         (),
-        {"server_is_ready": lambda self: True, "send_goal_async": lambda s, g: pending},
+        {"server_is_ready": lambda self: True, "send_goal_async": lambda s, g, **kw: pending},
     )()
     clock = type("Clock", (), {"now": lambda self: type("T", (), {"nanoseconds": 0})()})()
     node = type("N", (), {"get_clock": lambda self: clock})()
@@ -686,7 +720,7 @@ def test_action_already_finished_is_not_cancelled_when_tree_stops(ros):
     client = type(
         "Client",
         (),
-        {"server_is_ready": lambda self: True, "send_goal_async": lambda s, g: _done(handle)},
+        {"server_is_ready": lambda self: True, "send_goal_async": lambda s, g, **kw: _done(handle)},
     )()
     clock = type("Clock", (), {"now": lambda self: type("T", (), {"nanoseconds": 0})()})()
     node = type("N", (), {"get_clock": lambda self: clock})()
@@ -747,6 +781,118 @@ def test_restock_done_is_not_recorded_as_operator_action(rig):
 
     assert report.result == msg.OrderReport.COMPLETE
     assert _actions(report) == []
+
+
+# ---------------- 보충 대기 중의 정지 (제안, D06 전이표에 없음) ----------------
+def _wait_for_restock(rig):
+    """구멍 3(1x1_yellow, 자리 S1)의 자리가 비어 보충 창이 뜬 상태로 만든다 (HOME 으로 가는 중)."""
+    rig.cell.counts["S1"] = 0
+    rig.submit()
+    assert rig.wait_prompt().allowed == ("RESTOCK_DONE", "ABORT")
+    assert rig.state == S.WAITING_RESTOCK
+
+
+def test_home_move_failure_in_restock_wait_opens_a_halt_window(rig):
+    """보충 대기에 들어가며 한 HOME 이동이 실패하면 재시도·주문 중단 창을 연다.
+
+    재시도는 SAFE_LIFT → HOME 뒤 보충 창으로 돌아간다. 그 뒤 보충 완료로 주문을 이어 간다.
+    """
+    rig.cell.fail_pose["HOME"] = [208]
+    _wait_for_restock(rig)
+    assert rig.run_until(lambda: rig.state == S.WAITING_OPERATOR)
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.allowed) == (208, ("RETRY", "ABORT"))
+    assert "HOME 으로 물러나지 못했습니다" in prompt.text
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    assert rig.state == S.WAITING_RESTOCK
+    assert rig.wait_prompt().allowed == ("RESTOCK_DONE", "ABORT")  # 보충 창이 다시 열렸다
+    rig.settle()
+    assert rig.cell.goal_names()[before:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
+
+    rig.cell.counts["S1"] = 4  # 관리자가 채웠다
+    rig.press("RESTOCK_DONE")
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_estop_during_home_move_in_restock_wait_shows_reset_then_retry_abort(rig):
+    """보충 대기의 HOME 이동 중 화면 E-STOP: 정지 해제 창 → 해제 뒤 재시도·주문 중단 창.
+
+    주문 중단은 SAFE_LIFT → HOME 을 한 뒤 보고서를 낸다. 로봇이 멈춘 자리에서 끝내지 않는다.
+    """
+    _wait_for_restock(rig)
+    assert rig.run_until(lambda: rig.cell.busy is not None)  # HOME 으로 가는 중이다
+    rig.cell.soft_estop()
+    assert rig.run_until(lambda: rig.prompt is not None and rig.prompt.allowed == ("RESET",))
+    assert rig.state == S.WAITING_OPERATOR
+
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY", "ABORT")
+    before = len(rig.cell.goals)
+
+    rig.press("ABORT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert rig.cell.goal_names()[before:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
+
+
+def test_estop_while_waiting_at_home_for_restock_shows_reset(rig):
+    """HOME 에서 보충을 기다리는 동안(로봇은 멈춰 있음)의 화면 E-STOP 도 정지 해제 창을 연다."""
+    _wait_for_restock(rig)
+    rig.settle()  # HOME 에 닿았다
+    assert rig.cell.busy is None and rig.state == S.WAITING_RESTOCK
+
+    rig.cell.soft_estop()
+    rig.tick()
+
+    assert rig.state == S.WAITING_OPERATOR and rig.prompt.allowed == ("RESET",)
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY", "ABORT")
+    rig.press("RETRY")
+    assert rig.state == S.WAITING_RESTOCK
+    rig.cell.counts["S1"] = 4
+    rig.wait_prompt()
+    rig.press("RESTOCK_DONE")
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_home_move_failure_after_restock_done_opens_the_hole_halt_window(rig):
+    """HOME 으로 가는 중에 [보충 완료]를 눌렀는데 그 이동이 실패하면 구멍 작업의 정지 창이 뜬다."""
+    rig.cell.fail_pose["HOME"] = [208]
+    rig.cell.action_ticks = 6  # 이동이 끝나기 전에 버튼을 누를 수 있게 늘린다
+    _wait_for_restock(rig)
+    rig.cell.counts["S1"] = 4
+    rig.press("RESTOCK_DONE")
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.allowed) == (208, ("RETRY", "NEXT", "MANUAL_DONE", "ABORT"))
+    rig.press("RETRY")
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_home_move_failure_after_abort_in_restock_wait_opens_abort_only_window(rig):
+    """HOME 으로 가는 중에 [주문 중단]을 눌렀는데 그 이동이 실패하면 주문 중단 하나인 창이 뜬다.
+
+    보고서는 로봇이 HOME 에 닿은 뒤에 나간다.
+    """
+    rig.cell.fail_pose["HOME"] = [208]
+    rig.cell.action_ticks = 6
+    _wait_for_restock(rig)
+    reports = len(rig.reports.messages)
+    rig.press("ABORT")
+    prompt = rig.wait_prompt()
+
+    assert (prompt.code, prompt.allowed) == (208, ("ABORT",))
+    assert len(rig.reports.messages) == reports  # 아직 보고서를 내지 않았다
+    before = len(rig.cell.goals)
+    rig.press("ABORT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert rig.cell.goal_names()[before:] == ["go_pose:SAFE_LIFT", "go_pose:HOME"]
 
 
 def test_scan_uses_vision_count_and_warns_when_block_is_outside_the_slot(rig):
@@ -944,6 +1090,813 @@ def test_retry_after_reinsert_attempts_used_up_stops_again_if_it_still_drops(rig
 
     assert prompt.code == 109 and rig.node.bb.job.attempt == 4
     assert len(_pose_picks(rig)) == 3
+
+
+# ---------------- 구멍에 놓은 뒤의 확인을 마치지 못하고 멈췄을 때의 RETRY ----------------
+def _slot_picks(rig, slot_id):
+    """그 자리에서 블록을 집은 Goal 목록 (Pick SOURCE_SLOT)."""
+    return [
+        goal
+        for name, goal, _ in rig.cell.goals
+        if name == "pick"
+        and goal.source_type == action.Pick.Goal.SOURCE_SLOT
+        and goal.slot_id == slot_id
+    ]
+
+
+def _hole_picks(rig, hole_index):
+    """그 구멍에서 블록을 다시 뺀 Goal 목록 (Pick SOURCE_HOLE)."""
+    return [
+        goal
+        for name, goal, _ in rig.cell.goals
+        if name == "pick"
+        and goal.source_type == action.Pick.Goal.SOURCE_HOLE
+        and goal.hole_index == hole_index
+    ]
+
+
+def _hole_places(rig, hole_index):
+    """그 구멍에 블록을 놓은 Goal 목록 (Place TARGET_HOLE)."""
+    return [
+        goal
+        for name, goal, _ in rig.cell.goals
+        if name == "place"
+        and goal.target_type == action.Place.Goal.TARGET_HOLE
+        and goal.hole_index == hole_index
+    ]
+
+
+def _at_post_insert_move(rig, hole_index):
+    """그 구멍에 블록을 놓고 BOX_VIEW 로 가는 중인지 (끼운 직후 확인의 이동)."""
+    job = rig.node.bb.job
+    return (
+        job is not None
+        and job.hole_index == hole_index
+        and rig.node.bb.step == "post_insert_check"
+        and rig.cell.busy is not None
+    )
+
+
+def test_retry_after_estop_on_the_way_to_post_insert_check_does_not_pick_again(rig):
+    """블록을 놓고 확인하러 가다 화면 E-STOP → 정지 해제 → RETRY: 그 구멍의 확인부터 다시 한다.
+
+    손은 비어 있지만 블록은 구멍에 있다. 자리 관찰부터 다시 하면 한 구멍에 블록을 둘 넣는다.
+    """
+    rig.submit()
+    _estop_when(rig, lambda: _at_post_insert_move(rig, 1))
+    slot_id = rig.node.bb.job.slot_id
+    assert not rig.node.bb.order.holding  # 놓은 뒤라 손은 비어 있다
+    stock_at_stop = rig.cell.counts[slot_id]
+
+    rig.press("RESET")
+    rig.wait_prompt()
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, slot_id)) == 1  # 자리에서 한 번만 집었다
+    assert len(_hole_places(rig, 1)) == 1  # 구멍에도 한 번만 놓았다
+    assert rig.cell.counts[slot_id] == stock_at_stop  # 블록이 더 줄지 않았다
+    # 다시 한 확인은 시도 수에 세지 않는다: 구멍 1 의 기록은 모두 시도 1번이다
+    assert {a.attempt for a in report.attempts if a.hole_index == 1} == {1}
+
+
+def test_retry_after_move_failure_at_post_insert_check_rechecks_the_hole(rig):
+    """끼운 직후 확인의 BOX_VIEW 이동이 208로 실패 → RETRY: 블록을 또 집지 않고 확인만 다시 한다."""
+    rig.submit()
+    assert rig.run_until(lambda: rig.node.bb.step == "place" and rig.cell.busy is not None)
+    slot_id = rig.node.bb.job.slot_id
+    rig.cell.fail_pose["BOX_VIEW"] = [208]  # 놓은 뒤의 BOX_VIEW 이동 한 번이 실패한다
+    prompt = rig.wait_prompt()
+    assert prompt.code == 208 and rig.node.bb.step == "post_insert_check"
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, slot_id)) == 1 and len(_hole_places(rig, 0)) == 1
+
+
+def test_recheck_after_retry_follows_the_rule_of_the_verdict_it_finds(rig):
+    """다시 한 확인이 불합격(덜 끼움)이면 그 코드의 규칙대로 고친다: 구멍에서 빼서 다시 끼운다.
+
+    RETRY 가 준 한 번은 확인이 아니라 이 고치는 동작에 쓰인다.
+    """
+    rig.submit()
+    assert rig.run_until(lambda: rig.node.bb.step == "place" and rig.cell.busy is not None)
+    slot_id = rig.node.bb.job.slot_id
+    rig.cell.fail_pose["BOX_VIEW"] = [208]
+    rig.wait_prompt()
+    # RETRY 뒤의 확인에서 구멍 0 이 덜 끼워진 것으로 나온다
+    rig.cell.verdicts[0] = [msg.HoleInspection.VERDICT_NOT_SEATED]
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_hole_picks(rig, 0)) == 1  # 구멍에서 한 번 빼서
+    assert len(_hole_places(rig, 0)) == 2  # 다시 끼웠다
+    assert len(_slot_picks(rig, slot_id)) == 1  # 자리에서 새로 집지는 않았다
+    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 2
+
+
+def test_retry_after_manual_check_could_not_finish_checks_again_without_picking(rig):
+    """'확인 후 계속' 뒤 확인하러 가다 이동이 실패 → RETRY: 손으로 끼운 구멍의 확인을 다시 한다."""
+    rig.cell.fail["place"] = [203]  # 구멍 0: 구멍 위에서 블록이 손에 없다 (T5)
+    rig.submit()
+    assert rig.wait_prompt().code == 203
+    slot_id = rig.node.bb.job.slot_id
+    # 관리자가 구멍 0 을 손으로 끼운 뒤 '확인 후 계속'을 누른다. 확인하러 가는 이동이 실패한다
+    rig.cell.holes[0] = rig.node.bb.job.item_code
+    rig.cell.fail_pose["BOX_VIEW"] = [208]
+    rig.press("MANUAL_DONE")
+    prompt = rig.wait_prompt()
+    assert prompt.code == 208 and rig.node.bb.step == "manual_check"
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE and list(report.manual_holes) == [0]
+    assert len(_slot_picks(rig, slot_id)) == 1  # 처음 한 번뿐이다. 다시 집지 않았다
+    assert len(_hole_places(rig, 0)) == 1
+
+
+# ---------------- 구멍 작업 중 204(상자가 어긋남) 뒤의 RETRY (D10 6.4의 2번) ----------------
+def _halt_with_box_shifted_after_first_place(rig):
+    """구멍 0 에 블록을 놓은 뒤의 확인에서 InspectBox 가 204(상자가 어긋남)를 돌려줘 멈춘다."""
+    rig.cell.fail["inspect_box"] = [204]
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert (prompt.code, prompt.case_id) == (204, "T6")
+    assert rig.node.bb.step == "post_insert_check"
+    return rig.node.bb.job.slot_id
+
+
+def test_retry_after_box_problem_locates_the_box_again_then_rechecks(rig):
+    """204 뒤 RETRY: SAFE_LIFT → BOX_VIEW 에서 LocateBox 로 구멍 위치를 다시 구한 뒤 확인을 잇는다.
+
+    이때 구멍 0 은 이미 차 있다. 채우던 중에 다시 잴 때는 찬 구멍을 204로 보지 않는다.
+    """
+    slot_id = _halt_with_box_shifted_after_first_place(rig)
+    located = len(rig.node.cl_locate_box.requests)
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(rig.node.cl_locate_box.requests) == located + 1  # 상자를 한 번 다시 쟀다
+    # SAFE_LIFT → BOX_VIEW (상자 다시 재기) → BOX_VIEW (끼운 직후 확인 다시)
+    assert rig.cell.goal_names()[before : before + 3] == [
+        "go_pose:SAFE_LIFT",
+        "go_pose:BOX_VIEW",
+        "go_pose:BOX_VIEW",
+    ]
+    assert len(_slot_picks(rig, slot_id)) == 1 and len(_hole_places(rig, 0)) == 1
+
+
+def test_retry_after_box_problem_stops_again_if_the_box_is_still_wrong(rig):
+    """다시 잰 결과도 204면(상자를 아직 바로 놓지 않음) 다시 멈추고, 다음 RETRY 에서 또 잰다."""
+    _halt_with_box_shifted_after_first_place(rig)
+    rig.cell.fail["locate_box"] = [204]
+
+    rig.press("RETRY")
+    prompt = rig.wait_prompt()
+    assert prompt.code == 204 and rig.node._halt_code == 204
+
+    located = len(rig.node.cl_locate_box.requests)
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(rig.node.cl_locate_box.requests) == located + 1
+
+
+def test_next_after_box_problem_locates_the_box_again(rig):
+    """204 뒤 NEXT: 다음 구멍도 같은 상자에 끼우므로 구멍 위치를 다시 구한 뒤 넘어간다."""
+    _halt_with_box_shifted_after_first_place(rig)
+    located = len(rig.node.cl_locate_box.requests)
+    before = len(rig.cell.goals)
+
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.PARTIAL and list(report.skipped_holes) == [0]
+    assert len(rig.node.cl_locate_box.requests) == located + 1
+    assert rig.cell.goal_names()[before : before + 2] == ["go_pose:SAFE_LIFT", "go_pose:BOX_VIEW"]
+
+
+def test_manual_done_after_box_problem_locates_the_box_again(rig):
+    """204 뒤 '확인 후 계속': 그 구멍을 확인하기 전에 구멍 위치를 다시 구한다."""
+    _halt_with_box_shifted_after_first_place(rig)
+    located = len(rig.node.cl_locate_box.requests)
+
+    rig.press("MANUAL_DONE")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE and list(report.manual_holes) == [0]
+    assert len(rig.node.cl_locate_box.requests) == located + 1
+
+
+def test_abort_after_box_problem_does_not_locate_the_box_again(rig):
+    """204 뒤 주문 중단은 상자를 더 보지 않으므로 다시 재지 않는다."""
+    _halt_with_box_shifted_after_first_place(rig)
+    located = len(rig.node.cl_locate_box.requests)
+
+    rig.press("ABORT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert len(rig.node.cl_locate_box.requests) == located
+
+
+def _halt_with_box_shifted_at_final_inspection(rig):
+    """구멍을 모두 끼운 뒤 06 품질검사의 InspectBox 가 204(Q6)를 돌려줘 멈춘다."""
+    rig.submit()
+    assert rig.run_until(lambda: rig.node.bb.step == "inspect" and rig.cell.busy is not None)
+    rig.cell.fail["inspect_box"] = [204]
+    prompt = rig.wait_prompt()
+    assert (prompt.code, prompt.case_id) == (204, "Q6")
+
+
+def test_retry_after_box_problem_at_final_inspection_locates_the_box_again(rig):
+    """06 검사가 204(Q6)로 멈춘 뒤 RETRY: 구멍 위치를 다시 구하고 검사를 다시 한다.
+
+    구멍이 모두 차 있어도 다시 잴 때는 찬 구멍을 204로 보지 않는다.
+    """
+    _halt_with_box_shifted_at_final_inspection(rig)
+    located = len(rig.node.cl_locate_box.requests)
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(rig.node.cl_locate_box.requests) == located + 1
+    # SAFE_LIFT → BOX_VIEW (상자 다시 재기) → BOX_VIEW (검사 다시)
+    assert rig.cell.goal_names()[before : before + 3] == [
+        "go_pose:SAFE_LIFT",
+        "go_pose:BOX_VIEW",
+        "go_pose:BOX_VIEW",
+    ]
+
+
+def test_manual_done_after_box_problem_at_final_inspection_locates_the_box_again(rig):
+    """06 검사가 204(Q6)로 멈춘 뒤 '확인 후 계속'도 다시 검사하기 전에 구멍 위치를 다시 구한다."""
+    _halt_with_box_shifted_at_final_inspection(rig)
+    located = len(rig.node.cl_locate_box.requests)
+
+    rig.press("MANUAL_DONE")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(rig.node.cl_locate_box.requests) == located + 1
+
+
+def test_retry_after_other_halt_does_not_locate_the_box_again(rig):
+    """204가 아닌 정지 뒤의 RETRY 는 상자를 다시 재지 않는다."""
+    rig.submit()
+    assert rig.run_until(lambda: rig.node.bb.step == "place" and rig.cell.busy is not None)
+    rig.cell.fail_pose["BOX_VIEW"] = [208]
+    assert rig.wait_prompt().code == 208
+    located = len(rig.node.cl_locate_box.requests)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(rig.node.cl_locate_box.requests) == located
+
+
+# ---------------- 관리자 RETRY 는 한 번만 더 준다 (D06 5.1) ----------------
+def test_operator_retry_gives_one_attempt_even_when_attempts_remain(rig):
+    """시도가 남은 채 2xx 로 멈춘 구멍도 RETRY 뒤에는 한 번만 더 한다. 실패하면 바로 버튼 창이다.
+
+    구멍 0 이 시도 1에서 이동 실패(208)로 멈춘다. RETRY 뒤의 시도 2가 덜 끼워짐(107)으로
+    실패하면, 남은 자동 재시도(시도 3)를 하지 않고 창을 다시 연다.
+    """
+    rig.cell.fail_pose["TRANSIT"] = [208]
+    rig.cell.verdicts[0] = [msg.HoleInspection.VERDICT_NOT_SEATED]
+    rig.submit()
+    assert rig.wait_prompt().code == 208 and rig.node.bb.job.attempt == 1
+
+    rig.press("RETRY")
+    prompt = rig.wait_prompt()
+
+    assert prompt.code == 107
+    assert rig.node.bb.job.attempt == 2  # 시도 3을 자동으로 하지 않았다
+    assert len(_hole_picks(rig, 0)) == 0  # 구멍에서 빼서 다시 끼우는 재시도도 하지 않았다
+
+    # 한 번 더 누르면 다시 한 번을 받는다: 구멍에서 빼서 다시 끼운다 (시도 3)
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_hole_picks(rig, 0)) == 1
+    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 3
+
+
+# ---------------- 재개의 첫 동작(SAFE_LIFT)에서 다시 멈췄을 때 ----------------
+def _halt_with_not_seated_attempts_used_up(rig):
+    """구멍 0 이 세 번 모두 덜 끼워져(107) 시도를 다 쓰고 멈춘 상태로 만든다."""
+    rig.cell.verdicts[0] = [msg.HoleInspection.VERDICT_NOT_SEATED] * 3
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert prompt.code == 107 and rig.node.bb.job.attempt == 3
+    return rig.node.bb.job.slot_id
+
+
+def test_safe_lift_failure_keeps_the_first_cause_for_the_next_retry(rig):
+    """RETRY 의 SAFE_LIFT 가 실패해 다시 멈춰도, 다음 RETRY 는 처음 정지(107) 기준으로 한다.
+
+    창에는 새 원인(208)을 보이지만, 다시 시작할 곳은 처음 원인으로 정한다: 구멍에서 빼서
+    다시 끼운다. 자리 관찰부터 하면 덜 끼워진 블록이 든 구멍에 블록을 또 넣는다.
+    """
+    slot_id = _halt_with_not_seated_attempts_used_up(rig)
+    picks_before = len(_slot_picks(rig, slot_id))
+    rig.cell.fail_pose["SAFE_LIFT"] = [208]
+
+    rig.press("RETRY")
+    prompt = rig.wait_prompt()
+    assert prompt.code == 208  # 창은 SAFE_LIFT 실패를 보인다
+    assert (rig.node._halt_code, rig.node._halt_step) == (107, "post_insert_check")
+    assert rig.node.bb.job.retry_limit is None  # SAFE_LIFT 를 마치지 못했으니 아직 주지 않았다
+
+    hole_picks_before = len(_hole_picks(rig, 0))
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_hole_picks(rig, 0)) == hole_picks_before + 1  # 구멍에서 빼서 다시 끼웠다
+    assert len(_slot_picks(rig, slot_id)) == picks_before  # 자리에서 새로 집지 않았다
+    # RETRY 를 두 번 눌렀지만 더해진 시도는 한 번이다: 3 + 1
+    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 4
+
+
+def test_estop_during_safe_lift_keeps_the_first_cause(rig):
+    """RETRY 의 SAFE_LIFT 중에 화면 E-STOP 이 걸려도 처음 정지의 원인(107)은 그대로다."""
+    slot_id = _halt_with_not_seated_attempts_used_up(rig)
+    picks_before = len(_slot_picks(rig, slot_id))
+
+    rig.press("RETRY")
+    _estop_when(rig, lambda: rig.node._stage == "resume" and rig.cell.busy is not None)
+    assert (rig.node._halt_code, rig.node._halt_step) == (107, "post_insert_check")
+
+    rig.press("RESET")
+    rig.wait_prompt()
+    hole_picks_before = len(_hole_picks(rig, 0))
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_hole_picks(rig, 0)) == hole_picks_before + 1
+    assert len(_slot_picks(rig, slot_id)) == picks_before
+
+
+def test_failure_after_safe_lift_uses_the_new_cause(rig):
+    """SAFE_LIFT 는 마치고 그 뒤 동작(NG 트레이 놓기)에서 멈추면 새 원인으로 바꾼다.
+
+    든 블록의 상태가 처음 정지 때와 달라졌을 수 있어 처음 원인의 규칙을 그대로 쓸 수 없다.
+    """
+    _halt_with_two_blocks_gone(rig)  # 203, 블록을 든 채 멈춤
+    assert rig.node._halt_code == 203 and rig.node.bb.order.holding
+    rig.cell.fail["place"] = [208]  # NEXT 의 NG 트레이 놓기가 실패한다
+
+    rig.press("NEXT")
+    prompt = rig.wait_prompt()
+
+    assert prompt.code == 208
+    names = rig.cell.goal_names()
+    assert names[-2:] == ["go_pose:SAFE_LIFT", "place"]  # SAFE_LIFT 는 끝났고 놓기에서 멈췄다
+    assert rig.node._halt_code == 208
+
+
+# ---------------- 버튼 처리 전의 GetGripState 로 든 상태 맞추기 (D10 6.3) ----------------
+def _estop_during_pick(rig, hole_index, *, grasped):
+    """그 구멍의 블록을 집는 동작(Pick) 중에 화면 E-STOP 이 걸린 상태로 만든다.
+
+    Pick 은 210으로 끝나 노드는 블록을 집었는지 알 수 없다. 그래서 들고 있다고 본다.
+    [인자] grasped: True 면 그리퍼가 이미 닫혀 블록이 손에 있다 (집어 올리는 중에 멈춤).
+                    False 면 블록은 자리에 그대로다 (내려가는 중에 멈춤).
+                    가짜 셀의 손과 자리 개수를 그렇게 맞춘다
+    [반환] 그 블록의 자리 번호
+    """
+    rig.submit()
+    _estop_when(
+        rig,
+        lambda: (
+            rig.node.bb.job is not None
+            and rig.node.bb.job.hole_index == hole_index
+            and rig.node.bb.step == "pick"
+            and rig.cell.busy is not None
+        ),
+    )
+    job = rig.node.bb.job
+    if grasped:
+        rig.cell.held = job.item_code
+        rig.cell.counts[job.slot_id] -= 1
+    assert rig.node.bb.order.holding  # 집었는지 몰라 들고 있다고 본다
+    return job.slot_id
+
+
+def _estop_while_lifting_block(rig, hole_index):
+    """그 구멍의 블록을 집어 올리는 중에 화면 E-STOP 이 걸린 상태로 만든다 (블록은 손에 있다)."""
+    return _estop_during_pick(rig, hole_index, grasped=True)
+
+
+def test_retry_after_estop_while_lifting_uses_the_block_in_hand(rig):
+    """집어 올리다 멈춘 뒤 RETRY: 블록이 손에 있음을 알고, 재관찰로 재고를 줄인 뒤 이어 간다.
+
+    빈손으로 알고 자리 관찰부터 다시 하면, 다음 집기가 그리퍼를 열어 든 블록을 떨어뜨린다.
+    """
+    slot_id = _estop_while_lifting_block(rig, 1)
+    rig.press("RESET")
+    rig.wait_prompt()
+    detects = len(rig.node.cl_detect_block.requests)
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    assert rig.node.bb.order.holding  # 그리퍼 간격도 '들고 있음'이다
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    # SAFE_LIFT 뒤 자리로 다시 가지 않고 그 자리에서 재관찰한 다음 이송으로 넘어갔다
+    assert rig.cell.goal_names()[before : before + 2] == ["go_pose:SAFE_LIFT", "go_pose:TRANSIT"]
+    assert rig.node.cl_detect_block.requests[detects].slot_id == slot_id
+    assert len(_slot_picks(rig, slot_id)) == 1  # 자리에서 다시 집지 않았다
+    assert len(_hole_places(rig, 1)) == 1  # 든 블록을 그 구멍에 끼웠다
+    assert _ng_tray_places(rig) == 0
+    # 멈췄던 시도를 이어 간 것이라 시도 수는 그대로 1이다
+    records = [a for a in report.attempts if a.hole_index == 1][:2]
+    assert [(a.code, a.attempt) for a in records] == [(210, 1), (0, 1)]
+    # 재관찰이 통과해 그 자리 재고가 실제 개수와 같아졌다
+    assert rig.node.inventory.record(slot_id).count == rig.cell.counts[slot_id]
+
+
+def test_next_after_estop_while_lifting_puts_the_block_in_ng_tray(rig):
+    """그때의 NEXT 는 든 블록을 NG 트레이에 놓고 다음 구멍으로 간다."""
+    _estop_while_lifting_block(rig, 1)
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.PARTIAL and list(report.skipped_holes) == [1]
+    assert _ng_tray_places(rig) == 1
+
+
+def test_empty_gripper_overrides_holding_before_a_button(rig):
+    """노드는 들고 있다고 알지만 그리퍼가 빈손(EMPTY)이면, NG 트레이에 놓으러 가지 않는다."""
+    _halt_with_two_blocks_gone(rig)  # 203, 블록을 든 채 멈춤
+    assert rig.node.bb.order.holding
+    rig.cell.held = ""  # 멈춰 있는 동안 블록이 손에서 빠졌다
+
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.PARTIAL
+    assert _ng_tray_places(rig) == 0
+
+
+def test_unverified_grip_does_not_change_holding_before_a_button(rig):
+    """그리퍼 간격을 믿을 수 없으면(verified 가 false) 든 상태를 바꾸지 않는다 (D10 6.3).
+
+    집다가 멈춘 정지는 이미 '들고 있음'으로 되어 있고, UNKNOWN 은 그것을 바꾸지 않는다.
+    """
+    rig.cell.grip_verified = False
+    _estop_while_lifting_block(rig, 1)
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("RETRY")
+
+    assert rig.node.bb.order.holding
+
+
+def test_unverified_grip_retry_after_estop_while_lifting_keeps_the_block(rig):
+    """간격을 믿을 수 없을 때 집어 올리다 멈춘 뒤 RETRY: 재관찰로 집은 것을 알고 이어 간다."""
+    rig.cell.grip_verified = False
+    slot_id = _estop_while_lifting_block(rig, 1)
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, slot_id)) == 1  # 든 블록을 떨어뜨리고 다시 집지 않았다
+    assert len(_hole_places(rig, 1)) == 1
+    assert _ng_tray_places(rig) == 0
+
+
+def test_unverified_grip_retry_after_estop_before_grasp_picks_again(rig):
+    """간격을 믿을 수 없을 때 내려가다 멈춘 뒤 RETRY: 재관찰이 '집지 못함'(105)을 알아낸다.
+
+    자리의 블록 수가 그대로이므로 자리 관찰부터 다시 해서 집는다. 빈 그리퍼로 끼우러 가지 않는다.
+    """
+    rig.cell.grip_verified = False
+    slot_id = _estop_during_pick(rig, 1, grasped=False)
+    rig.press("RESET")
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    # SAFE_LIFT 뒤 재관찰(이동 없음) → 105 → 자리 관찰부터 다시
+    assert rig.cell.goal_names()[before : before + 3] == [
+        "go_pose:SAFE_LIFT",
+        f"go_pose:SLOT_VIEW_{slot_id}",
+        "pick",
+    ]
+    assert len(_slot_picks(rig, slot_id)) == 2  # 멈춘 집기와 다시 한 집기
+    assert len(_hole_places(rig, 1)) == 1  # 빈손으로 끼우러 가지 않았다
+    # 구멍 1 의 기록 처음 셋 (그 뒤는 06 검사의 기록): 멈춘 집기 210, 재관찰 105, 다시 집어 끼움 0
+    records = [a for a in report.attempts if a.hole_index == 1][:3]
+    assert [a.code for a in records] == [210, 105, 0]
+    # 재관찰은 세지 않고, 105 뒤의 다시 집기가 RETRY 의 한 번을 쓴다
+    assert [a.attempt for a in records] == [1, 1, 2]
+
+
+def test_verified_empty_grip_retry_after_estop_before_grasp_observes_the_slot(rig):
+    """간격을 믿을 수 있을 때 내려가다 멈춘 뒤 RETRY: 그리퍼가 빈손이라 자리 관찰부터 한다."""
+    slot_id = _estop_during_pick(rig, 1, grasped=False)
+    rig.press("RESET")
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    assert not rig.node.bb.order.holding  # 그리퍼 간격을 따라 '빈손'으로 고쳤다
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.cell.goal_names()[before : before + 2] == [
+        "go_pose:SAFE_LIFT",
+        f"go_pose:SLOT_VIEW_{slot_id}",
+    ]
+    assert len(_hole_places(rig, 1)) == 1
+
+
+def test_pick_ended_with_motion_failure_is_treated_as_maybe_holding(rig):
+    """Pick 이 208(이동 실패)로 끝나도 집었는지는 알 수 없다. 들고 있다고 보고 재관찰로 가린다."""
+    rig.cell.grip_verified = False
+    rig.cell.fail["pick"] = [208]  # 구멍 0 의 집기
+    rig.submit()
+    prompt = rig.wait_prompt()
+    assert prompt.code == 208 and rig.node.bb.step == "pick"
+    assert rig.node.bb.order.holding
+    slot_id = rig.node.bb.job.slot_id
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, slot_id)) == 2  # 블록은 자리에 그대로였다. 다시 집었다
+    assert _ng_tray_places(rig) == 0
+
+
+# ---------------- 액션 피드백의 단계로 든 상태 정하기 (D07 7절) ----------------
+def _estop_at_stage(rig, key, step, stage):
+    """그 단계 이름의 액션(key: "pick" | "place")이 도는 중에, B가 피드백으로 stage 를 알린 뒤
+    화면 E-STOP 이 걸린 상태로 만든다. RESET 창이 열릴 때까지 돌린다."""
+    assert rig.run_until(
+        lambda: (
+            rig.cell.busy is not None
+            and rig.cell.busy["key"] == key
+            and rig.node.bb.step == step
+            and rig.node.bb.job is not None
+            and rig.node.bb.job.hole_index == 1
+        )
+    )
+    rig.cell.send_feedback(stage)
+    rig.cell.soft_estop()
+    assert rig.wait_prompt().allowed == ("RESET",)
+
+
+def test_pick_stopped_before_grasp_is_known_empty_from_feedback(rig):
+    """집으러 내려가다(descend) 멈췄으면 피드백만으로 빈손임을 안다. 간격을 못 믿어도 된다.
+
+    RETRY 는 재관찰을 거치지 않고 자리 관찰부터 다시 한다.
+    """
+    rig.cell.grip_verified = False
+    rig.submit()
+    _estop_at_stage(rig, "pick", "pick", "descend")
+    assert not rig.node.bb.order.holding
+    slot_id = rig.node.bb.job.slot_id
+    rig.press("RESET")
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.cell.goal_names()[before : before + 3] == [
+        "go_pose:SAFE_LIFT",
+        f"go_pose:SLOT_VIEW_{slot_id}",
+        "pick",
+    ]
+    assert [a.code for a in report.attempts if a.hole_index == 1][:2] == [210, 0]  # 105 가 없다
+
+
+def test_pick_stopped_while_lifting_is_known_holding_from_feedback(rig):
+    """집어 올리다(lift) 멈췄으면 피드백으로 블록이 손에 있음을 안다."""
+    rig.cell.grip_verified = False
+    rig.submit()
+    _estop_at_stage(rig, "pick", "pick", "lift")
+    job = rig.node.bb.job
+    rig.cell.held = job.item_code
+    rig.cell.counts[job.slot_id] -= 1
+    assert rig.node.bb.order.holding
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, job.slot_id)) == 1 and len(_hole_places(rig, 1)) == 1
+
+
+def test_place_stopped_after_release_rechecks_the_hole_instead_of_picking_again(rig):
+    """구멍에 놓고 물러나다(retreat) 멈췄으면 블록은 이미 구멍에 있다.
+
+    RETRY 는 끼운 직후 확인부터 한다. 자리에서 또 집어 같은 구멍에 넣지 않는다.
+    """
+    rig.cell.grip_verified = False
+    rig.submit()
+    _estop_at_stage(rig, "place", "place", "retreat")
+    job = rig.node.bb.job
+    rig.cell.holes[1], rig.cell.held = rig.cell.held, ""  # 블록은 손을 떠나 구멍에 있다
+    assert not rig.node.bb.order.holding
+    assert rig.node._halt_step == "post_insert_check"
+    assert rig.node.bb.step == "place"  # 화면에 나가는 단계 이름은 그대로다
+    rig.press("RESET")
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.cell.goal_names()[before : before + 2] == ["go_pose:SAFE_LIFT", "go_pose:BOX_VIEW"]
+    assert len(_slot_picks(rig, job.slot_id)) == 1  # 처음 한 번뿐이다
+    assert len(_hole_places(rig, 1)) == 1
+
+
+def test_feedback_arriving_after_the_halt_is_used_before_the_button(rig):
+    """정지한 뒤에 늦게 도착한 피드백도 버튼을 처리하기 전에 반영한다.
+
+    정지할 때는 release(여는 중)까지만 알았다가, 그 뒤 retreat 가 도착한 경우다.
+    """
+    rig.cell.grip_verified = False
+    rig.submit()
+    assert rig.run_until(
+        lambda: (
+            rig.cell.busy is not None
+            and rig.cell.busy["key"] == "place"
+            and rig.node.bb.job.hole_index == 1
+        )
+    )
+    late_feedback = rig.cell.busy["feedback"]
+    rig.cell.send_feedback("release")
+    rig.cell.soft_estop()
+    assert rig.wait_prompt().allowed == ("RESET",)
+    job = rig.node.bb.job
+    rig.cell.holes[1], rig.cell.held = rig.cell.held, ""
+    assert rig.node.bb.order.holding and rig.node._halt_step == "place"  # 아직 모른다
+    late_feedback(SimpleNamespace(feedback=SimpleNamespace(stage="retreat")))
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("RETRY")
+    assert not rig.node.bb.order.holding
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, job.slot_id)) == 1 and len(_hole_places(rig, 1)) == 1
+
+
+def test_place_stopped_before_release_keeps_the_block_and_places_again(rig):
+    """구멍으로 내려가다(descend) 멈췄으면 블록은 손에 그대로다. RETRY 는 든 블록을 다시 끼운다."""
+    rig.cell.grip_verified = False
+    rig.submit()
+    _estop_at_stage(rig, "place", "place", "descend")
+    job = rig.node.bb.job
+    assert rig.node.bb.order.holding and rig.node._halt_step == "place"
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("RETRY")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.COMPLETE
+    assert len(_slot_picks(rig, job.slot_id)) == 1
+    assert len(_hole_places(rig, 1)) == 2  # 멈춘 놓기와 다시 한 놓기
+
+
+def test_ng_tray_place_stopped_after_release_is_not_repeated(rig):
+    """NEXT 의 NG 트레이 놓기가 그리퍼를 연 뒤 멈췄으면, 다음 NEXT 는 거기에 다시 가지 않는다."""
+    rig.cell.grip_verified = False
+    _halt_with_two_blocks_gone(rig)  # 203, 블록을 든 채 멈춤
+    rig.press("NEXT")
+    assert rig.run_until(lambda: rig.cell.busy is not None and rig.cell.busy["key"] == "place")
+    rig.cell.send_feedback("retreat")
+    rig.cell.held = ""
+    rig.cell.soft_estop()
+    assert rig.wait_prompt().allowed == ("RESET",)
+    assert not rig.node.bb.order.holding
+    rig.press("RESET")
+    rig.wait_prompt()
+
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.PARTIAL
+    assert _ng_tray_places(rig) == 1  # 멈춘 한 번뿐이다
+
+
+def test_empty_grasp_at_pick_is_not_treated_as_holding(rig):
+    """Pick 이 끝까지 가서 빈손(103)으로 판정된 것은 '모름'이 아니다. 시도를 다 써도 빈손이다."""
+    rig.cell.fail["pick"] = [103, 103, 103]
+    rig.submit()
+    prompt = rig.wait_prompt()
+
+    assert prompt.code == 103 and rig.node.bb.step == "pick"
+    assert not rig.node.bb.order.holding
+
+
+def test_failed_grip_check_keeps_holding_and_still_handles_the_button(rig):
+    """GetGripState 가 실패해도(206) 버튼은 처리한다. 든 상태는 그대로 둔다."""
+    _halt_with_two_blocks_gone(rig)
+    rig.cell.fail["get_grip_state"] = [206]
+
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    assert report.result == msg.OrderReport.PARTIAL
+    assert _ng_tray_places(rig) == 1  # 들고 있다고 본 그대로 NG 트레이에 놓았다
+
+
+def test_button_in_box_pick_halt_does_not_ask_the_gripper(rig):
+    """상자 꺼내기에서 멈췄을 때는 GetGripState 를 부르지 않는다 (문 것이 상자일 수 있다)."""
+    rig.cell.box_at = ""  # 대기 자리에 상자가 없다 (K1)
+    rig.submit()
+    rig.wait_prompt()
+    asked = len(rig.node.cl_get_grip_state.requests)
+    rig.cell.box_at = "stage"
+
+    rig.press("RETRY")
+
+    assert len(rig.node.cl_get_grip_state.requests) == asked
+    assert rig.wait_report().result == msg.OrderReport.COMPLETE
+
+
+def test_reset_button_does_not_ask_the_gripper(rig):
+    """정지 해제(RESET)는 로봇을 움직이지 않으므로 GetGripState 를 부르지 않는다."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "hole" and rig.cell.busy is not None)
+    asked = len(rig.node.cl_get_grip_state.requests)
+
+    rig.press("RESET")
+
+    assert len(rig.node.cl_get_grip_state.requests) == asked
+
+
+# ---------------- 정지 해제(RESET)가 답하지 않을 때 (D10 6.3) ----------------
+def test_reset_without_server_reopens_the_reset_window(rig):
+    """/motion/reset_stop 서버가 없으면 해제 실패로 보고 RESET 창을 다시 연다."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "hole" and rig.cell.busy is not None)
+    first = rig.prompt.prompt_id
+    rig.node.cl_reset_stop.service_is_ready = lambda: False
+
+    rig.press("RESET")
+
+    assert rig.prompt is not None and rig.prompt.allowed == ("RESET",)
+    assert rig.prompt.prompt_id != first  # 새 창이다
+    assert rig.state == S.WAITING_OPERATOR
+
+
+def test_reset_without_answer_reopens_the_reset_window_after_timeout(rig):
+    """/motion/reset_stop 이 시간 안에 답하지 않으면 창이 닫힌 채 남지 않고 다시 열린다."""
+    rig.submit()
+    _estop_when(rig, lambda: rig.node._stage == "hole" and rig.cell.busy is not None)
+    rig.node.cl_reset_stop.call_async = lambda request: Deferred()  # 끝나지 않는 응답
+
+    rig.press("RESET")
+    assert rig.prompt is None  # 응답을 기다리는 동안 창은 닫혀 있다
+    # 요청한 지 제한 시간이 지난 것으로 만든다
+    rig.node._reset_asked_at -= rig.node.cfg.task.timeouts.vision_s + 1.0
+    rig.tick()
+
+    assert rig.prompt is not None and rig.prompt.allowed == ("RESET",)
+    # 그 뒤 서비스가 돌아오면 해제하고 이어 갈 수 있다
+    rig.node.cl_reset_stop.call_async = lambda request: _done(rig.cell.reset_stop(request))
+    rig.press("RESET")
+    assert rig.wait_prompt().allowed == ("RETRY", "NEXT", "ABORT")
 
 
 # ---------------- 주문 중단 동작이 실패했을 때 ----------------

@@ -19,6 +19,7 @@ C가 멈추면 /task/prompt 로 버튼 창을 발행하고, 관리자의 버튼�
     셋째 줄 끝에는 그 상황에서 뜻이 달라지는 버튼의 설명만 덧붙인다 (제안, _SITUATION_HINTS).
     보고서를 낸 뒤 HOME 복귀가 실패했을 때의 창(SIT_FINISH_HALT)은 재시도 하나다 (제안.
     D06 전이표와 D07 6.5에 이 경우의 버튼이 없다).
+    보충 대기 중에 멈췄을 때의 창(SIT_RESTOCK_HALT)은 재시도·주문 중단이다 (제안. 같은 이유).
 ==============================================================================
 """
 
@@ -62,6 +63,10 @@ SIT_ABORT_FAILED = "ABORT_FAILED"
 #: 08 기록에서 보고서를 낸 뒤 HOME 복귀가 실패함. RETRY 하나만 (제안).
 #: 보고서가 이미 나갔으므로 주문 중단·건너뛰기는 뜻이 없다
 SIT_FINISH_HALT = "FINISH_HALT"
+#: 보충 대기 중 정지: HOME 으로 물러나는 이동이 실패했거나 화면 E-STOP·로봇 오류로 멈춤.
+#: RETRY, ABORT (제안. D06 전이표와 D07 6.5에 이 경우가 없다).
+#: 건너뛰기와 '확인 후 계속'은 두지 않는다. 자리를 채우면 이어 갈 수 있는 구멍이기 때문이다
+SIT_RESTOCK_HALT = "RESTOCK_HALT"
 #: 05 상자 꺼내기 중 정지 (204 상자 문제 K1~K3·T6, 이동 실패 등). RETRY, ABORT (D10 6.1)
 SIT_BOX_HALT = "BOX_HALT"
 #: 05 처음의 전체 보기 중 정지. RETRY, ABORT (제안. D10 6.1 표에 없다)
@@ -83,6 +88,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_SCAN_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_ABORT_FAILED: (CMD_ABORT,),
     SIT_FINISH_HALT: (CMD_RETRY,),
+    SIT_RESTOCK_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_BOX_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_OVERVIEW_HALT: (CMD_RETRY, CMD_ABORT),
 }
@@ -138,6 +144,7 @@ _SITUATION_HINTS: dict[tuple[str, str], str] = {
     (SIT_INSPECT_FAILED, CMD_MANUAL_DONE): "손으로 고친 뒤 로봇이 다시 검사",
     (SIT_ABORT_FAILED, CMD_ABORT): "주문 중단 동작(안전 높이로 올리기, HOME 복귀)을 다시 함",
     (SIT_FINISH_HALT, CMD_RETRY): "안전 높이로 올린 뒤 HOME 으로 다시 이동",
+    (SIT_RESTOCK_HALT, CMD_RETRY): "안전 높이로 올린 뒤 HOME 으로 물러나 보충을 기다림",
 }
 
 #: 단계 이름(TaskState.step, node.py 의 STAGE_*) → 화면에 보일 이름.
@@ -237,6 +244,11 @@ _TODO_BY_SITUATION: dict[str, str] = {
         "로봇 주변을 확인한 뒤 누르세요."
     ),
 }
+# 보충 대기 중 정지: 로봇이 HOME 에 있지 않으므로, 채우기 전에 먼저 물러나게 해야 한다
+_TODO_BY_SITUATION[SIT_RESTOCK_HALT] = (
+    "로봇이 HOME 으로 물러나지 못했습니다. 로봇이 HOME 에 닿기 전에는 자리를 채우지 마세요. "
+    "로봇 주변을 확인한 뒤 누르세요."
+)
 _TODO_DEFAULT = "셀을 확인한 뒤 버튼을 고르세요."
 
 #: 상자 꺼내기의 204 (K1~K3): 원인과 할 일 (D11 6.3). {box_type} 은 주문한 상자 종류다.

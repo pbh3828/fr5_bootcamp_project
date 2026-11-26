@@ -7,10 +7,12 @@ planner.py
 윗면이 바닥에서 50 mm로 같아 키 큰 블록을 마지막에 둘 필요가 없고, 끼울 때
 손가락 끝과 카메라가 먼저 끼운 블록에 닿지 않기 때문이다 (D12 6.1).
 
-[호출] tree 의 PlanOrder 행동 (LocateBox 뒤, CheckReach 앞)
+[호출] tree 의 PlanOrder 행동과 CheckReach 요청 만들기 (04 순서 계획. 상자는 보지 않는다)
 [근거] D10 4절, D06 4.4, FR-307 (제안), 시험 PT-2
-[설계서와의 차이] CheckReach 에 넘길 목표 모으기(D10 4.2의 3번)는 아직 만들지 않았다.
-    cell.yaml 실측값과 B의 목표 정의(블록 중심인지 윗면인지, D09 7절)가 필요하다.
+[설계서와의 차이] CheckReach 에 넘길 목표(D10 4.2의 3번) 가운데 보관 자리는 '자리 중심의
+    블록 윗면' 한 점만 만든다 (slot_reach_point, 제안). D10은 '자리 안 네 귀퉁이의 블록
+    위치'와 '관찰 자세'를 적었지만, cell.yaml 에 자리의 크기가 없어 귀퉁이를 계산할 수 없고,
+    관찰 자세는 관절 자세라 CheckReach 의 targets(위치, D09 7.2)로 넘길 방법이 문서에 없다.
 ==============================================================================
 """
 
@@ -56,11 +58,40 @@ def order_text(holes: Sequence[HoleJob]) -> str:
     return "순서: 구멍 " + ", ".join(str(job.hole_index) for job in ranked)
 
 
-# TODO(C): collect_reach_targets(ctx, cfg) — CheckReach 에 한 번에 넘길 목표 목록 (D10 4.2의 3번)
-#   넣을 것: 1) 구멍 위치 (HoleJob.target)
-#            2) 쓰는 자리마다 맨 아래 블록과 최대 단수일 때의 맨 위 블록 위치
-#            3) NG 트레이 위치
-#   막힌 것: cell.yaml slots·ng_tray 실측값(null), 목표가 블록 중심인지 윗면인지 B와 확인 (D09 7절)
+def slot_reach_point(
+    center_xy_m: tuple[float | None, float | None],
+    floor_z_m: float | None,
+    block_height_m: float,
+) -> tuple[float, float, float] | None:
+    """보관 자리 하나에서 CheckReach 에 넘길 위치를 만든다 (D10 4.2의 3번, 위치 선택은 제안).
+
+    [호출] 04 순서 계획이 CheckReach 요청을 만들 때, 주문이 쓰는 자리마다
+    [인자] center_xy_m: 자리 중심 (cell.yaml slots.<자리>.center_xy_m)
+           floor_z_m: 자리 바닥 높이 (cell.yaml slots.<자리>.floor_z_m)
+           block_height_m: 그 자리 품목의 블록 높이 (products.yaml stack_height_mm)
+    [반환] (x, y, z) m, base_link: 자리 중심에 놓인 블록의 윗면 중심.
+           세 값 가운데 하나라도 아직 재지 않았으면(None) None — 그 자리는 목표에 넣지 않는다
+    [주의] 윗면을 넘기는 것은 Pick 의 top_pose(블록 윗면 중심)와 같은 기준으로 맞춘 것이다.
+           D09 7.2는 '블록 중심 또는 구멍 중심'이라고만 적었다.
+    """
+    x, y = center_xy_m
+    if x is None or y is None or floor_z_m is None:
+        return None
+    return float(x), float(y), float(floor_z_m) + float(block_height_m)
+
+
+def ng_tray_reach_point(
+    center_xy_m: tuple[float | None, float | None], floor_z_m: float | None
+) -> tuple[float, float, float] | None:
+    """NG 트레이에서 CheckReach 에 넘길 위치를 만든다 (D10 4.2의 3번).
+
+    [인자] center_xy_m, floor_z_m: cell.yaml ng_tray. 놓는 점은 이 한 곳이다 (D12 7.2)
+    [반환] (x, y, z) m, base_link: 트레이 바닥 중심. 아직 재지 않았으면 None
+    """
+    x, y = center_xy_m
+    if x is None or y is None or floor_z_m is None:
+        return None
+    return float(x), float(y), float(floor_z_m)
 
 
 def hole_position(

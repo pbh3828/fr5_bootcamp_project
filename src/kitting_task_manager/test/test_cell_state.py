@@ -94,6 +94,16 @@ def test_pt5_failed_home_return_after_done_can_halt_and_retry():
     assert _machine_at(S.DONE).go(Event.SOFT_ESTOP) == S.WAITING_OPERATOR
 
 
+def test_pt5_halt_in_restock_wait_and_retry_back_to_it():
+    """PT-5 (제안): 보충 대기 중 정지 → 버튼 창 → 재시도면 보충 대기로 돌아간다."""
+    machine = _machine_at(S.WAITING_RESTOCK)
+    assert machine.go(Event.HALT) == S.WAITING_OPERATOR  # HOME 이동 실패, 로봇 오류
+    assert machine.go(Event.RESTOCK_RETRY) == S.WAITING_RESTOCK
+    assert machine.go(Event.SOFT_ESTOP) == S.WAITING_OPERATOR  # 화면 E-STOP
+    assert machine.go(Event.OP_RESET) == S.WAITING_OPERATOR  # 전이 17
+    assert machine.go(Event.OP_ABORT) == S.ABORTED  # 전이 11
+
+
 def test_pt5_extra_transitions_are_optional():
     """PT-5: 제안 전이(재고 스캔 중 정지 등)는 allow_extra=False 면 받지 않는다."""
     for (state, event), next_state in EXTRA_TRANSITIONS.items():
