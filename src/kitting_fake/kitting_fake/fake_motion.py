@@ -6,7 +6,9 @@ mode:=fake motion:=fake 에서, B의 진짜 노드가 완성되기 전까지 쓴
 
 [하는 일]
   - 로봇 없이 GoPose, Pick, Place 액션을 정해진 시간만큼 기다린 뒤 끝낸다.
-  - 집기와 놓기 결과를 가짜 세계(World)에 반영하고 다른 가짜 노드에 알린다.
+  - 집기와 놓기를 가짜 세계(World)에 반영하고 다른 가짜 노드에 알린다. 반영하는 때는
+    그리퍼가 움직이는 단계가 끝난 때다: Pick 은 close 뒤, Place 는 release 뒤.
+    그래서 lift 중에 멈추면 블록은 손에 있고, retreat 중에 멈추면 블록은 이미 놓여 있다.
   - /robot/status와 /joint_states를 10 Hz로 발행한다.
   - 화면 E-STOP(/motion/emergency_stop)을 받으면 진행 중 액션을 210으로 끝내고
     /motion/reset_stop이 올 때까지 새 Goal을 거부한다 (D07 6.3).
@@ -23,20 +25,27 @@ mode:=fake motion:=fake 에서, B의 진짜 노드가 완성되기 전까지 쓴
   topic /joint_states            sensor_msgs/msg/JointState, 10 Hz (발행자는 하나, D07 2절)
   srv /fake/clear_fault          std_srvs/srv/Trigger, 가짜 전용: 로봇 오류 해제 흉내 (제안)
   topic /fake/world_event        가짜 노드끼리 세계를 맞춤 (node_base.py)
-[순서] 액션 하나: Goal 수락 → 단계별 대기(피드백) → 세계 반영 → 결과 코드
+[순서] 액션 하나: Goal 수락 → 단계별 대기(피드백), 그리퍼 단계 뒤 세계 반영 → 결과 코드
+         Pick : approach → descend → close → [블록을 손으로] → lift
+         Place: transit → above_target → [간격 확인] → descend → release → [블록을 목표로]
+                → retreat
 [설정] 파라미터 config_dir, scenario_file, inject_case, inject_at_attempt (node_base.py)
        시나리오의 timing(go_pose_s, pick_s, place_s)과 gripper.verified
 [사용] ros2 run kitting_fake fake_motion
        오류 해제 흉내: ros2 service call /fake/clear_fault std_srvs/srv/Trigger
 [근거] D06 9.1, D07 6.3·7절, D09 5절·8절 (진짜 노드의 동작)
 [설계서와의 차이]
-  - 잠긴 동안(soft_estop) 새 Goal은 거부한다 (D07 6.3). D09 8.5의 제안은
-    '수락한 뒤 210으로 바로 끝냄'이다. TODO(B, C): 하나로 정해 진짜와 가짜를 맞춘다.
+  - 잠긴 동안(soft_estop) 새 Goal은 거부한다 (D07 6.3 "새 Goal 거부(잠금)", 11/19 확정).
+    D09 8.5의 '수락한 뒤 210으로 바로 끝냄'(제안)은 따르지 않는다. 두 문서가 달라
+    11/26 팀이 D07 쪽으로 정했다. C는 거부를 208로 읽는다.
   - 관절은 이동 중간을 그리지 않고 도착 자세만 낸다. 티칭 전(null) 자세는 0으로 낸다.
   - CheckReach는 항상 도달 가능으로 답한다 (MoveIt 없음).
   - 실물은 오류 해제를 티칭 펜던트에서 한다. 가짜는 /fake/clear_fault로 흉내 낸다.
   - Pick(SOURCE_POSE)는 top_pose 의 x, y 로 '상자 위 블록'의 자리 번호를 되찾아 집는다
     (scenario.box_block_spot_at). 그 위치에 블록이 없거나 누워 있으면 빈손(103)이다 (제안).
+  - 세계를 바꾸는 때를 단계로 나눈 것은 이 파일이 정했다 (제안). D09 5절은 단계의 순서만
+    정했다. 실패가 정해진 단계(빈손 103, 구멍 위 빈손 203, 주입된 코드)에서는 남은 단계를
+    기다리지 않고 바로 끝낸다.
 [!] 진짜 kitting_motion, fake_cmd_server와 함께 띄우지 않는다 (D06 9.3).
 ==============================================================================
 """
@@ -45,7 +54,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import rclpy
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
@@ -56,6 +65,8 @@ from std_srvs.srv import Trigger
 
 from kitting_fake.injector import (
     EFFECT_DROP_HELD,
+    EFFECT_ESTOP_HOLDING,
+    EFFECT_ESTOP_RELEASED,
     EFFECT_FAULT,
     EFFECT_GRIP_ABNORMAL,
     EFFECT_PICK_NO_TAKE_UNVERIFIED,
@@ -100,6 +111,14 @@ SAFE_LIFT = "SAFE_LIFT"
 GO_POSE_STAGES = ("moving",)
 PICK_STAGES = ("approach", "descend", "close", "lift")
 PLACE_STAGES = ("transit", "above_target", "descend", "release", "retreat")
+#: Pick 에서 이 단계가 끝나면 블록이 손에 들어온다 (그리퍼를 닫은 뒤)
+PICK_GRASP_STAGE = "close"
+#: '잡기 전에 멈춤' 주입(ESTOP_PICK_EMPTY)이 Pick 을 끝내는 단계. 그리퍼를 닫기 전이다
+PICK_STOP_BEFORE_GRASP_STAGE = "descend"
+#: Place 에서 이 단계가 끝나면 내려가기 전 간격을 본다 (검사 지점 ③, D09 5.4)
+PLACE_CHECK_STAGE = "above_target"
+#: Place 에서 이 단계가 끝나면 블록이 손을 떠나 목표에 놓인다 (그리퍼를 연 뒤)
+PLACE_RELEASE_STAGE = "release"
 #: 가짜 그리퍼 간격 (mm): 블록을 잡았을 때, 폭이 이상할 때. 빈손은 0
 HOLDING_WIDTH_MM = 25.0
 ABNORMAL_WIDTH_MM = 35.0
@@ -197,6 +216,7 @@ class FakeMotion(FakeNodeBase):
         # with: 블록을 나갈 때 잠금을 자동으로 푸는 문법
         with self._state_lock:
             if self._soft_estop:
+                # 잠긴 동안에는 새 Goal 을 받지 않는다 (D07 6.3). reset_stop 이 와야 풀린다
                 self.get_logger().warn("Goal 거부: 화면 E-STOP 잠금 중 (reset_stop 필요)")
                 return GoalResponse.REJECT
             if self._busy:
@@ -255,24 +275,37 @@ class FakeMotion(FakeNodeBase):
         """
         goal = goal_handle.request
         result = Pick.Result()
-        force_unverified = False
+        #: 그리퍼 간격을 UNKNOWN 으로 답할지 (T1 주입). 아래 after_stage 가 바꾼다
+        unverified = [False]
         try:
             code = self._precheck()
             # 상자 집기(SOURCE_BOX)는 블록 집기와 따로 센다 (K3)
             is_box = goal.source_type == Pick.Goal.SOURCE_BOX
             target = TARGET_BOX_PICK if is_box else TARGET_PICK
             injection = self.injector.check(target) if code == ResultCode.OK else None
+
+            def after_stage(stage: str) -> int:
+                """그리퍼를 닫은 뒤(close) 블록을 손으로 옮긴다. 다른 단계는 세계를 그대로 둔다."""
+                effect = injection.effect if injection is not None else ""
+                if stage == PICK_STOP_BEFORE_GRASP_STAGE and effect == EFFECT_SOFT_ESTOP:
+                    # ESTOP_PICK_EMPTY: 내려가다 화면 E-STOP. 그리퍼를 닫기 전이라 블록은 자리에
+                    # 그대로다. 마지막 피드백은 descend 다
+                    self.get_logger().warn(f"Pick: 오류 주입 {injection.case_id} ({effect})")
+                    self._apply_flag_effect(injection)
+                    return injection.code
+                if stage != PICK_GRASP_STAGE:
+                    return ResultCode.OK
+                if injection is None:
+                    return self._take_block(goal)
+                picked_code, unverified[0] = self._pick_injected(injection, goal)
+                return picked_code
+
             if code == ResultCode.OK:
                 code = self._simulate(
-                    goal_handle, PICK_STAGES, self._timing("pick_s"), Pick.Feedback
+                    goal_handle, PICK_STAGES, self._timing("pick_s"), Pick.Feedback, after_stage
                 )
-            if code == ResultCode.OK:
-                if injection is None:
-                    code = self._take_block(goal)
-                else:
-                    code, force_unverified = self._pick_injected(injection, goal)
             result.code = code
-            result.grip = self._grip_msg(force_unverified)
+            result.grip = self._grip_msg(unverified[0])
             # 로그에 남길 '집은 곳': 자리 번호, 구멍 번호, 또는 자세(SOURCE_POSE)
             if goal.source_type == Pick.Goal.SOURCE_BOX:
                 where = "상자 대기 자리"
@@ -320,9 +353,20 @@ class FakeMotion(FakeNodeBase):
     def _pick_injected(self, injection: Injection, goal: Any) -> tuple[int, bool]:
         """오류 주입이 걸린 Pick의 결과를 만든다.
 
+        [호출] 그리퍼를 닫는 단계(close)가 끝났을 때
         [반환] (결과 코드, 그리퍼 간격을 UNKNOWN으로 답할지)
         """
         self.get_logger().warn(f"Pick: 오류 주입 {injection.case_id} ({injection.effect})")
+        if injection.effect == EFFECT_ESTOP_HOLDING:
+            # ESTOP_PICK_HELD: 블록을 잡은 뒤 화면 E-STOP. 블록을 손으로 옮기고 잠금만 켠다.
+            # OK 를 돌려주므로 다음 단계 lift 의 피드백이 나간 뒤 첫 걸음에서 210으로 끝난다.
+            # 그리퍼는 열지 않는다 (D07 6.3)
+            code = self._take_block(goal)
+            if code != ResultCode.OK:
+                return code, False
+            with self._state_lock:
+                self._soft_estop = True
+            return ResultCode.OK, False
         if injection.effect == EFFECT_GRIP_ABNORMAL:
             # P6: 블록은 손에 있지만 폭이 이상하다. C가 자리로 되돌려 놓는다.
             self._take_block(goal)
@@ -358,45 +402,74 @@ class FakeMotion(FakeNodeBase):
             is_box = goal.target_type == Place.Goal.TARGET_JIG
             target = TARGET_BOX_PLACE if is_box else TARGET_PLACE
             injection = self.injector.check(target) if code == ResultCode.OK else None
+            #: 내려가기 전 간격 (검사 지점 ③). 거기까지 가지 못하고 끝나면 끝날 때의 간격을 쓴다
+            grip_above: list[GripState | None] = [None]
+            #: 블록을 놓은 뒤에 잠그는 주입인가 (ESTOP_PLACE_DONE). 놓기 전 단계는 평소대로 한다
+            released_estop = injection is not None and injection.effect == EFFECT_ESTOP_RELEASED
+
+            def after_stage(stage: str) -> int:
+                """목표 위에서 간격을 보고(above_target), 그리퍼를 연 뒤(release) 블록을 놓는다."""
+                if stage == PLACE_CHECK_STAGE:
+                    if injection is not None and not released_estop:
+                        self.get_logger().warn(f"Place: 오류 주입 {injection.case_id}")
+                        if injection.effect == EFFECT_DROP_HELD:
+                            # T5: 구멍 위에 왔을 때 이미 블록을 놓친 상태
+                            self._safe_change(OP_DROP_HELD)
+                        else:
+                            # I2: 내려가다 보호 정지. 블록은 손에 그대로 있다.
+                            self._apply_flag_effect(injection)
+                        grip_above[0] = self._grip_msg()
+                        return injection.code
+                    grip_above[0] = self._grip_msg()
+                    # 손에 아무것도 없으면 내려가지 않고 203으로 끝낸다 (T5, D09 5.4)
+                    return self._check_held(goal)
+                if stage == PLACE_RELEASE_STAGE:
+                    code = self._put_block(goal)
+                    if released_estop and code == ResultCode.OK:
+                        # ESTOP_PLACE_DONE: 블록을 놓은 뒤 화면 E-STOP. 잠금만 켜고 OK 를
+                        # 돌려주므로, 다음 단계 retreat 의 피드백이 나간 뒤 210으로 끝난다
+                        self.get_logger().warn(f"Place: 오류 주입 {injection.case_id}")
+                        with self._state_lock:
+                            self._soft_estop = True
+                    return code
+                return ResultCode.OK
+
             if code == ResultCode.OK:
                 code = self._simulate(
-                    goal_handle, PLACE_STAGES, self._timing("place_s"), Place.Feedback
+                    goal_handle, PLACE_STAGES, self._timing("place_s"), Place.Feedback, after_stage
                 )
-            if code == ResultCode.OK and injection is not None:
-                self.get_logger().warn(f"Place: 오류 주입 {injection.case_id}")
-                if injection.effect == EFFECT_DROP_HELD:
-                    # T5: 구멍 위에 왔을 때 이미 블록을 놓친 상태
-                    self._safe_change(OP_DROP_HELD)
-                else:
-                    # I2: 내려가다 보호 정지. 블록은 손에 그대로 있다.
-                    self._apply_flag_effect(injection)
-                result.grip_above_target = self._grip_msg()
-                code = injection.code
-            elif code == ResultCode.OK:
-                result.grip_above_target = self._grip_msg()
-                code = self._put_block(goal)
-            else:
-                result.grip_above_target = self._grip_msg()
+            result.grip_above_target = grip_above[0] or self._grip_msg()
             result.code = code
             self._finish(goal_handle, code, f"Place(target_type={goal.target_type})")
             return result
         finally:
             self._release_busy()
 
-    def _put_block(self, goal: Any) -> int:
-        """든 블록이나 상자를 목표에 놓아 세계에 반영한다. [반환] 결과 코드"""
+    def _check_held(self, goal: Any) -> int:
+        """목표 위에서, 놓을 것(블록이나 상자)이 손에 있는지 본다.
+
+        [호출] Place 의 above_target 단계가 끝났을 때 (내려가기 전)
+        [반환] 있으면 OK. 없으면 203 DROPPED_UNKNOWN — 내려가지 않고 끝낸다 (T5, D09 5.4)
+        """
         with self.world_lock:
             held = self.world.held_item
             has_box = self.world.box_at == BOX_AT_HAND
         if goal.target_type == Place.Goal.TARGET_JIG:
-            # 꺼낸 상자를 지그에 놓는다 (11/24 확정). 상자가 손에 없으면 203이다
-            if not has_box:
-                return ResultCode.DROPPED_UNKNOWN
+            # 꺼낸 상자를 지그에 놓는 중이다 (11/24 확정). 상자가 손에 없으면 203이다
+            return ResultCode.OK if has_box else ResultCode.DROPPED_UNKNOWN
+        return ResultCode.OK if held else ResultCode.DROPPED_UNKNOWN
+
+    def _put_block(self, goal: Any) -> int:
+        """든 블록이나 상자를 목표에 놓아 세계에 반영한다.
+
+        [호출] Place 의 release 단계가 끝났을 때 (그리퍼를 연 뒤)
+        [반환] 결과 코드. 내려가는 동안 손에서 사라졌으면 203
+        """
+        if self._check_held(goal) != ResultCode.OK:
+            return ResultCode.DROPPED_UNKNOWN
+        if goal.target_type == Place.Goal.TARGET_JIG:
             self.change_world(OP_PUT_BOX_IN_JIG)
             return ResultCode.OK
-        if not held:
-            # 구멍 위에서 간격이 닫혀 있음 (T5). B는 내려가지 않고 203을 돌려준다 (D09 5.4).
-            return ResultCode.DROPPED_UNKNOWN
         try:
             if goal.target_type == Place.Goal.TARGET_HOLE:
                 self.change_world(OP_PUT_IN_HOLE, hole_index=int(goal.hole_index), seated=True)
@@ -544,13 +617,21 @@ class FakeMotion(FakeNodeBase):
         stages: tuple[str, ...],
         total_s: float,
         feedback_type: Any,
+        after_stage: Callable[[str], int] | None = None,
         with_progress: bool = False,
     ) -> int:
         """단계마다 피드백을 내고 정해진 시간만큼 기다린다.
 
         [인자] stages: 피드백 stage 이름들, total_s: 전체 시간 (초),
-               feedback_type: 액션의 Feedback 클래스, with_progress: progress 필드를 채울지
-        [반환] OK, 취소되면 209 CANCELED, 화면 E-STOP이면 210 SOFT_ESTOP
+               feedback_type: 액션의 Feedback 클래스,
+               after_stage: 단계 하나가 끝날 때마다 부르는 함수 (단계 이름 → 결과 코드).
+                            그 단계에서 생기는 세계 변화를 여기서 한다. OK 가 아닌 코드를
+                            돌려주면 남은 단계를 하지 않고 그 코드로 끝낸다
+               with_progress: progress 필드를 채울지
+        [반환] OK, 취소되면 209 CANCELED, 화면 E-STOP이면 210 SOFT_ESTOP,
+               after_stage 가 실패를 돌려주면 그 코드
+        [주의] 멈춤(취소, 화면 E-STOP)은 걸음마다 본다. 멈추면 그때까지 끝난 단계의 세계
+               변화는 그대로 남는다. 예: Pick 의 lift 중에 멈추면 블록은 손에 있다.
         """
         steps_per_stage = max(1, round(total_s / len(stages) / STEP_S))
         total_steps = steps_per_stage * len(stages)
@@ -570,6 +651,10 @@ class FakeMotion(FakeNodeBase):
                     return ResultCode.CANCELED
                 time.sleep(STEP_S)
                 done += 1
+            if after_stage is not None:
+                code = after_stage(stage)
+                if code != ResultCode.OK:
+                    return code
         return ResultCode.OK
 
     def _finish(self, goal_handle: Any, code: int, what: str) -> None:

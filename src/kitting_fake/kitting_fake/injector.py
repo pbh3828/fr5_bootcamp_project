@@ -20,7 +20,8 @@ injector.py
     가짜 노드는 C의 시도 번호(TaskState.attempt)를 모르기 때문이다.
   - T1, T2는 그리퍼 간격으로는 구분되지 않아 가정으로 흉내 낸다 (assumed=True).
   - D02 7절에 번호가 없는 상황은 임시 이름으로 둔다 (TEMP_CASES, assumed=True, 제안):
-    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, Q4_ON_BOX, K3_PLACE, CAL.
+    DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, Q4_ON_BOX, K3_PLACE, CAL,
+    ESTOP_PICK_EMPTY, ESTOP_PICK_HELD, ESTOP_PLACE_DONE.
     번호가 정해지면 이름을 바꾼다.
   - 사례를 쉼표로 여러 개 주는 형식("Q3,I1@10")은 이 파일이 정했다 (제안).
 ==============================================================================
@@ -81,6 +82,10 @@ EFFECT_DROP_HELD = "drop_held"
 EFFECT_FAULT = "fault"
 #: 화면 E-STOP을 누른 것처럼 잠근다 (RobotStatus.soft_estop = true)
 EFFECT_SOFT_ESTOP = "soft_estop"
+#: 블록을 잡은 뒤에 화면 E-STOP을 누른 것처럼 잠근다. 블록은 손에 그대로 있다
+EFFECT_ESTOP_HOLDING = "estop_holding"
+#: 블록을 놓은 뒤에 화면 E-STOP을 누른 것처럼 잠근다. 블록은 이미 목표에 놓여 있다
+EFFECT_ESTOP_RELEASED = "estop_released"
 #: 검사한 첫 구멍을 덜 끼운 상태로 만든다
 EFFECT_HOLE_NOT_SEATED = "hole_not_seated"
 #: 검사한 첫 구멍의 블록을 색이 다른 품목으로 바꾼다
@@ -275,6 +280,9 @@ TEMP_CASES: tuple[str, ...] = (
     "Q4_ON_BOX",
     "K3_PLACE",
     "CAL",
+    "ESTOP_PICK_EMPTY",
+    "ESTOP_PICK_HELD",
+    "ESTOP_PLACE_DONE",
 )
 INJECTION_TABLE.update(
     {
@@ -341,6 +349,35 @@ INJECTION_TABLE.update(
             "",
             211,
             "00 자가 점검: 보정 점검 실패 (SC-08)",
+            assumed=True,
+        ),
+        # 집는 동작 중의 화면 E-STOP (X4). 사례 번호는 X4 그대로이고, 멈춘 때에 따라
+        # 블록이 어디 있는지가 다르다. C는 Pick 의 결과만으로는 둘을 가르지 못한다
+        "ESTOP_PICK_EMPTY": Injection(
+            "ESTOP_PICK_EMPTY",
+            TARGET_PICK,
+            210,  # SOFT_ESTOP
+            EFFECT_SOFT_ESTOP,
+            210,
+            "집는 중 화면 E-STOP, 블록을 잡기 전(descend): 블록은 자리에 그대로 있다",
+            assumed=True,
+        ),
+        "ESTOP_PICK_HELD": Injection(
+            "ESTOP_PICK_HELD",
+            TARGET_PICK,
+            210,  # SOFT_ESTOP
+            EFFECT_ESTOP_HOLDING,
+            210,
+            "집는 중 화면 E-STOP, 블록을 잡은 뒤(lift): 블록은 손에 있다 (그리퍼는 열지 않는다)",
+            assumed=True,
+        ),
+        "ESTOP_PLACE_DONE": Injection(
+            "ESTOP_PLACE_DONE",
+            TARGET_PLACE,
+            210,  # SOFT_ESTOP
+            EFFECT_ESTOP_RELEASED,
+            210,
+            "놓는 중 화면 E-STOP, 블록을 놓은 뒤(retreat): 블록은 이미 목표에 놓여 있다",
             assumed=True,
         ),
     }

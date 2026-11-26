@@ -14,6 +14,8 @@ import pytest
 
 from kitting_fake.injector import (
     EFFECT_DROP_HELD,
+    EFFECT_ESTOP_HOLDING,
+    EFFECT_SOFT_ESTOP,
     INJECTION_TABLE,
     TARGET_BOX_PICK,
     TARGET_BOX_PLACE,
@@ -173,6 +175,9 @@ def test_bad_arguments_raise():
         ("Q4_ON_BOX", TARGET_INSPECT_BOX_FULL, 0, 109),  # 06에서 구멍이 비고 블록은 상자 위
         ("K3_PLACE", TARGET_BOX_PLACE, 203, 204),  # 상자를 지그에 놓지 못함
         ("CAL", TARGET_CHECK_CALIBRATION, 211, 211),  # 보정 점검 실패
+        ("ESTOP_PICK_EMPTY", TARGET_PICK, 210, 210),  # 집는 중 E-STOP, 블록은 자리에
+        ("ESTOP_PICK_HELD", TARGET_PICK, 210, 210),  # 집는 중 E-STOP, 블록은 손에
+        ("ESTOP_PLACE_DONE", TARGET_PLACE, 210, 210),  # 놓는 중 E-STOP, 블록은 이미 놓임
     ],
 )
 def test_temp_cases(case_id, target, code, expect_code):
@@ -182,6 +187,14 @@ def test_temp_cases(case_id, target, code, expect_code):
     assert injection.assumed
     assert (injection.target, injection.code, injection.expect_code) == (target, code, expect_code)
     assert injection.code != 0 or injection.effect
+
+
+def test_estop_during_pick_cases_differ_only_in_where_the_block_is():
+    """집는 중 화면 E-STOP 두 사례는 코드가 같고(210), 블록이 손에 있는지만 다르다."""
+    empty, held = INJECTION_TABLE["ESTOP_PICK_EMPTY"], INJECTION_TABLE["ESTOP_PICK_HELD"]
+    assert (empty.target, empty.code) == (held.target, held.code) == (TARGET_PICK, 210)
+    assert empty.effect == EFFECT_SOFT_ESTOP
+    assert held.effect == EFFECT_ESTOP_HOLDING
 
 
 def test_q5_is_a_graspable_extra_block():
