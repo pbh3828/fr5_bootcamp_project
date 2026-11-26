@@ -7,7 +7,8 @@
 #             (kitting_fake/scenario.py가 읽는다. C·D의 진짜 노드는 읽지 않는다.)
 # [사용] ros2 launch kitting_bringup kitting.launch.py mode:=fake scenario:=basic_ok
 #        오류 주입: ... scenario:=basic_ok inject_case:=P5 inject_at_attempt:=1
-# [근거] D06 9.3 (시나리오 파일: 자리별 블록 더미, 상자 구멍 상태, 주입할 사례와 시점)
+# [근거] D06 9.3 (시나리오 파일: 자리별 블록 배치(펼쳐 둔 위치와 겹침), 상자 대기 자리의 상자,
+#        상자 구멍 상태, 주입할 사례와 시점)
 # [단위 규칙] 키 끝에 단위를 붙인다 (_m, _deg, _s). 읽을 때 SI로 바꾼다 (CONVENTIONS 3절).
 # [고치는 절차] 새 시나리오는 이 파일을 복사해 이름을 바꾼다. 키를 더하거나 바꾸면
 #               kitting_fake/scenario.py와 그 시험(test_scenario.py)을 함께 고친다.
@@ -17,15 +18,21 @@
 # description:  사람이 읽는 설명.
 # slots:        자리별 시작 상태. 키는 products.yaml의 slot_id (S1~S9).
 #   <slot_id>:
-#     count:                시작 개수. 범위 0 ~ capacity. 자리를 안 적으면 가득 찬 것으로 본다.
-#     wrong_top_item:       (선택) 맨 위에 잘못 놓인 품목 코드. P2(201)를 일으킨다.
-#     tilted:               (선택) true면 맨 위 블록이 기울어 P4(102)를 일으킨다. (default: false)
+#     count:                자리 안에 펼쳐 둔 블록 수 (겹친 것 포함). 범위 0 ~ capacity.
+#                           자리를 안 적으면 가득 찬 것으로 본다.
+#     overlap:              (선택) 다른 블록 위에 겹쳐 놓인 블록 수. 범위 0 ~ count 의 절반.
+#                           겹친 블록부터 집는다 (가장 높은 것부터, D08 4.2). (default: 0)
+#                           블록의 위치는 가짜 노드가 정한다 (칸마다 일정한 간격으로 한 줄).
+#     wrong_top_item:       (선택) 집을 차례인 블록 자리에 놓인 다른 품목 코드. P2(201)를 일으킨다.
+#     tilted:               (선택) true면 집을 차례인 블록이 기울어 P4(102)를 일으킨다. (default: false)
 #     hidden_in_full_view:  (선택) true면 전체 관찰(SHELF_VIEW_ALL)에서 LEVEL_UNKNOWN으로
 #                           답해 C가 그 자리만 다시 보게 한다 (PT-10). (default: false)
-# box:          지그 위 상자.
-#   present:        상자가 있나. false면 LocateBox가 204 (T6). (default: true)
-#   box_type:       놓인 상자 종류. boxes.yaml의 키 (BASIC | PREMIUM).
-#   origin_xyz_m:   상자 안 마커 중심의 가짜 위치 [x, y, z] (m, base_link).
+# box:          로봇이 꺼낼 빈 상자 (주문마다 상자 대기 자리에서 꺼내 지그에 놓는다, 11/24 확정).
+#   present:        상자가 있나. false면 상자 대기 자리의 LocateBox가 204 (K1). (default: true)
+#   at:             시작할 때 상자가 있는 곳. stage(상자 대기 자리) | jig(지그). (default: stage)
+#   box_type:       그 상자의 종류. boxes.yaml의 키 (BASIC | PREMIUM).
+#                   주문한 종류와 다르면 상자 대기 자리의 LocateBox가 204 (K2).
+#   origin_xyz_m:   지그에 놓였을 때 상자 안 마커 중심의 가짜 위치 [x, y, z] (m, base_link).
 #   yaw_deg:        상자가 놓인 방향 (deg). (default: 0)
 #   occupied_holes: 이미 블록이 든 구멍 (T6). 구멍 번호만 적거나
 #                   {hole_index: 2, item_code: 1x1_yellow}처럼 품목까지 적는다. (default: [])
@@ -35,7 +42,7 @@
 # timing:       가짜 동작 시간 (초). 실제 로봇 시간과 무관하다.
 #   go_pose_s / pick_s / place_s   (default: 0.5 / 1.0 / 1.0)
 # inject:       기본 오류 주입. launch 인자 inject_case가 비었을 때만 쓴다.
-#   case:           사례 번호 (D02 7절: P1~P7, T1~T6, I1, I2, Q1~Q6, X1~X4). ""이면 없음.
+#   case:           사례 번호 (D02 7절: K1~K3, P1~P7, T1~T6, I1, I2, Q1~Q6, X1~X4). ""이면 없음.
 #                   임시 이름(DROP_GRASP 등)과 쉼표로 여러 개 주는 형식("Q3,I1@10")은
 #                   kitting_fake/injector.py 머리말에 있다.
 #   at_attempt:     주입 대상 호출의 몇 번째에서 주입할지. 범위 1 이상 (default: 1)
@@ -47,6 +54,7 @@ description: "BASIC 상자 정상 흐름. 모든 자리가 가득 차 있고 오
 
 # ---------------- 보관 테이블 ----------------
 # 자리와 품목은 products.yaml을 따른다 (D12 4.2). 1x1·1x2는 최대 4개, 2x2는 최대 2개다.
+# 블록은 자리 안에 펼쳐 둔다 (11/24 확정). 이 시나리오에는 겹친 블록이 없다.
 slots:
   S1: {count: 4}  # 1x1_yellow
   S2: {count: 4}  # 1x1_purple
@@ -61,8 +69,10 @@ slots:
 # ---------------- 상자 ----------------
 box:
   present: true
+  at: stage  # 상자 대기 자리에서 시작한다. 로봇이 꺼내 지그에 놓는다
   box_type: BASIC  # 1x1 6개 + 1x2 2개 + 2x2 1개 (구성은 11/23 확정, D07 2절)
-  # 가짜 위치다. 실제 지그 위치(cell.yaml, 실측)와 무관하며 가짜 모션은 이 값을 쓰지 않는다.
+  # 지그에 놓였을 때의 가짜 위치다. 실제 지그 위치(cell.yaml, 실측)와 무관하며 가짜 모션은
+  # 이 값을 쓰지 않는다.
   origin_xyz_m: [0.40, 0.00, 0.05]
   yaw_deg: 0.0
   occupied_holes: []
