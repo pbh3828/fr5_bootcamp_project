@@ -1,33 +1,38 @@
 """ROS 토픽을 SQLite와 주문 보고서로 저장하는 노드."""
 
+# 파이썬 기본 라이브러리
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# ros2라이브러리
 import rclpy
 from builtin_interfaces.msg import Time
-from kitting_interfaces.msg import InventoryState, OrderReport, TaskEvent
+from kitting_interfaces.msg import InventoryState, OrderReport, TaskEvent # 프로젝트에서 직접정의된 사용자정의메세지 사용
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
+# 다른 파이썬 파일과 연결(node.py에서 다른것들을 많이 연결하네)
 from .database import RecorderDatabase
 from .report_writer import ReportWriter
 
-
+# 상태 이름 정의
 RESULT_NAMES = ("COMPLETE", "PARTIAL", "ABORTED", "FAILED")
 EVENT_LEVEL_NAMES = ("INFO", "WARN", "CRITICAL", "HALT")
+# 재고상태 이건 좀 손볼필요가 있을듯 
 STOCK_LEVEL_NAMES = ("OK", "WARN", "CRITICAL", "EMPTY", "UNKNOWN")
 
-
+# 보조함수 일단 뭔 역할만하는지 알고 넘어가기
+#ros2 시간데이터를 일반적인 문자열으로 변환하는 함수(db나 저장소 저장하기전 시간 형식 통일하는 역할이래)
 def time_to_iso(value: Time) -> str:
     moment = datetime.fromtimestamp(
         value.sec + value.nanosec / 1_000_000_000, tz=timezone.utc
     )
     return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
-
+# 숫자로 표현한 상태값을 문자열로 변환하는 함수
 def enum_name(names: tuple[str, ...], value: int, prefix: str) -> str:
     return names[value] if 0 <= value < len(names) else f"{prefix}_{value}"
 
@@ -35,18 +40,35 @@ def enum_name(names: tuple[str, ...], value: int, prefix: str) -> str:
 class KittingRecorder(Node):
     def __init__(self) -> None:
         super().__init__("kitting_recorder")
-        self.declare_parameter("data_dir", "~/kitting_data")
+        # 파라미터 선언
+        self.declare_parameter("data_dir", "~/kitting_data") # "~/kitting_data"는 기본값
         data_dir = Path(
             self.get_parameter("data_dir").get_parameter_value().string_value
         ).expanduser()
+        #expanduser()는 ~를 현재 사용자의 홈 디렉터리로 변경
+        
+        # 저장폴더 생성                      
         data_dir.mkdir(parents=True, exist_ok=True)
         (data_dir / "reports").mkdir(exist_ok=True)
         (data_dir / "images").mkdir(exist_ok=True)
-
+        # /home/pbh/kitting_data/ 그 하위에 reports와 images폴더 생성
+        #현재 node.py에는 images 폴더를 생성하는 기능만 있고, 실제 이미지를 저장하는 코드는 없음(추가구현)
+        
+        #database.py 및 report_writer.py 연결
         self.database = RecorderDatabase(data_dir / "kitting.db")
         self.report_writer = ReportWriter(data_dir)
 
-        reliable = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE)
+        #ros2 qos설정
+        #웹캠에서는 BEST_EFFORT를 사용했는데 여기서는 RELIABLE을 사용
+        # durability=DurabilityPolicy.TRANSIENT_LOCAL
+        #호환되는 Publisher가 이전에 발행한 메시지를 보관하여, 
+        #나중에 연결된 Subscriber도 보관 중인 메시지를 받을 수 있도록 하는 설정
+
+        reliable = QoSProfile(
+            depth=50, 
+            reliability=ReliabilityPolicy.RELIABLE
+            )
+        
         transient_10 = QoSProfile(
             depth=10,
             reliability=ReliabilityPolicy.RELIABLE,
@@ -57,12 +79,26 @@ class KittingRecorder(Node):
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
+
+        #subscrription 생성 -> 콜백함수
         self.create_subscription(
-            OrderReport, "/task/order_report", self._on_order_report, transient_10
+            OrderReport, 
+            "/task/order_report", 
+            self._on_order_report, 
+            transient_10
         )
-        self.create_subscription(TaskEvent, "/task/event", self._on_event, reliable)
+
         self.create_subscription(
-            InventoryState, "/inventory/state", self._on_inventory, transient_1
+            TaskEvent, 
+            "/task/event", self._on_event, 
+            reliable
+            )
+        
+        self.create_subscription(
+            InventoryState, 
+            "/inventory/state", 
+            self._on_inventory, 
+            transient_1
         )
         self.get_logger().info(f"기록 DB 준비 완료: {self.database.path}")
 
@@ -70,23 +106,31 @@ class KittingRecorder(Node):
         self.database.close()
         return super().destroy_node()
 
+    # 주문 결과 저장
+    # 핵심은 ROS 메시지를 SQLite와 JSON에서 사용하기 쉬운 Python 데이터로 변환
     def _on_order_report(self, message: OrderReport) -> None:
         try:
+            # ROS 메시지에 들어있는 작업 시도 데이터를 Python 딕셔너리 리스트로 변환하는 코드
             attempts = [
                 {
-                    "stamp": time_to_iso(row.stamp),
-                    "hole_index": int(row.hole_index),
-                    "item_code": row.item_code,
-                    "attempt": int(row.attempt),
-                    "stage": row.stage,
-                    "code": int(row.code),
-                    "case_id": row.case_id,
-                    "operator_action": row.operator_action,
+                    "stamp": time_to_iso(row.stamp),   # 작업 시간
+                    "hole_index": int(row.hole_index), # 작업 대상 칸 번호
+                    "item_code": row.item_code,        # 제품 또는 블록 코드
+                    "attempt": int(row.attempt),       # 시도 횟수 
+                    "stage": row.stage,                
+                    "code": int(row.code),             # 처리 결과 코드
+                    "case_id": row.case_id,            #예외상황 식별자
+                    "operator_action": row.operator_action,   # 관리자 조치
                 }
                 for row in message.attempts
             ]
+
             skipped = {int(value) for value in message.skipped_holes}
             manual = {int(value) for value in message.manual_holes}
+            # make_hole()함수에서 사용
+
+            # 칸별 작업 결과 만들기 -> 주문 각 칸에 대한 최종 작업 상태를 만드는 코드
+            # hole 박스에 넣을 공간
             holes = [
                 self._make_hole(
                     int(item.hole_index),
@@ -96,6 +140,7 @@ class KittingRecorder(Node):
                     manual,
                 )
                 for item in message.items
+                # message.items에 포함된 항목마다 _make_hole() 함수를 호출
             ]
             order = {
                 "order_id": message.order_id,
