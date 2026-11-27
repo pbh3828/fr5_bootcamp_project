@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+# 관계형 데이터베이스
 import sqlite3
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+# SCHEMA 데이터베이스 구조 정의
+#sql 기본 문법 이건 ai만들었으니 파악
+# SCHEMA = """ ~~~""""까지 데이터베이스에 어떤 테이블이 존재하고, 각 테이블에 어떤 데이터를 저장할지 정의한 구조
+# 주문 전체 기록 -> 칸별 작업 결과 -> 작업 시도 기록 -> 시스템 이벤트-> 재고변화기록
+# CREATE INDEX 데이터 검색 최적화
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
@@ -69,19 +75,21 @@ CREATE INDEX IF NOT EXISTS idx_inventory_slot_stamp ON inventory_log(slot_id, st
 class RecorderDatabase:
     """하나의 SQLite 연결을 소유하고 원자적으로 기록한다."""
 
+    # DB 파일을 저장할 경로를 설정하고 필요한 폴더를 생성-> node.py와 연결됨
     def __init__(self, database_path: Path) -> None:
         self.path = Path(database_path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.connection = sqlite3.connect(self.path)
+        self.connection = sqlite3.connect(self.path)            #sql과 연결
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.execute("PRAGMA journal_mode = WAL")
-        self.connection.executescript(SCHEMA)
+        self.connection.executescript(SCHEMA)                   # 테이블 생성
         self.connection.commit()
 
     def close(self) -> None:
         self.connection.close()
 
+    # 주문 저장 node.py에서 호출되어서쓰임 
     def save_order(
         self,
         order: Mapping[str, Any],
@@ -150,7 +158,7 @@ class RecorderDatabase:
                 ],
             )
         return True
-
+    #이벤트 기록
     def save_event(self, event: Mapping[str, Any]) -> None:
         with self.connection:
             self.connection.execute(
@@ -167,7 +175,7 @@ class RecorderDatabase:
                     event.get("text", ""),
                 ),
             )
-
+    #save_inventory() — 재고 기록
     def save_inventory(self, rows: Iterable[Mapping[str, Any]]) -> int:
         """자리별 measured_at이 달라진 행만 기록하고 저장 수를 반환한다."""
         saved = 0
