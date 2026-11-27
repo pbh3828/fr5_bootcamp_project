@@ -21,7 +21,7 @@
 #     아직 재지 않았다는 뜻이며, 노드는 시작할 때 경고 로그로 알려 준다.
 # [설계서와의 차이] D08 8절 예시에 없는 키를 더했다. D08 본문에 숫자로만 적힌 기준을
 #     코드에 직접 쓰지 않기 위해서다 (D06 6절). 모두 제안이며, 아래에서 '(추가)'로 표시한다.
-#       frames.base_frame, camera.depth_unit_mm,
+#       frames.base_frame, camera.gain, camera.depth_unit_mm,
 #       processing.frame_timeout_s·tf_timeout_s·sync_slop_s·top_percentile·edge_erode_px·
 #       publish_debug_image, block.unit_mm·finger_depth_2x2_mm·gap_edge_margin_mm·
 #       handle_ring_min_share, guides.*, stock.stray_search_margin_mm,
@@ -40,7 +40,11 @@ frames:
 # ---------------- 카메라 (D08 3.1, D13 6절) ----------------
 camera:
   # RealSense 드라이버 토픽 이름. 드라이버 버전에 따라 다르다.
-  # [실측 필요] 미정 (D08 10절 3번, D07 9절 5번). 실물에서 ros2 topic list 로 확인해 고친다
+  # [주의] 드라이버는 영상을 RELIABLE 로 보낸다. 노드는 영상을 RELIABLE 로 구독한다.
+  #        best effort(qos_profile_sensor_data)로 받으면 VM 에서 영상이 한 장도 안 온다 (11-26)
+  #! [이력][실측 확인 완료] 11-26 문강호 아래 세 이름 그대로 확인 (realsense2_camera 4.59.2, ros2 topic list).
+  #      D08 10절 3번, D07 9절 5번 확정
+  #
   # 컬러 영상 (sensor_msgs/Image). 제안 설정: 1280x720, 15 fps
   color_topic: /camera/camera/color/image_raw
   # 컬러에 맞춘 깊이 영상 (sensor_msgs/Image, 16UC1). align_depth 를 켜야 나온다
@@ -48,13 +52,24 @@ camera:
   # 컬러 camera_info (sensor_msgs/CameraInfo). 깊이를 컬러에 맞췄으므로 컬러 것을 쓴다
   info_topic: /camera/camera/color/camera_info
 
-  # 고정 노출값 (드라이버 단위). 자동 노출을 끄고 이 값을 쓴다 (D08 3.1)
-  # [실측 필요] D13 6.2 절차로 정해 적는다. null 이면 아직 정하지 않은 것이다
-  # [주의] 노드는 이 값을 드라이버에 넣지 않는다. 드라이버 매개변수 이름이 미정이라
-  #        (D13 6.2) 실행할 때 사람이 넣는다. 여기는 기록과 시작 경고에만 쓴다
-  exposure: null
-  # 고정 화이트밸런스 (K). [실측 필요] D13 6.2. null 이면 아직 정하지 않은 것이다
-  white_balance: null
+  # 고정 노출값 (드라이버 단위 100 µs, 83 = 8.3 ms). 자동 노출을 끄고 이 값을 쓴다 (D08 3.1)
+  # [주의] 지금은 kitting.launch.py 가 드라이버를 켜지 않아, 드라이버를 켤 때마다 사람이 넣는다
+  #        (README 7.2.5, 매개변수 이름 11-26 확인). 런치에 드라이버를 넣으면 런치가 넘긴다 (TODO(A)):
+  #        rgb_camera.enable_auto_exposure false, rgb_camera.exposure 83, rgb_camera.gain 72
+  #! [이력] 11-26 문강호 null → 83 (매뉴얼 3.2, D13 6.2. 판까지 깊이 500 mm(플랜지 Tool 0 Z 604.3)에서 흰 판
+  #     R 204 G 189 B 212, 하얗게 날아간 점 0 %. 83 은 60 Hz 조명 깜빡임 한 주기라 줄무늬가 없다)
+  exposure: 83
+  # 고정 게인 (드라이버 단위, 기본 64, 범위 0 ~ 128). 노출과 같이 드라이버를 켤 때마다 넣는다 (추가)
+  # [주의] 드라이버에 넣는 방법은 exposure 와 같다 (지금은 사람이, launch에 드라이버를 넣으면 launch가)
+  #! [이력] 11-27 문강호 키 추가, 72 (매뉴얼 3.2 11-26. 64 에서는 흰 판 G 가 180 경계라 72 로 올림)
+  gain: 72
+  # 고정 화이트밸런스 (K). 자동 화이트밸런스를 끄고 이 값을 쓴다 (D08 3.1)
+  # [주의] 드라이버 매개변수 rgb_camera.white_balance 는 실수형이라 5200.0 처럼 소수점을 붙인다
+  #        (5200 으로 넣으면 expected [double] got [integer] 오류). auto_white_balance false 도 같이 넣는다
+  # [주의] 흰 판이 조금 분홍빛이다 (G 만 15 ~ 23 낮음). 화이트밸런스로는 못 고쳐 그대로 두고,
+  #        색 범위(colors)를 이 상태에서 잰다. 노출·게인·화이트밸런스를 바꾸면 colors 를 다시 잰다 (D13 6.3 1번)
+  #! [이력] 11-26 문강호 null → 5200.0 (매뉴얼 3.2. 흰 판 B−R +8. 4900 은 +15 로 푸르스름)
+  white_balance: 5200.0
 
   # 깊이 치우침 = 읽은 깊이 − 실제 거리 (mm). 노드는 읽은 깊이에서 이 값을 뺀다 (D13 6.4)
   # 범위 -10 ~ 10 (default: 0.0). [실측 필요] D13 6.4 절차 (ChArUco 보드 세 거리 평균)
