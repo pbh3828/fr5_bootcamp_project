@@ -1,210 +1,363 @@
-"""state_bridge.py - 컨트롤러 상태를 읽어 ROS 토픽과 UI 로 내보낸다.
+"""node.py - kitting_motion ROS 2 노드.
 
-구성
-- StateReader : RobotIO 로 관절/TCP/이동완료를 한 번 읽는다 (ROS 발행 없음, 시험 쉬움)
-- StateBridge : 별도 스레드에서 주기적으로 읽어 두 토픽을 발행한다
-    - JointState (rad)     기본 /kitting/joint_states
-    - String(JSON)         기본 /robot/status
-- JointRates / range_status / build_rows : UI 가 쓰는 순수 계산 (Qt 없음)
+액션  motion/go_pose, motion/pick, motion/place
+서비스 motion/check_reach, motion/get_grip_state, motion/emergency_stop, motion/reset_stop
 
-주의: 기본 관절 토픽을 /joint_states 가 아닌 /kitting/joint_states 로 둔 이유는
-MoveIt 데모(가상 팔)의 joint_state_broadcaster 가 이미 /joint_states 를 발행하기 때문이다.
-가상 팔을 끄고 실제 팔만 보여 줄 때는 joint_topic 을 /joint_states 로 바꾼다.
+실행 구성: MultiThreadedExecutor + callback group 2개
+- svc_group (Reentrant): 액션/서비스 서버. 이동 시퀀스는 여기서 오래 돈다.
+- io_group  (Reentrant): Command Server 클라이언트, /compute_ik 클라이언트. 서버 콜백 안에서 부르므로 분리한다.
+상태 구독(StateBridge)은 기본 group 에 둔다. 서버 콜백이 길어도 상태가 계속 갱신된다.
+
+이 파일은 문법 검사만 했다. ROS 에서 실행해 본 적이 없다.
+[확인 필요] 표시는 설계서/인터페이스 패키지와 대조해야 하는 가정이다. robot_io.py 가 이미 있으면 아래 어댑터를 그쪽으로 바꾼다.
 """
-import json
-import math
+import re
 import threading
 import time
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
-from .pose_conv import PoseMM
-from .robot_io import CommandError
+import numpy as np
+import rclpy
+import yaml
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from scipy.spatial.transform import Rotation as R
+from std_srvs.srv import Trigger
 
-JOINT_NAMES = ["j1", "j2", "j3", "j4", "j5", "j6"]
+from fairino_msgs.srv import RemoteCmdInterface                       # [확인 필요] cmd_str / cmd_res
+from kitting_interfaces.action import GoPose, Pick, Place             # [확인 필요] 패키지/필드 이름
+from kitting_interfaces.msg import GripState                          # [확인 필요] state, width_mm, verified
+from kitting_interfaces.srv import CheckReach, GetGripState          # [확인 필요]
 
-# FR5_project_point.xlsx 의 교시점 13개에서 뽑은 관절 최소/최대(deg).
-# 하드웨어 한계가 아니라 "실제로 교시한 범위"이다. 표시용 기준이며 안전 한도는 motions.py 에서 따로 정한다.
-TAUGHT_RANGE_DEG = [
-    (-88.928, 88.263),
-    (-81.401, -56.971),
-    (91.033, 116.096),
-    (-141.996, -107.243),
-    (-88.969, -87.644),
-    (0.756, 18.744),
-]
-
-
-@dataclass(frozen=True)
-class RobotSnapshot:
-    stamp: float
-    connected: bool
-    joints_deg: Optional[List[float]]
-    tcp: Optional[PoseMM]
-    motion_done: Optional[bool]
-    error: str = ""
+from . import motions as M
+from .reach import MoveItIK, ReachConfig, check_targets
+from .state_bridge import StateBridge
 
 
-def snapshot_to_dict(s: RobotSnapshot) -> dict:
-    tcp = None
-    if s.tcp is not None:
-        tcp = {k: v for k, v in zip(("x", "y", "z", "rx", "ry", "rz"), s.tcp.as_tuple())}
-    return {
-        "stamp": s.stamp,
-        "connected": s.connected,
-        "joints_deg": s.joints_deg,
-        "tcp": tcp,
-        "motion_done": s.motion_done,
-        "error": s.error,
-    }
+def _pos_quat_from_tcp(tcp) -> Tuple[np.ndarray, np.ndarray]:
+    """(x,y,z mm, rx,ry,rz deg) -> (pos m, quat xyzw). 오일러는 R = Rz*Ry*Rx (scipy 'xyz' 외재)."""
+    pos = np.array(tcp[:3], float) / 1000.0
+    quat = R.from_euler("xyz", tcp[3:6], degrees=True).as_quat()
+    return pos, quat
 
 
-def snapshot_to_json(s: RobotSnapshot) -> str:
-    return json.dumps(snapshot_to_dict(s), ensure_ascii=False)
+class CmdClient:
+    """Command Server(fairino_remote_command_service) 호출. spin 하지 않고 폴링한다."""
+
+    def __init__(self, node: Node, group, timeout_s: float = 2.0, srv: str = "/fairino_remote_command_service"):
+        self._cli = node.create_client(RemoteCmdInterface, srv, callback_group=group)
+        self._timeout = timeout_s
+
+    def call(self, cmd: str) -> Optional[str]:
+        req = RemoteCmdInterface.Request()
+        req.cmd_str = cmd
+        fut = self._cli.call_async(req)
+        t0 = time.monotonic()
+        while not fut.done():
+            if time.monotonic() - t0 > self._timeout:
+                fut.cancel()
+                return None
+            time.sleep(0.005)
+        res = fut.result()
+        return None if res is None else str(res.cmd_res)
 
 
-class StateReader:
-    """서버에서 상태를 한 번 읽는다. 실패해도 예외 대신 connected=False 스냅샷을 돌려준다."""
+class RobotAdapter:
+    """RobotPort 구현. 명령 문자열은 D09 3.1 표기를 따랐다 [확인 필요]."""
 
-    def __init__(self, io, read_tcp: bool = True, read_done: bool = True, clock=time.time):
-        self._io = io
-        self._read_tcp = read_tcp
-        self._read_done = read_done
-        self._clock = clock
+    def __init__(self, cmd: CmdClient, bridge: StateBridge, tool_num: int = 1):
+        self.cmd, self.bridge = cmd, bridge
+        self.softestop = False
 
-    def poll_once(self) -> RobotSnapshot:
-        try:
-            joints = self._io.get_joints_deg()
-            tcp = self._io.get_tcp_pose() if self._read_tcp else None
-            done = self._io.motion_done() if self._read_done else None
-        except CommandError as e:
-            return RobotSnapshot(self._clock(), False, None, None, None, str(e))
-        except Exception as e:  # 서비스 종료 등 예기치 못한 오류도 UI 에는 연결 끊김으로 보인다
-            return RobotSnapshot(self._clock(), False, None, None, None, f"{type(e).__name__}: {e}")
-        return RobotSnapshot(self._clock(), True, list(joints), tcp, done, "")
+    def _ok(self, res: Optional[str]) -> bool:
+        return res is not None and res.strip().startswith("0")
 
-
-class StateBridge:
-    """주기적으로 읽어 JointState 와 JSON 상태를 발행한다. RobotIO 호출은 호출 락으로 직렬화된다."""
-
-    def __init__(self, node, io, rate_hz: float = 5.0,
-                 joint_topic: str = "/kitting/joint_states",
-                 status_topic: str = "/robot/status",
-                 read_tcp: bool = True, read_done: bool = True):
-        from sensor_msgs.msg import JointState
-        from std_msgs.msg import String
-        self._JointState = JointState
-        self._String = String
-        self._node = node
-        self._reader = StateReader(io, read_tcp, read_done)
-        self._period = 1.0 / float(rate_hz)
-        self._pub_js = node.create_publisher(JointState, joint_topic, 10)
-        self._pub_st = node.create_publisher(String, status_topic, 10)
-        self._stop = threading.Event()
-        self._thread = None
-        self._lock = threading.Lock()
-        self._latest = None
-
-    @property
-    def latest(self) -> Optional[RobotSnapshot]:
-        with self._lock:
-            return self._latest
-
-    def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+    def move_j(self, joints_deg, v):
+        j = ",".join(f"{x:.4f}" for x in joints_deg)
+        if not self._ok(self.cmd.call(f"JNTPoint(1,{j})")):
             return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="state_bridge", daemon=True)
-        self._thread.start()
+        self.cmd.call(f"MoveJ(JNT1,{v},1,0)")
 
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=2.0)
+    def move_l(self, pos_m, quat_xyzw, v):
+        x, y, z = (float(p) * 1000.0 for p in pos_m)
+        rx, ry, rz = R.from_quat(quat_xyzw).as_euler("xyz", degrees=True)
+        if not self._ok(self.cmd.call(f"CARTPoint(1,{x:.3f},{y:.3f},{z:.3f},{rx:.4f},{ry:.4f},{rz:.4f})")):
+            return
+        self.cmd.call(f"MoveL(CART1,{v},1,0)")
 
-    def _run(self) -> None:
-        next_t = time.time()
-        while not self._stop.is_set():
-            snap = self._reader.poll_once()
-            with self._lock:
-                self._latest = snap
-            self._publish(snap)
-            next_t += self._period
-            delay = next_t - time.time()
-            if delay < 0:
-                next_t = time.time()
-                delay = 0.0
-            self._stop.wait(delay)
+    def wait_done(self, timeout_s: float) -> bool:
+        """robot_motion_done 이 연속 3번 1 이면 도착 (D09 3.3). 오래된 1 을 피하려고 0.3초는 기다린다."""
+        t0 = time.monotonic()
+        seen_busy, ok_count = False, 0
+        while time.monotonic() - t0 < timeout_s:
+            s = self.bridge.latest
+            if s is None or not s.connected:
+                return False
+            if s.motion_done is False:
+                seen_busy, ok_count = True, 0
+            elif s.motion_done and (seen_busy or time.monotonic() - t0 > 0.3):
+                ok_count += 1
+                if ok_count >= 3:
+                    return True
+            time.sleep(0.05)
+        return False
 
-    def _publish(self, s: RobotSnapshot) -> None:
-        msg = self._String()
-        msg.data = snapshot_to_json(s)
-        self._pub_st.publish(msg)
-        if s.connected and s.joints_deg:
-            js = self._JointState()
-            js.header.stamp = self._node.get_clock().now().to_msg()
-            js.name = list(JOINT_NAMES)
-            js.position = [math.radians(v) for v in s.joints_deg]
-            self._pub_js.publish(js)
+    def tcp(self):
+        s = self.bridge.latest
+        if s is None or s.tcp is None:
+            raise RuntimeError("TCP 상태 없음")
+        return _pos_quat_from_tcp(s.tcp)
 
+    def status(self) -> dict:
+        s = self.bridge.latest
+        if s is None or not s.connected:
+            return {"connected": False}
+        return {"connected": True, "estop": bool(s.estop), "softestop": self.softestop,
+                "protective": bool(s.abnormal_stop), "fault": bool(s.fault)}   # abnormal_stop 의미 [확인 필요]
 
-class JointRates:
-    """연속된 관절값에서 변화 속도(deg/s)를 구한다. 급변을 완화하려고 지수 평활을 쓴다."""
-
-    def __init__(self, alpha: float = 0.5):
-        self._alpha = alpha
-        self._prev = None
-        self._prev_t = None
-        self._rates = [0.0] * 6
-
-    def update(self, stamp: float, joints_deg: Sequence[float]) -> List[float]:
-        if self._prev is not None and stamp > self._prev_t:
-            dt = stamp - self._prev_t
-            raw = [(c - p) / dt for c, p in zip(joints_deg, self._prev)]
-            a = self._alpha
-            self._rates = [a * r + (1 - a) * old for r, old in zip(raw, self._rates)]
-        self._prev = list(joints_deg)
-        self._prev_t = stamp
-        return list(self._rates)
-
-    def reset(self) -> None:
-        self._prev = None
-        self._prev_t = None
-        self._rates = [0.0] * 6
+    def stop(self):
+        self.cmd.call("StopMotion()")
 
 
-def range_status(value: float, lo: float, hi: float,
-                 margin: float = 15.0, tol: float = 1.0) -> str:
-    """교시 범위 기준 표시 상태.
+class GripAdapter:
+    """GripPort 구현. percent_to_mm 는 gripper.yaml 의 두 점으로 선형 변환."""
 
-    ok: 범위 안(경계에서 tol 도까지 허용 - 교시점 자체가 범위 끝에 있기 때문)
-    warn: 범위 밖이지만 margin 도 이내, out: 그 밖.
-    """
-    if lo - tol <= value <= hi + tol:
-        return "ok"
-    if lo - margin <= value <= hi + margin:
-        return "warn"
-    return "out"
+    def __init__(self, cmd: CmdClient, bridge: StateBridge, gcfg: dict):
+        self.cmd, self.bridge, self.g = cmd, bridge, gcfg
+        p = gcfg.get("percent_to_mm", [0, 0, 100, 40])
+        flat = [float(v) for pair in p for v in (pair if isinstance(pair, (list, tuple)) else [pair])]
+        self._p0, self._m0, self._p1, self._m1 = flat[:4]
+        self._timeout = float(gcfg.get("motion_timeout_s", 3.0))
+
+    def _move(self, pct: float) -> bool:
+        if self.cmd.call("ActGripper(1,1)") is None:
+            return False
+        if self.cmd.call(f"MoveGripper(1,{pct})") is None:
+            return False
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < self._timeout:
+            s = self.bridge.latest
+            if s is not None and s.grip_motion_done:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def open(self) -> bool:
+        return self._move(float(self.g.get("open_percent", 100)))
+
+    def close(self) -> bool:
+        return self._move(float(self.g.get("close_percent", 0)))
+
+    def state(self) -> M.GripInfo:
+        res = self.cmd.call("GetGripperCurPosition")
+        nums = re.findall(r"-?\d+\.?\d*", res or "")
+        if len(nums) < 3:
+            return M.GripInfo(M.UNKNOWN, None, False)
+        pos = float(nums[-1])                                    # res,fault,position [확인 필요]
+        mm = self._m0 + (pos - self._p0) * (self._m1 - self._m0) / (self._p1 - self._p0)
+        return M.GripInfo(M.UNKNOWN, mm, bool(self.g.get("verified", False)))
 
 
-def build_rows(status: dict, rates: Sequence[float],
-               ranges: Sequence = TAUGHT_RANGE_DEG, margin: float = 15.0) -> List[Dict]:
-    """UI 가 그대로 그릴 수 있는 관절별 행 6개. 값이 없으면 value 는 None."""
-    joints = status.get("joints_deg")
-    rows = []
-    for i in range(6):
-        lo, hi = ranges[i]
-        if joints is None:
-            rows.append({"name": f"J{i+1}", "value": None, "rate": None,
-                         "lo": lo, "hi": hi, "fraction": None, "state": "none"})
-            continue
-        v = float(joints[i])
-        span_lo, span_hi = lo - margin, hi + margin
-        frac = (v - span_lo) / (span_hi - span_lo)
-        rows.append({
-            "name": f"J{i+1}", "value": v, "rate": float(rates[i]),
-            "lo": lo, "hi": hi,
-            "fraction": max(0.0, min(1.0, frac)),
-            "state": range_status(v, lo, hi, margin),
-        })
-    return rows
+class KittingMotionNode(Node):
+    def __init__(self):
+        super().__init__("kitting_motion")
+        self.declare_parameter("cell_yaml", "")
+        self.declare_parameter("gripper_yaml", "")
+        self.declare_parameter("planning_group", "")
+        self.declare_parameter("tcp_link", "pgea_tcp")
+        self.declare_parameter("joint_lo_deg", [0.0] * 0)       # URDF 한계. 비어 있으면 check_reach 거부
+        self.declare_parameter("joint_hi_deg", [0.0] * 0)
+
+        with open(self.get_parameter("cell_yaml").value, encoding="utf-8") as f:
+            self.cell = yaml.safe_load(f)
+        with open(self.get_parameter("gripper_yaml").value, encoding="utf-8") as f:
+            self.gcfg = yaml.safe_load(f)
+        rb, hh = self.cell["robot"], self.cell["heights"]
+        self.heights = hh
+        self.joint_names = rb.get("joint_names", ["j1", "j2", "j3", "j4", "j5", "j6"])
+
+        self.svc_group = ReentrantCallbackGroup()
+        self.io_group = ReentrantCallbackGroup()
+
+        self.bridge = StateBridge(self, rate_hz=10.0, joint_names=self.joint_names)
+        cmd = CmdClient(self, self.io_group, timeout_s=float(rb.get("cmd_timeout_s", 2.0)))
+        self.robot = RobotAdapter(cmd, self.bridge, int(rb.get("tool_num", 1)))
+        self.grip = GripAdapter(cmd, self.bridge, self.gcfg)
+
+        self.mcfg = M.MotionConfig(
+            safe_height_m=float(hh["safe_height_m"]),
+            approach_m=float(hh["approach_mm"]) / 1000.0,
+            slow_zone_m=float(hh["slow_zone_mm"]) / 1000.0,
+            v_movej=float(rb.get("v_movej", 30)),
+            v_movel_fast=float(rb.get("v_movel_fast", 20)),
+            v_movel_slow=float(rb.get("v_movel_slow", 5)),
+            expected_width_mm=float(self.gcfg.get("expected_width_mm", 25.0)),
+            width_tol_mm=float(self.gcfg.get("width_tolerance_mm", 3.0)),
+            empty_below_mm=float(self.gcfg.get("empty_below_mm", 5.0)),
+            poses_deg=self.cell.get("poses_deg") or {},
+        )
+        self.cancel = threading.Event()
+        self.motions = M.Motions(self.robot, self.grip, self.mcfg, self.cancel)
+        self._busy = threading.Lock()
+
+        self.ik = MoveItIK(self, self.get_parameter("planning_group").value,
+                           self.get_parameter("tcp_link").value, self.joint_names,
+                           callback_group=self.io_group)
+        self.reach_cfg = ReachConfig(
+            approach_m=self.mcfg.approach_m,
+            limit_margin_deg=float(rb.get("joint_limit_margin_deg", 5.0)),
+            j6_ref_deg=rb.get("j6_ref_deg"),
+        )
+
+        g = self.svc_group
+        self.create_service(CheckReach, "motion/check_reach", self._on_check_reach, callback_group=g)
+        self.create_service(GetGripState, "motion/get_grip_state", self._on_get_grip, callback_group=g)
+        self.create_service(Trigger, "motion/emergency_stop", self._on_estop, callback_group=g)
+        self.create_service(Trigger, "motion/reset_stop", self._on_reset, callback_group=g)
+        for typ, name, fn in ((GoPose, "motion/go_pose", self._exec_go),
+                              (Pick, "motion/pick", self._exec_pick),
+                              (Place, "motion/place", self._exec_place)):
+            ActionServer(self, typ, name, execute_callback=fn, goal_callback=self._on_goal,
+                         cancel_callback=self._on_cancel, callback_group=g)
+
+    # ---- 서비스 ----
+    def _grip_msg(self, info: Optional[M.GripInfo]) -> GripState:
+        m = GripState()
+        if info is not None:
+            m.state, m.verified = info.state, bool(info.verified)
+            m.width_mm = float(info.width_mm) if info.width_mm is not None else 0.0
+        return m
+
+    def _on_get_grip(self, req, res):
+        info = self.grip.state()
+        info.state = M.classify_grip(info, self.mcfg.expected_width_mm, self.mcfg.width_tol_mm,
+                                     self.mcfg.empty_below_mm)
+        res.code, res.grip = M.OK, self._grip_msg(info)
+        return res
+
+    def _on_check_reach(self, req, res):
+        n = len(req.targets)
+        lo = list(self.get_parameter("joint_lo_deg").value)
+        hi = list(self.get_parameter("joint_hi_deg").value)
+        snap = self.bridge.latest
+        state = None
+        if snap is not None and snap.connected and snap.joints_deg:
+            state = [float(np.radians(v)) for v in snap.joints_deg]
+        if len(lo) != 6 or len(hi) != 6:
+            res.code, res.reachable, res.reasons = M.MOTIONFAILED, [False] * n, ["NOLIMITS"] * n
+            return res
+        targets = [[p.position.x, p.position.y, p.position.z] for p in req.targets]
+        ok, why = check_targets(targets, [float(y) for y in req.yaws], state, self.ik,
+                                np.radians(lo).tolist(), np.radians(hi).tolist(), self.reach_cfg)
+        res.code, res.reachable, res.reasons = M.OK, ok, why
+        return res
+
+    def _on_estop(self, req, res):
+        self.robot.softestop = True
+        self.cancel.set()
+        self.robot.stop()
+        res.success, res.message = True, "softestop"
+        return res
+
+    def _on_reset(self, req, res):
+        self.robot.softestop = False
+        self.cancel.clear()
+        res.success, res.message = True, "reset"
+        return res
+
+    # ---- 액션 공통 ----
+    def _on_goal(self, goal):
+        if self.robot.softestop or self._busy.locked():
+            return GoalResponse.REJECT
+        return GoalResponse.ACCEPT
+
+    def _on_cancel(self, goal_handle):
+        self.cancel.set()
+        self.robot.stop()
+        return CancelResponse.ACCEPT
+
+    def _run(self, goal_handle, result_msg, feedback_cls, fn):
+        if not self._busy.acquire(blocking=False):
+            goal_handle.abort()
+            result_msg.code = M.MOTIONFAILED
+            return result_msg
+        try:
+            if not self.robot.softestop:
+                self.cancel.clear()
+
+            def fb(stage, p):
+                msg = feedback_cls()
+                msg.stage, msg.progress = stage, float(p)    # Pick/Place 피드백에 progress 가 없으면 [확인 필요]
+                goal_handle.publish_feedback(msg)
+
+            r = fn(fb)
+            result_msg.code = int(r.code)
+            if hasattr(result_msg, "grip"):
+                result_msg.grip = self._grip_msg(r.grip)
+            if r.code == M.OK:
+                goal_handle.succeed()
+            elif r.code == M.CANCELED and goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+            else:
+                goal_handle.abort()
+            return result_msg
+        finally:
+            self._busy.release()
+
+    def _exec_go(self, gh):
+        return self._run(gh, GoPose.Result(), GoPose.Feedback, lambda fb: self.motions.go_pose(gh.request.pose_name, fb))
+
+    def _grip_depth(self, item_code: str) -> Optional[float]:
+        for size, mm in (self.gcfg.get("grip_depth_mm") or {}).items():
+            if str(item_code).startswith(str(size)):
+                return float(mm) / 1000.0
+        return None
+
+    def _exec_pick(self, gh):
+        q = gh.request
+        depth = self._grip_depth(q.item_code)
+        if depth is None:
+            gh.abort()
+            r = Pick.Result()
+            r.code = M.MOTIONFAILED
+            return r
+        p = q.top_pose.position
+        return self._run(gh, Pick.Result(), Pick.Feedback, lambda fb: self.motions.pick(
+            [p.x, p.y, p.z], q.grasp_yaw, depth, q.expected_width_mm or None, fb))
+
+    def _release_above(self, target_type: int) -> Optional[float]:
+        key = {0: "release_above_plate_mm", 1: "release_above_ng_mm", 2: "release_above_slot_mm",
+               3: "release_above_plate_mm"}.get(int(target_type))      # 3(JIG) 매핑 [확인 필요]
+        v = self.heights.get(key) if key else None
+        return None if v is None else float(v) / 1000.0
+
+    def _exec_place(self, gh):
+        q = gh.request
+        rel = self._release_above(q.target_type)
+        if rel is None:
+            gh.abort()
+            r = Place.Result()
+            r.code = M.MOTIONFAILED
+            return r
+        p = q.target_pose.position
+        return self._run(gh, Place.Result(), Place.Feedback, lambda fb: self.motions.place(
+            [p.x, p.y, p.z], q.yaw, rel, q.expected_width_mm or None, fb))
+
+
+def main():
+    rclpy.init()
+    node = KittingMotionNode()
+    ex = MultiThreadedExecutor(num_threads=6)
+    ex.add_node(node)
+    try:
+        ex.spin()
+    finally:
+        node.bridge.stop()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,42 +1,157 @@
+"""reach.py - CheckReach 계산부 (D09 7).
+
+MoveIt 2 의 IK 로 목표 위치들이 닿는지 미리 본다. 로봇은 움직이지 않는다.
+- check_targets : ROS 없이 시험 가능 (ik 함수를 주입받는다)
+- MoveItIK      : /compute_ik 어댑터. 콜백 안에서 불러도 막히지 않게 spin 을 하지 않고 future 를 폴링한다.
+                  서비스 콜백과 다른(또는 Reentrant) callback group + MultiThreadedExecutor 에서 써야 한다.
+
+사유: NOSTATE, IKFAIL, COLLISION, JOINTLIMIT, LINEJUMP, J6RANGE
+기본 임계값은 설계서 텍스트가 깨져 있어 추정이다. 설계서 D09 7.2, cell.yaml 과 대조할 것.
+"""
 import math
-from kitting_motion.reach import ReachConfig, check_targets
+import time
+from dataclasses import dataclass
+from typing import Callable, List, Optional, Sequence, Tuple
 
-LO = [-math.pi] * 6
-HI = [math.pi] * 6
-POS = [[0.3, 0.0, 0.1]]
-YAW = [0.0]
-SEED = [0.0] * 6
+import numpy as np
+from scipy.spatial.transform import Rotation as R
 
-
-def run(ik, state=SEED, cfg=ReachConfig()):
-    return check_targets(POS, YAW, state, ik, LO, HI, cfg)
-
-
-def test_ok():
-    ik = lambda p, q, s: ("ok", [0.1, 0.3, 0.4, 0.5, 0.6, 0.7])
-    assert run(ik) == ([True], [""])
+NOSTATE = "NOSTATE"
+IKFAIL = "IKFAIL"
+COLLISION = "COLLISION"
+JOINTLIMIT = "JOINTLIMIT"
+LINEJUMP = "LINEJUMP"
+J6RANGE = "J6RANGE"
 
 
-def test_nostate():
-    ik = lambda p, q, s: ("ok", [0.0] * 6)
-    assert run(ik, state=None) == ([False], ["NOSTATE"])
+@dataclass(frozen=True)
+class ReachConfig:
+    approach_m: float = 0.060
+    n_line: int = 5
+    max_jump_deg: float = 10.0
+    limit_margin_deg: float = 5.0
+    j6_ref_deg: Optional[float] = None
+    j6_half_range_deg: float = 90.0
 
 
-def test_ikfail_and_collision():
-    assert run(lambda p, q, s: ("fail", None)) == ([False], ["IKFAIL"])
-    assert run(lambda p, q, s: ("collision", None)) == ([False], ["COLLISION"])
+IkFn = Callable[[Sequence[float], Sequence[float], Sequence[float]], Tuple[str, Optional[List[float]]]]
 
 
-def test_jointlimit():
-    ik = lambda p, q, s: ("ok", [0, 0, 0, 0, 0, 3.2])
-    assert run(ik) == ([False], ["JOINTLIMIT"])
+def tcp_quat_for_yaw(yaw_rad: float) -> np.ndarray:
+    q = R.from_euler("z", yaw_rad) * R.from_euler("x", math.pi)
+    return q.as_quat()
 
 
-def test_linejump():
-    ik = lambda p, q, s: ("ok", [0, 0, 0, 0, 0, 0.0 if p[2] > 0.15 else 0.5])
-    assert run(ik) == ([False], ["LINEJUMP"])
+def line_points(pos_m: Sequence[float], approach_m: float, n: int) -> List[np.ndarray]:
+    p = np.asarray(pos_m, float)
+    top = p + np.array([0.0, 0.0, approach_m])
+    if n < 2:
+        return [p]
+    return [top + (p - top) * (i / (n - 1)) for i in range(n)]
 
 
-def test_j6range():
-    ik = lambda p, q, s: ("ok", [0, 0, 0, 0, 0, 2.0])
-    assert run(ik, cfg=ReachConfig(j6_ref_deg=0.0)) == ([False], ["J6RANGE"])
+def check_limits(q_rad, lo_rad, hi_rad, margin_deg: float) -> bool:
+    m = math.radians(margin_deg)
+    return all(l + m <= v <= h - m for v, l, h in zip(q_rad, lo_rad, hi_rad))
+
+
+def check_one(pos_m, yaw_rad, seed_rad, ik: IkFn, lo_rad, hi_rad, cfg: ReachConfig) -> Tuple[bool, str]:
+    quat = tcp_quat_for_yaw(yaw_rad)
+    prev = list(seed_rad)
+    prev_sol = None
+    for p in line_points(pos_m, cfg.approach_m, cfg.n_line):
+        status, sol = ik(p.tolist(), quat.tolist(), prev)
+        if status == "collision":
+            return False, COLLISION
+        if status != "ok" or sol is None:
+            return False, IKFAIL
+        if not check_limits(sol, lo_rad, hi_rad, cfg.limit_margin_deg):
+            return False, JOINTLIMIT
+        if prev_sol is not None:
+            jump = max(abs(a - b) for a, b in zip(sol, prev_sol))
+            if math.degrees(jump) > cfg.max_jump_deg:
+                return False, LINEJUMP
+        if cfg.j6_ref_deg is not None:
+            if abs(math.degrees(sol[5]) - cfg.j6_ref_deg) > cfg.j6_half_range_deg:
+                return False, J6RANGE
+        prev_sol = sol
+        prev = sol
+    return True, ""
+
+
+def check_targets(targets_m, yaws_rad, state_rad, ik: IkFn, lo_rad, hi_rad,
+                  cfg: ReachConfig = ReachConfig()) -> Tuple[List[bool], List[str]]:
+    n = len(targets_m)
+    if len(yaws_rad) != n:
+        raise ValueError("targets 와 yaws 길이가 다름")
+    if state_rad is None:
+        return [False] * n, [NOSTATE] * n
+    ok, why = [], []
+    for pos, yaw in zip(targets_m, yaws_rad):
+        r, s = check_one(pos, yaw, state_rad, ik, lo_rad, hi_rad, cfg)
+        ok.append(r)
+        why.append(s)
+    return ok, why
+
+
+class MoveItIK:
+    """/compute_ik 어댑터 (방식 B: callback group 분리 + future 폴링).
+
+    callback_group 에는 서비스/액션 서버와 다른 group 이나 ReentrantCallbackGroup 을 준다.
+    실행기는 MultiThreadedExecutor 여야 한다. 단일 스레드면 폴링 중에 응답을 처리할 수 없어 시간 초과가 난다.
+    """
+
+    def __init__(self, node, group: str, tip_link: str, joint_names: Sequence[str],
+                 frame: str = "base_link", timeout_s: float = 0.1, srv: str = "/compute_ik",
+                 callback_group=None, poll_s: float = 0.005):
+        from moveit_msgs.srv import GetPositionIK
+        self._Req = GetPositionIK.Request
+        self._group = group
+        self._tip = tip_link
+        self._names = list(joint_names)
+        self._frame = frame
+        self._timeout = float(timeout_s)
+        self._poll = poll_s
+        self._cli = node.create_client(GetPositionIK, srv, callback_group=callback_group)
+
+    def ready(self, wait_s: float = 0.0) -> bool:
+        return self._cli.wait_for_service(timeout_sec=wait_s)
+
+    def __call__(self, pos_m, quat_xyzw, seed_rad):
+        from builtin_interfaces.msg import Duration
+        from geometry_msgs.msg import PoseStamped
+        req = self._Req()
+        r = req.ik_request
+        r.group_name = self._group
+        r.avoid_collisions = True
+        r.ik_link_name = self._tip
+        r.robot_state.joint_state.name = self._names
+        r.robot_state.joint_state.position = [float(v) for v in seed_rad]
+        ps = PoseStamped()
+        ps.header.frame_id = self._frame
+        ps.pose.position.x, ps.pose.position.y, ps.pose.position.z = [float(v) for v in pos_m]
+        (ps.pose.orientation.x, ps.pose.orientation.y,
+         ps.pose.orientation.z, ps.pose.orientation.w) = [float(v) for v in quat_xyzw]
+        r.pose_stamped = ps
+        sec = int(self._timeout)
+        r.timeout = Duration(sec=sec, nanosec=int((self._timeout - sec) * 1e9))
+        fut = self._cli.call_async(req)
+        t0 = time.monotonic()
+        while not fut.done():
+            if time.monotonic() - t0 > self._timeout + 1.0:
+                fut.cancel()
+                return "fail", None
+            time.sleep(self._poll)
+        res = fut.result()
+        if res is None:
+            return "fail", None
+        code = res.error_code.val
+        if code == 1:
+            js = res.solution.joint_state
+            pos = dict(zip(js.name, js.position))
+            if any(n not in pos for n in self._names):
+                return "fail", None
+            return "ok", [pos[n] for n in self._names]
+        if code == -12:  # GOAL_IN_COLLISION (moveit_msgs/MoveItErrorCodes 로 확인 필요)
+            return "collision", None
+        return "fail", None

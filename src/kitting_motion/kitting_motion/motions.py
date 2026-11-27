@@ -1,159 +1,230 @@
-"""motions.py - 안전 검사를 거치는 팔 이동.
+"""motions.py - GoPose / Pick / Place 이동 순서 (D09 5). ROS 에 의존하지 않는다.
 
-모든 이동은 move_joint_to() 를 지난다. 이동 전에 속도, 관절 범위, 작업 영역(xyz),
-한 번에 움직이는 각도를 검사하고, 하나라도 어기면 SafetyError 로 멈춘다(자동 보정 없음).
-기본값은 dry_run=True 라서 명령을 서버로 보내지 않고 계획만 출력한다.
+로봇과 그리퍼는 포트(Protocol)로 주입받는다. node.py 가 실제 어댑터를 만들어 넣는다.
+각 함수는 MotionResult(code, grip, stage) 를 돌려주고, 단계마다 feedback(stage, progress) 를 부른다.
 
-교시점 좌표는 FR5_project_point.xlsx 에서 옮긴 값이다(웹앱에서 직접 교시).
+높이 규칙(설계서 텍스트가 깨져 있어 해석한 것이니 D09 5.x 와 대조할 것):
+- safe_height_m : 목표(또는 현재) 위로 올리는 여유 높이
+- approach_m    : 목표 바로 위 접근 높이
+- slow_zone_m   : 이 높이부터는 느린 속도로 내려감 (Place)
+grip_depth_m, release_above_m 는 기본값을 두지 않았다. 잘못 넣으면 블록을 떨어뜨리거나 누르므로 호출하는 쪽이 정한다.
 """
-import time
+import math
+import threading
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Optional, Protocol, Sequence, Tuple
 
-from .pose_conv import PoseMM
-from .robot_io import CommandError, PointBank, build_movej_point, build_stop
+import numpy as np
+from scipy.spatial.transform import Rotation as R
+
+# 결과 코드 (설계서 D06/D07 값). kitting_interfaces 의 ResultCode 와 대조할 것.
+OK = 0
+EMPTYGRASP = 103
+GRASPWIDTHABNORMAL = 104
+PROTECTIVESTOP = 202
+DROPPEDUNKNOWN = 203
+NODETIMEOUT = 206
+ROBOTFAULT = 207
+MOTIONFAILED = 208
+CANCELED = 209
+SOFTESTOP = 210
+
+HOLDING, EMPTY, ABNORMAL, UNKNOWN = "HOLDING", "EMPTY", "ABNORMAL", "UNKNOWN"
 
 
-class SafetyError(CommandError):
-    """안전 검사 실패. 팔은 움직이지 않았거나, 이미 정지 명령을 보낸 상태다."""
+@dataclass
+class GripInfo:
+    state: str = UNKNOWN
+    width_mm: Optional[float] = None
+    verified: bool = False
 
 
-@dataclass(frozen=True)
-class TaughtPoint:
-    name: str
-    joints_deg: Tuple[float, float, float, float, float, float]
-    pose: PoseMM
+@dataclass
+class MotionResult:
+    code: int
+    grip: Optional[GripInfo] = None
+    stage: str = ""
 
 
-def _tp(name, pose, joints):
-    return TaughtPoint(name, tuple(joints), PoseMM(*pose))
+class RobotPort(Protocol):
+    def move_j(self, joints_deg: Sequence[float], v: float) -> None: ...
+    def move_l(self, pos_m: Sequence[float], quat_xyzw: Sequence[float], v: float) -> None: ...
+    def wait_done(self, timeout_s: float) -> bool: ...
+    def tcp(self) -> Tuple[np.ndarray, np.ndarray]: ...      # (pos_m, quat_xyzw)
+    def status(self) -> dict: ...                            # connected, estop, softestop, fault, protective
+    def stop(self) -> None: ...
 
 
-TAUGHT_POINTS: Dict[str, TaughtPoint] = {p.name: p for p in [
-    _tp("Origin", (-543.076, -126.709, 364.330, -178.149, 1.899, 85.865),
-        (2.317, -81.401, 98.007, -108.660, -88.322, 6.512)),
-    _tp("RightCenter", (-119.000, 567.438, 364.335, -178.148, 1.899, 85.866),
-        (-88.615, -77.472, 94.496, -108.052, -88.291, 5.633)),
-    _tp("LeftCenter", (86.916, -594.236, 364.328, -178.148, 1.898, 85.866),
-        (88.263, -75.719, 91.033, -107.243, -88.182, 2.459)),
-    _tp("RightApp", (-118.686, 565.268, 202.588, -176.103, 2.401, -7.280),
-        (-88.599, -68.467, 108.419, -134.169, -88.220, 8.829)),
-    _tp("Place1", (-118.685, 587.635, 169.783, -176.102, 2.401, 0.479),
-        (-88.746, -63.065, 106.082, -136.951, -87.657, 0.937)),
-    _tp("Place2", (-115.396, 510.575, 220.979, -176.103, 2.402, 0.479),
-        (-88.928, -76.371, 116.096, -133.650, -87.644, 0.756)),
-    _tp("Place3", (-172.080, 515.714, 161.984, -176.106, 2.405, 0.479),
-        (-82.691, -67.998, 115.840, -141.996, -88.080, 6.982)),
-    _tp("Place4", (-172.077, 587.492, 161.979, -176.105, 2.405, 0.478),
-        (-83.568, -60.997, 104.202, -137.331, -88.017, 6.107)),
-    _tp("Place5", (-237.083, 505.446, 172.463, -176.106, 2.405, 0.478),
-        (-75.624, -67.589, 113.053, -139.823, -88.606, 14.033)),
-    _tp("Place6", (-237.082, 585.473, 172.452, -176.106, 2.405, 0.479),
-        (-77.469, -59.917, 100.380, -134.775, -88.466, 12.192)),
-    _tp("Place7", (-280.105, 492.470, 172.469, -176.105, 2.405, 0.479),
-        (-70.899, -66.713, 111.692, -139.439, -88.969, 18.744)),
-    _tp("Place8", (-280.105, 546.810, 172.468, -176.105, 2.405, 0.479),
-        (-72.599, -61.725, 103.484, -136.185, -88.838, 17.048)),
-    _tp("Place9", (-280.103, 596.808, 172.463, -176.106, 2.405, 0.478),
-        (-73.929, -56.971, 95.313, -132.741, -88.735, 15.724)),
-]}
+class GripPort(Protocol):
+    def open(self) -> bool: ...
+    def close(self) -> bool: ...
+    def state(self) -> GripInfo: ...
 
 
 @dataclass(frozen=True)
-class MotionLimits:
-    max_speed_pct: float
-    max_joint_step_deg: float
-    arrive_tol_deg: float
-    xyz_min: Tuple[float, float, float]
-    xyz_max: Tuple[float, float, float]
-    joint_min: Tuple[float, ...]
-    joint_max: Tuple[float, ...]
-
-    @classmethod
-    def from_taught(cls, points=None, max_speed_pct: float = 10.0,
-                    xyz_margin_mm: float = 30.0, joint_margin_deg: float = 10.0,
-                    max_joint_step_deg: float = 30.0, arrive_tol_deg: float = 0.5):
-        pts = list((points or TAUGHT_POINTS).values())
-        xyz = [p.pose.as_tuple()[:3] for p in pts]
-        jt = [p.joints_deg for p in pts]
-        return cls(
-            max_speed_pct=max_speed_pct,
-            max_joint_step_deg=max_joint_step_deg,
-            arrive_tol_deg=arrive_tol_deg,
-            xyz_min=tuple(min(v[i] for v in xyz) - xyz_margin_mm for i in range(3)),
-            xyz_max=tuple(max(v[i] for v in xyz) + xyz_margin_mm for i in range(3)),
-            joint_min=tuple(min(v[i] for v in jt) - joint_margin_deg for i in range(6)),
-            joint_max=tuple(max(v[i] for v in jt) + joint_margin_deg for i in range(6)),
-        )
+class MotionConfig:
+    safe_height_m: float = 0.10
+    approach_m: float = 0.060
+    slow_zone_m: float = 0.015
+    v_movej: float = 30.0
+    v_movel_fast: float = 20.0
+    v_movel_slow: float = 5.0
+    move_timeout_s: float = 30.0
+    expected_width_mm: float = 25.0
+    width_tol_mm: float = 3.0
+    empty_below_mm: float = 5.0
+    poses_deg: Optional[dict] = None
 
 
-class Motion:
-    def __init__(self, io, bank: Optional[PointBank] = None,
-                 limits: Optional[MotionLimits] = None,
-                 tool: int = 0, user: int = 0, dry_run: bool = True,
-                 sleep=time.sleep, log=print):
-        self._io = io
-        self._bank = bank or PointBank(io)
-        self.limits = limits or MotionLimits.from_taught()
-        self._tool = tool
-        self._user = user
-        self.dry_run = dry_run
-        self._sleep = sleep
-        self._log = log
+def tcp_quat(yaw_rad: float) -> np.ndarray:
+    return (R.from_euler("z", yaw_rad) * R.from_euler("x", math.pi)).as_quat()
 
-    def check_target(self, point: TaughtPoint, current_deg: Sequence[float],
-                     speed_pct: float) -> float:
-        """검사를 통과하면 가장 큰 관절 이동량(deg)을 돌려준다. 실패하면 SafetyError."""
-        lim = self.limits
-        if not (0.0 < speed_pct <= lim.max_speed_pct):
-            raise SafetyError(f"속도 {speed_pct}% 는 허용 범위 (0, {lim.max_speed_pct}] 밖입니다")
-        for i in range(6):
-            if not lim.joint_min[i] <= current_deg[i] <= lim.joint_max[i]:
-                raise SafetyError(
-                    f"현재 J{i+1}={current_deg[i]:.2f}° 가 허용 범위 밖입니다 "
-                    f"({lim.joint_min[i]:.1f}~{lim.joint_max[i]:.1f})")
-            if not lim.joint_min[i] <= point.joints_deg[i] <= lim.joint_max[i]:
-                raise SafetyError(
-                    f"{point.name} 의 J{i+1}={point.joints_deg[i]:.2f}° 가 허용 범위 밖입니다 "
-                    f"({lim.joint_min[i]:.1f}~{lim.joint_max[i]:.1f})")
-        for axis, v, lo, hi in zip("XYZ", point.pose.as_tuple()[:3], lim.xyz_min, lim.xyz_max):
-            if not lo <= v <= hi:
-                raise SafetyError(
-                    f"{point.name} 의 {axis}={v:.1f} mm 가 작업 영역 밖입니다 ({lo:.1f}~{hi:.1f})")
-        step = max(abs(t - c) for t, c in zip(point.joints_deg, current_deg))
-        if step > lim.max_joint_step_deg:
-            raise SafetyError(
-                f"한 번에 {step:.1f}° 움직이게 됩니다 (상한 {lim.max_joint_step_deg}°). 중간 점을 두세요")
-        return step
 
-    def move_joint_to(self, point: TaughtPoint, speed_pct: float,
-                      timeout_s: float = 60.0) -> List[float]:
-        current = self._io.get_joints_deg()
-        step = self.check_target(point, current, speed_pct)
-        self._log(f"[계획] {point.name}: 최대 관절 이동 {step:.2f}°, 속도 {speed_pct}%")
-        if self.dry_run:
-            self._log("[dry-run] 명령을 보내지 않았습니다")
-            return list(current)
+def classify_grip(info: GripInfo, expected_mm: float, tol_mm: float, empty_below_mm: float) -> str:
+    """verified 가 false 면 판정하지 않고 UNKNOWN (D09 6.1)."""
+    if not info.verified or info.width_mm is None:
+        return UNKNOWN
+    if info.width_mm < empty_below_mm:
+        return EMPTY
+    if abs(info.width_mm - expected_mm) <= tol_mm:
+        return HOLDING
+    return ABNORMAL
 
-        ref = self._bank.store_joint(point.name, point.joints_deg)
-        self._io.call_ok(build_movej_point(ref, speed_pct, self._tool, self._user))
+
+class _Abort(Exception):
+    def __init__(self, code: int, stage: str):
+        self.code, self.stage = code, stage
+
+
+class Motions:
+    def __init__(self, robot: RobotPort, grip: GripPort, cfg: MotionConfig,
+                 cancel: Optional[threading.Event] = None):
+        self.r = robot
+        self.g = grip
+        self.cfg = cfg
+        self.cancel = cancel or threading.Event()
+
+    # ---- 공통 ----
+    def _check(self, stage: str) -> None:
+        if self.cancel.is_set():
+            self.r.stop()
+            raise _Abort(CANCELED, stage)
+        st = self.r.status()
+        if not st.get("connected", True):
+            raise _Abort(NODETIMEOUT, stage)
+        if st.get("softestop") or st.get("estop"):
+            raise _Abort(SOFTESTOP, stage)
+        if st.get("protective"):
+            raise _Abort(PROTECTIVESTOP, stage)
+        if st.get("fault"):
+            raise _Abort(ROBOTFAULT, stage)
+
+    def _wait(self, stage: str) -> None:
+        ok = self.r.wait_done(self.cfg.move_timeout_s)
+        self._check(stage)
+        if not ok:
+            raise _Abort(MOTIONFAILED, stage)
+
+    def _line(self, stage: str, pos, yaw, v: float) -> None:
+        self._check(stage)
+        self.r.move_l([float(x) for x in pos], tcp_quat(yaw).tolist(), v)
+        self._wait(stage)
+
+    def _grip_cmd(self, stage: str, fn) -> None:
+        self._check(stage)
+        if not fn():
+            raise _Abort(NODETIMEOUT, stage)
+
+    @staticmethod
+    def _fb(cb, stage: str, p: float) -> None:
+        if cb:
+            cb(stage, p)
+
+    # ---- GoPose ----
+    def go_pose(self, name: str, feedback: Optional[Callable] = None) -> MotionResult:
+        stage = "moving"
         try:
-            self._sleep(0.3)
-            self._io.wait_motion_done(timeout_s=timeout_s)
-        except BaseException:
-            self.stop()
-            raise
-        final = self._io.get_joints_deg()
-        err = max(abs(t - f) for t, f in zip(point.joints_deg, final))
-        if err > self.limits.arrive_tol_deg:
-            self.stop()
-            raise SafetyError(
-                f"{point.name} 도착 오차 {err:.2f}° 가 허용값 {self.limits.arrive_tol_deg}° 를 넘습니다")
-        self._log(f"[완료] {point.name} 도착, 오차 {err:.3f}°")
-        return final
+            self._fb(feedback, stage, 0.0)
+            if name == "SAFELIFT":
+                pos, quat = self.r.tcp()
+                up = [pos[0], pos[1], pos[2] + self.cfg.safe_height_m]
+                self._check(stage)
+                self.r.move_l(up, list(quat), self.cfg.v_movel_slow)
+                self._wait(stage)
+            else:
+                joints = (self.cfg.poses_deg or {}).get(name)
+                if joints is None:
+                    return MotionResult(MOTIONFAILED, None, "unknown_pose")  # null/없음: 208 (D09 9)
+                pos, quat = self.r.tcp()
+                lift = [pos[0], pos[1], pos[2] + self.cfg.safe_height_m]
+                self._check(stage)
+                self.r.move_l(lift, list(quat), self.cfg.v_movel_slow)   # 먼저 올린 뒤 관절 이동
+                self._wait(stage)
+                self._check(stage)
+                self.r.move_j([float(j) for j in joints], self.cfg.v_movej)
+                self._wait(stage)
+            self._fb(feedback, stage, 1.0)
+            return MotionResult(OK, None, stage)
+        except _Abort as a:
+            return MotionResult(a.code, None, a.stage)
 
-    def stop(self) -> None:
+    # ---- Pick ----
+    def pick(self, top_m: Sequence[float], yaw_rad: float, grip_depth_m: float,
+             expected_width_mm: Optional[float] = None,
+             feedback: Optional[Callable] = None) -> MotionResult:
+        c = self.cfg
+        exp = expected_width_mm or c.expected_width_mm
+        x, y, z = (float(v) for v in top_m)
+        info = GripInfo()
         try:
-            self._io.call(build_stop())
-        except Exception as e:
-            self._log(f"[경고] 정지 명령 전송 실패: {e}")
+            self._fb(feedback, "approach", 0.0)
+            self._grip_cmd("approach", self.g.open)
+            self._line("approach", (x, y, z + c.approach_m), yaw_rad, c.v_movel_fast)
+            self._fb(feedback, "descend", 0.25)
+            self._line("descend", (x, y, z - grip_depth_m), yaw_rad, c.v_movel_slow)
+            self._fb(feedback, "close", 0.5)
+            self._grip_cmd("close", self.g.close)
+            info = self.g.state()
+            info.state = classify_grip(info, exp, c.width_tol_mm, c.empty_below_mm)
+            if info.state == EMPTY:
+                return MotionResult(EMPTYGRASP, info, "close")
+            if info.state == ABNORMAL:
+                return MotionResult(GRASPWIDTHABNORMAL, info, "close")
+            self._fb(feedback, "lift", 0.75)
+            self._line("lift", (x, y, z + c.approach_m), yaw_rad, c.v_movel_slow)
+            self._line("lift", (x, y, z + c.safe_height_m), yaw_rad, c.v_movel_fast)
+            self._fb(feedback, "lift", 1.0)
+            return MotionResult(OK, info, "lift")   # verified false 면 state=UNKNOWN 으로 OK
+        except _Abort as a:
+            return MotionResult(a.code, info, a.stage)
+
+    # ---- Place ----
+    def place(self, target_m: Sequence[float], yaw_rad: float, release_above_m: float,
+              expected_width_mm: Optional[float] = None,
+              feedback: Optional[Callable] = None) -> MotionResult:
+        c = self.cfg
+        exp = expected_width_mm or c.expected_width_mm
+        x, y, z = (float(v) for v in target_m)
+        info = GripInfo()
+        try:
+            self._fb(feedback, "transit", 0.0)
+            self._line("transit", (x, y, z + c.safe_height_m), yaw_rad, c.v_movel_fast)
+            self._fb(feedback, "above_target", 0.2)
+            self._line("above_target", (x, y, z + c.approach_m), yaw_rad, c.v_movel_fast)
+            info = self.g.state()
+            info.state = classify_grip(info, exp, c.width_tol_mm, c.empty_below_mm)
+            if info.verified and info.state in (EMPTY, ABNORMAL):
+                return MotionResult(DROPPEDUNKNOWN, info, "above_target")
+            self._fb(feedback, "descend", 0.4)
+            rel = z + release_above_m
+            self._line("descend", (x, y, z + c.slow_zone_m + release_above_m), yaw_rad, c.v_movel_fast)
+            self._line("descend", (x, y, rel), yaw_rad, c.v_movel_slow)
+            self._fb(feedback, "release", 0.6)
+            self._grip_cmd("release", self.g.open)
+            self._fb(feedback, "retreat", 0.8)
+            self._line("retreat", (x, y, z + c.approach_m), yaw_rad, c.v_movel_slow)
+            self._line("retreat", (x, y, z + c.safe_height_m), yaw_rad, c.v_movel_fast)
+            self._fb(feedback, "retreat", 1.0)
+            return MotionResult(OK, info, "retreat")
+        except _Abort as a:
+            return MotionResult(a.code, info, a.stage)
