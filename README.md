@@ -525,11 +525,38 @@ v0.8 개정(11/24 실물 결과 반영)에서 공통 문서에는 다른 파트�
 
 ### 9.2 처음 clone한 뒤
 
+GitHub 기본 브랜치는 `main`(초기 커밋만 있음)이므로 `develop`을 받는다. 저장소 폴더가 곧 colcon 작업 공간이다.
+
+```bash
+git clone -b develop https://github.com/unitydt-ros2-class2-2026/makingrobot_main_project_03.git
+cd makingrobot_main_project_03
+```
+
 Git 훅을 켜기 위해 한 번만 실행한다.
 
 ```bash
 bash scripts/setup-git-hooks.sh
 ```
+
+각 패키지의 `package.xml`에 적힌 의존 패키지를 한 번에 설치한다. `py_trees`(C 작업 흐름), `realsense2_camera`(A 손목 카메라), `web_video_server`(D 웹캠), `python3-fastapi`·`python3-uvicorn`(D 화면) 등이 여기서 설치된다. rosdep을 처음 쓰는 PC는 앞의 두 줄도 실행한다.
+
+```bash
+sudo rosdep init        # PC마다 처음 한 번만. 이미 했으면 나오는 오류는 무시한다
+rosdep update
+source /opt/ros/humble/setup.bash
+rosdep install --from-paths src --ignore-src -r -y
+```
+
+빌드하고 환경을 불러온다. `source`는 새 터미널마다 다시 한다.
+
+```bash
+colcon build --symlink-install
+source install/setup.bash
+```
+
+- 파트에서 새 의존 패키지를 쓰게 되면 자기 `package.xml`에 `<exec_depend>`로 적는다. 그러면 위 rosdep 한 줄로 모두의 PC에 설치된다.
+- 화면(`kitting_dashboard`)의 pip·npm 의존성은 rosdep 대상이 아니다. `src/kitting_dashboard/README.md`를 따른다.
+- FAIRINO 공식 패키지(`fairino_msgs` 등, frcobot_ros2)는 apt에 없으므로 따로 빌드하고 `source`한다. 가짜 노드 중에서는 `fake_cmd_server`만 이것이 필요하다 (`src/kitting_fake/package.xml` 주석).
 
 추가 작성 예정
 
