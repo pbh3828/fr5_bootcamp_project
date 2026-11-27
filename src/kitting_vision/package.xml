@@ -1,0 +1,56 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  ==============================================================================
+  package.xml (kitting_vision)
+  손목 카메라(D435) 영상으로 블록·상자·재고를 판정하는 비전 노드 kitting_vision 의 패키지다.
+  주 담당: A (문강호)
+
+  [하는 일]
+    - /vision/* 서비스 5개 제공 (D07 6.1): 보정 점검, 자리 관찰, 재고 측정, 상자 찾기, 상자 검사
+    - Hand-Eye 정적 TF 발행 (hand_eye.yaml, D06 2.2)
+  [단계] 11-27 빈 틀: 서비스 5개와 설정 읽기, 정적 TF 까지. 판정은 D08 2.2 모듈 순서로 더한다.
+  [근거] D05 7.1 (패키지 구성), D08 2절, D07 6.1
+  [!] fake_vision(kitting_fake)과 서비스 이름이 같다. 둘을 함께 띄우지 않는다 (D06 9.3).
+  ==============================================================================
+-->
+<package format="3">
+  <name>kitting_vision</name>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇: 손목 카메라 비전 노드 (파트 A)</description>
+  <maintainer email="todo@todo.todo">문강호</maintainer>
+  <license>TODO: License declaration</license>
+
+  <!-- 노드 실행 (Node, 서비스 서버) -->
+  <exec_depend>rclpy</exec_depend>
+  <!-- D07의 srv·msg 정의 (CheckCalibration, DetectBlock, EstimateStock, LocateBox, InspectBox) -->
+  <exec_depend>kitting_interfaces</exec_depend>
+  <!-- 서비스 응답 안의 Pose, 정적 TF 메시지(TransformStamped) -->
+  <exec_depend>geometry_msgs</exec_depend>
+  <!-- Hand-Eye 정적 TF 발행 (StaticTransformBroadcaster). Python 모듈은 tf2_ros_py 에 있다 -->
+  <exec_depend>tf2_ros_py</exec_depend>
+  <!-- config_dir 파라미터가 비었을 때 kitting_bringup 의 설치 경로를 찾는다 -->
+  <exec_depend>ament_index_python</exec_depend>
+  <!--
+    [주의] kitting_bringup 은 의존성으로 적지 않는다. kitting_bringup 이 이 패키지를
+    띄우므로(launch) 서로 의존하면 colcon 이 빌드 순서를 정하지 못한다.
+    설정 폴더는 launch 가 config_dir 파라미터로 넘겨준다 (kitting_task_manager 와 같은 방식).
+  -->
+  <!-- 설정 파일(YAML) 읽기 -->
+  <exec_depend>python3-yaml</exec_depend>
+  <!--
+    TODO(A): 영상 처리를 더할 때 아래를 함께 더한다 (D08 2.2, 4절).
+      <exec_depend>sensor_msgs</exec_depend>      컬러·깊이 영상, camera_info
+      <exec_depend>cv_bridge</exec_depend>        ROS 영상 ↔ numpy
+      <exec_depend>python3-opencv</exec_depend>   HSV 색 분할, ArUco
+      <exec_depend>python3-numpy</exec_depend>
+      <exec_depend>message_filters</exec_depend>  컬러·깊이 시각 맞추기 (frame_source.py)
+  -->
+
+  <!-- 순수 Python 모듈 단위 시험 (D08 9.1) -->
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
