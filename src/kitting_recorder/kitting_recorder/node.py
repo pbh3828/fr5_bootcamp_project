@@ -90,7 +90,8 @@ class KittingRecorder(Node):
 
         self.create_subscription(
             TaskEvent, 
-            "/task/event", self._on_event, 
+            "/task/event", 
+            self._on_event, 
             reliable
             )
         
@@ -108,6 +109,7 @@ class KittingRecorder(Node):
 
     # 주문 결과 저장
     # 핵심은 ROS 메시지를 SQLite와 JSON에서 사용하기 쉬운 Python 데이터로 변환
+    # 콜백 함수 /task/order_report 토픽받는 함수
     def _on_order_report(self, message: OrderReport) -> None:
         try:
             # ROS 메시지에 들어있는 작업 시도 데이터를 Python 딕셔너리 리스트로 변환하는 코드
@@ -156,6 +158,7 @@ class KittingRecorder(Node):
                 )
                 return
 
+            # report_writer.py로 보고서 전달
             report: dict[str, Any] = {
                 **order,
                 "items": [
@@ -170,13 +173,15 @@ class KittingRecorder(Node):
                 "attempts": attempts,
             }
             json_path, csv_path = self.report_writer.write(report)
+            # 이 코드가 report_writer.py와 직접 연결되는 부분
             self.get_logger().info(
                 f"주문 기록 완료: {message.order_id} ({json_path}, {csv_path})"
             )
         except Exception as error:  # 콜백 예외로 노드 전체가 종료되지 않게 기록한다.
             self.get_logger().error(f"주문 기록 실패: {error}")
 
-    @staticmethod
+    # 칸별 작업 상태 판별
+    @staticmethod  # elf를 사용하지 않고 전달받은 데이터만으로 처리
     def _make_hole(
         hole_index: int,
         item_code: str,
@@ -184,12 +189,14 @@ class KittingRecorder(Node):
         skipped: set[int],
         manual: set[int],
     ) -> dict[str, Any]:
+        # 검사 기록 찾기
         inspections = [
             row
             for row in attempts
             if row["hole_index"] == hole_index and row["stage"] == "inspect"
         ]
         inspect_code = inspections[-1]["code"] if inspections else None
+        # 최종 상태 결정
         if hole_index in skipped:
             status = "SKIPPED"
         elif hole_index in manual:
@@ -205,6 +212,7 @@ class KittingRecorder(Node):
             "inspect_code": inspect_code,
         }
 
+    # 작업 이벤트 저장 /task/event 토픽에 메시지가 들어오면 실행되는 함수
     def _on_event(self, message: TaskEvent) -> None:
         try:
             self.database.save_event(
@@ -222,6 +230,7 @@ class KittingRecorder(Node):
         except Exception as error:
             self.get_logger().error(f"이벤트 기록 실패: {error}")
 
+    # 재고 정보 저장 /inventory/state 토픽에서 재고 정보를 수신하면 실행
     def _on_inventory(self, message: InventoryState) -> None:
         try:
             rows = [
@@ -245,7 +254,7 @@ class KittingRecorder(Node):
 
 def main(args: list[str] | None = None) -> None:
     rclpy.init(args=args)
-    node = KittingRecorder()
+    node = KittingRecorder() # 클래스
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
