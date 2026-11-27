@@ -1,39 +1,41 @@
-"""state_bridge 를 단독으로 실행한다. 로봇에는 읽기만 하고 이동 명령은 보내지 않는다."""
-import argparse
-import threading
+"""상태 브리지를 단독 실행한다. 로봇 이동 명령은 보내지 않는다."""
 
 import rclpy
-from rclpy.executors import MultiThreadedExecutor
 
-from .robot_io import RobotIO
-from .state_bridge import StateBridge
+from .state_bridge import JOINT_NAMES, StateBridge
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--joint-topic", default="/joint_states")
-    ap.add_argument("--rate", type=float, default=5.0)
-    args = ap.parse_args()
-    rclpy.init()
-    node = rclpy.create_node("state_bridge")
-    ex = MultiThreadedExecutor()
-    ex.add_node(node)
-    threading.Thread(target=ex.spin, daemon=True).start()
-    io = RobotIO(node)
-    if not io.wait_ready(5.0):
-        print("명령 서비스를 찾지 못했습니다. 서버가 켜져 있는지 확인하세요.")
-        rclpy.shutdown()
-        return 1
-    bridge = StateBridge(node, io, rate_hz=args.rate, joint_topic=args.joint_topic)
-    bridge.start()
-    print(f"발행 중: {args.joint_topic}, /robot/status ({args.rate} Hz). Ctrl+C 로 종료")
+def main(args=None) -> int:
+    rclpy.init(args=args)
+    node = rclpy.create_node("kitting_motion_state_bridge")
+
+    node.declare_parameter("state_topic", "/nonrt_state_data")
+    node.declare_parameter("joint_topic", "/joint_states")
+    node.declare_parameter("status_topic", "/robot/status")
+    node.declare_parameter("status_rate_hz", 10.0)
+    node.declare_parameter("state_timeout_s", 0.5)
+    node.declare_parameter("joint_names", list(JOINT_NAMES))
+
+    StateBridge(
+        node,
+        state_topic=node.get_parameter("state_topic").value,
+        joint_topic=node.get_parameter("joint_topic").value,
+        status_topic=node.get_parameter("status_topic").value,
+        status_rate_hz=node.get_parameter("status_rate_hz").value,
+        state_timeout_s=node.get_parameter("state_timeout_s").value,
+        joint_names=node.get_parameter("joint_names").value,
+    )
+    node.get_logger().info(
+        "/nonrt_state_data -> /joint_states, /robot/status 상태 브리지 시작")
+
     try:
-        threading.Event().wait()
+        rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
-        bridge.stop()
-        rclpy.shutdown()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
     return 0
 
 

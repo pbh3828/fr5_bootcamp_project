@@ -1,210 +1,205 @@
-"""state_bridge.py - 컨트롤러 상태를 읽어 ROS 토픽과 UI 로 내보낸다.
+"""FAIRINO 상태 토픽을 프로젝트 공용 상태 토픽으로 변환한다.
 
-구성
-- StateReader : RobotIO 로 관절/TCP/이동완료를 한 번 읽는다 (ROS 발행 없음, 시험 쉬움)
-- StateBridge : 별도 스레드에서 주기적으로 읽어 두 토픽을 발행한다
-    - JointState (rad)     기본 /kitting/joint_states
-    - String(JSON)         기본 /robot/status
-- JointRates / range_status / build_rows : UI 가 쓰는 순수 계산 (Qt 없음)
+입력
+- `/nonrt_state_data` (`fairino_msgs/msg/RobotNonrtState`)
 
-주의: 기본 관절 토픽을 /joint_states 가 아닌 /kitting/joint_states 로 둔 이유는
-MoveIt 데모(가상 팔)의 joint_state_broadcaster 가 이미 /joint_states 를 발행하기 때문이다.
-가상 팔을 끄고 실제 팔만 보여 줄 때는 joint_topic 을 /joint_states 로 바꾼다.
+출력
+- `/joint_states` (`sensor_msgs/msg/JointState`): 관절각 degree -> radian
+- `/robot/status` (`kitting_interfaces/msg/RobotStatus`): 10 Hz
+
+이 모듈은 상태만 읽으며 로봇 이동 명령은 보내지 않는다.
 """
-import json
+
 import math
 import threading
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, Optional, Sequence, Tuple
 
 from .pose_conv import PoseMM
-from .robot_io import CommandError
-
-JOINT_NAMES = ["j1", "j2", "j3", "j4", "j5", "j6"]
-
-# FR5_project_point.xlsx 의 교시점 13개에서 뽑은 관절 최소/최대(deg).
-# 하드웨어 한계가 아니라 "실제로 교시한 범위"이다. 표시용 기준이며 안전 한도는 motions.py 에서 따로 정한다.
-TAUGHT_RANGE_DEG = [
-    (-88.928, 88.263),
-    (-81.401, -56.971),
-    (91.033, 116.096),
-    (-141.996, -107.243),
-    (-88.969, -87.644),
-    (0.756, 18.744),
-]
 
 
+JOINT_NAMES = ("j1", "j2", "j3", "j4", "j5", "j6")
+
+# 내부 데이터  로봇에서 데이터중 일부만 뽑아놓은것
 @dataclass(frozen=True)
-class RobotSnapshot:
-    stamp: float
-    connected: bool
-    joints_deg: Optional[List[float]]
-    tcp: Optional[PoseMM]
-    motion_done: Optional[bool]
-    error: str = ""
+class ControllerState:
+    """마지막 RobotNonrtState에서 프로젝트가 사용하는 값만 뽑은 상태."""
 
+    received_at: float
+    joints_deg: Tuple[float, ...]
+    tcp: PoseMM
+    estop: bool
+    main_error: int
+    sub_error: int
+    motion_done: bool
+    grip_motion_done: bool
 
-def snapshot_to_dict(s: RobotSnapshot) -> dict:
-    tcp = None
-    if s.tcp is not None:
-        tcp = {k: v for k, v in zip(("x", "y", "z", "rx", "ry", "rz"), s.tcp.as_tuple())}
+# 로봇의 J1에서 J6까지 현재 관절각을 가져옴 + TCP까지 가져옴
+def decode_nonrt_state(msg, received_at: float) -> ControllerState:
+    """FAIRINO 메시지를 ROS에 의존하지 않는 내부 상태로 변환한다."""
+    joints = tuple(float(getattr(msg, f"j{i}_cur_pos")) for i in range(1, 7))
+    tcp = PoseMM(
+        float(msg.cart_x_cur_pos),
+        float(msg.cart_y_cur_pos),
+        float(msg.cart_z_cur_pos),
+        float(msg.cart_a_cur_pos),
+        float(msg.cart_b_cur_pos),
+        float(msg.cart_c_cur_pos),
+    )
+    return ControllerState(
+        received_at=float(received_at),
+        joints_deg=joints,
+        tcp=tcp,
+        estop=bool(msg.emg),
+        main_error=int(msg.main_error_code),
+        sub_error=int(msg.sub_error_code),
+        motion_done=bool(msg.robot_motion_done),
+        grip_motion_done=bool(msg.grip_motion_done),
+    )
+
+#/robot/status 토픽에 발행할 데이터를 만드는 함수 -> 밑에서 토픽 발행함
+def build_status_values(state: Optional[ControllerState], now: float,
+                        timeout_s: float, soft_estop: bool = False) -> Dict:
+    """RobotStatus에 넣을 값을 만든다.
+
+    상태가 끊겨도 마지막 오류와 완료 값은 유지하고 connected만 false로 바꾼다.
+    """
+    if state is None:
+        return {
+            "connected": False,
+            "estop": False,
+            "soft_estop": bool(soft_estop),
+            "fault": False,
+            "main_error": 0,
+            "sub_error": 0,
+            "motion_done": False,
+        }
     return {
-        "stamp": s.stamp,
-        "connected": s.connected,
-        "joints_deg": s.joints_deg,
-        "tcp": tcp,
-        "motion_done": s.motion_done,
-        "error": s.error,
+        "connected": now - state.received_at <= timeout_s,
+        "estop": state.estop,
+        "soft_estop": bool(soft_estop),
+        "fault": state.main_error != 0 or state.sub_error != 0,
+        "main_error": state.main_error,
+        "sub_error": state.sub_error,
+        "motion_done": state.motion_done,
     }
 
 
-def snapshot_to_json(s: RobotSnapshot) -> str:
-    return json.dumps(snapshot_to_dict(s), ensure_ascii=False)
-
-
-class StateReader:
-    """서버에서 상태를 한 번 읽는다. 실패해도 예외 대신 connected=False 스냅샷을 돌려준다."""
-
-    def __init__(self, io, read_tcp: bool = True, read_done: bool = True, clock=time.time):
-        self._io = io
-        self._read_tcp = read_tcp
-        self._read_done = read_done
-        self._clock = clock
-
-    def poll_once(self) -> RobotSnapshot:
-        try:
-            joints = self._io.get_joints_deg()
-            tcp = self._io.get_tcp_pose() if self._read_tcp else None
-            done = self._io.motion_done() if self._read_done else None
-        except CommandError as e:
-            return RobotSnapshot(self._clock(), False, None, None, None, str(e))
-        except Exception as e:  # 서비스 종료 등 예기치 못한 오류도 UI 에는 연결 끊김으로 보인다
-            return RobotSnapshot(self._clock(), False, None, None, None, f"{type(e).__name__}: {e}")
-        return RobotSnapshot(self._clock(), True, list(joints), tcp, done, "")
+def _uint16(value: int) -> int:
+    """FAIRINO uint32 오류 코드를 RobotStatus uint16 범위로 제한한다."""
+    return max(0, min(0xFFFF, int(value)))
 
 
 class StateBridge:
-    """주기적으로 읽어 JointState 와 JSON 상태를 발행한다. RobotIO 호출은 호출 락으로 직렬화된다."""
+    """FAIRINO 상태를 구독해 /joint_states와 /robot/status를 발행한다."""
 
-    def __init__(self, node, io, rate_hz: float = 5.0,
-                 joint_topic: str = "/kitting/joint_states",
+    def __init__(self, node, *, state_topic: str = "/nonrt_state_data",
+                 joint_topic: str = "/joint_states",
                  status_topic: str = "/robot/status",
-                 read_tcp: bool = True, read_done: bool = True):
+                 status_rate_hz: float = 10.0,
+                 state_timeout_s: float = 0.5,
+                 joint_names: Sequence[str] = JOINT_NAMES,
+                 clock=time.monotonic):
+        if status_rate_hz <= 0:
+            raise ValueError("status_rate_hz는 0보다 커야 합니다")
+        if state_timeout_s <= 0:
+            raise ValueError("state_timeout_s는 0보다 커야 합니다")
+        if len(joint_names) != 6:
+            raise ValueError("joint_names에는 관절 이름 6개가 필요합니다")
+
+        # 순수 변환 함수는 ROS 설치 없이도 시험할 수 있도록 여기서 불러온다.
+        from fairino_msgs.msg import RobotNonrtState
+        from kitting_interfaces.msg import GripState, RobotStatus
         from sensor_msgs.msg import JointState
-        from std_msgs.msg import String
-        self._JointState = JointState
-        self._String = String
+
         self._node = node
-        self._reader = StateReader(io, read_tcp, read_done)
-        self._period = 1.0 / float(rate_hz)
-        self._pub_js = node.create_publisher(JointState, joint_topic, 10)
-        self._pub_st = node.create_publisher(String, status_topic, 10)
-        self._stop = threading.Event()
-        self._thread = None
+        self._clock = clock
+        self._timeout_s = float(state_timeout_s)
+        self._joint_names = list(joint_names)
+        self._JointState = JointState
+        self._RobotStatus = RobotStatus
+        self._latest: Optional[ControllerState] = None
+        self._soft_estop = False
+        self._grip_width_mm = 0.0
+        self._grip_state = GripState.UNKNOWN
+        self._grip_verified = False
         self._lock = threading.Lock()
-        self._latest = None
+
+        self._joint_pub = node.create_publisher(
+            JointState,
+            joint_topic,
+            10
+            )
+
+        self._status_pub = node.create_publisher(
+            RobotStatus,
+            status_topic,
+            10)
+
+        self._state_sub = node.create_subscription(
+            RobotNonrtState,
+            state_topic,
+            self._on_nonrt_state,
+            10
+            )
+
+        self._status_timer = node.create_timer(
+            1.0 / float(status_rate_hz),
+            self._publish_status
+            )
 
     @property
-    def latest(self) -> Optional[RobotSnapshot]:
+    def latest(self) -> Optional[ControllerState]:
         with self._lock:
             return self._latest
 
-    def start(self) -> None:
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="state_bridge", daemon=True)
-        self._thread.start()
+    def set_soft_estop(self, enabled: bool) -> None:
+        """향후 emergency_stop/reset_stop 서비스가 화면 정지 상태를 갱신한다."""
+        with self._lock:
+            self._soft_estop = bool(enabled)
 
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=2.0)
+    def set_grip(self, width_mm: float, state: int, verified: bool) -> None:
+        """향후 그리퍼 모듈이 측정한 파지 상태를 갱신한다."""
+        with self._lock:
+            self._grip_width_mm = float(width_mm)
+            self._grip_state = int(state)
+            self._grip_verified = bool(verified)
 
-    def _run(self) -> None:
-        next_t = time.time()
-        while not self._stop.is_set():
-            snap = self._reader.poll_once()
-            with self._lock:
-                self._latest = snap
-            self._publish(snap)
-            next_t += self._period
-            delay = next_t - time.time()
-            if delay < 0:
-                next_t = time.time()
-                delay = 0.0
-            self._stop.wait(delay)
+    def _on_nonrt_state(self, msg) -> None:
+        state = decode_nonrt_state(msg, self._clock())
+        with self._lock:
+            self._latest = state
+        self._publish_joint_state(state)
 
-    def _publish(self, s: RobotSnapshot) -> None:
-        msg = self._String()
-        msg.data = snapshot_to_json(s)
-        self._pub_st.publish(msg)
-        if s.connected and s.joints_deg:
-            js = self._JointState()
-            js.header.stamp = self._node.get_clock().now().to_msg()
-            js.name = list(JOINT_NAMES)
-            js.position = [math.radians(v) for v in s.joints_deg]
-            self._pub_js.publish(js)
+    def _publish_joint_state(self, state: ControllerState) -> None:
+        msg = self._JointState()
+        msg.header.stamp = self._node.get_clock().now().to_msg()
+        msg.name = list(self._joint_names)
+        msg.position = [math.radians(value) for value in state.joints_deg]
+        # velocity와 effort는 설계서 지침대로 비워 둔다.
+        self._joint_pub.publish(msg)
 
+    def _publish_status(self) -> None:
+        now = self._clock()
+        with self._lock:
+            state = self._latest
+            soft_estop = self._soft_estop
+            grip_width = self._grip_width_mm
+            grip_state = self._grip_state
+            grip_verified = self._grip_verified
 
-class JointRates:
-    """연속된 관절값에서 변화 속도(deg/s)를 구한다. 급변을 완화하려고 지수 평활을 쓴다."""
-
-    def __init__(self, alpha: float = 0.5):
-        self._alpha = alpha
-        self._prev = None
-        self._prev_t = None
-        self._rates = [0.0] * 6
-
-    def update(self, stamp: float, joints_deg: Sequence[float]) -> List[float]:
-        if self._prev is not None and stamp > self._prev_t:
-            dt = stamp - self._prev_t
-            raw = [(c - p) / dt for c, p in zip(joints_deg, self._prev)]
-            a = self._alpha
-            self._rates = [a * r + (1 - a) * old for r, old in zip(raw, self._rates)]
-        self._prev = list(joints_deg)
-        self._prev_t = stamp
-        return list(self._rates)
-
-    def reset(self) -> None:
-        self._prev = None
-        self._prev_t = None
-        self._rates = [0.0] * 6
-
-
-def range_status(value: float, lo: float, hi: float,
-                 margin: float = 15.0, tol: float = 1.0) -> str:
-    """교시 범위 기준 표시 상태.
-
-    ok: 범위 안(경계에서 tol 도까지 허용 - 교시점 자체가 범위 끝에 있기 때문)
-    warn: 범위 밖이지만 margin 도 이내, out: 그 밖.
-    """
-    if lo - tol <= value <= hi + tol:
-        return "ok"
-    if lo - margin <= value <= hi + margin:
-        return "warn"
-    return "out"
-
-
-def build_rows(status: dict, rates: Sequence[float],
-               ranges: Sequence = TAUGHT_RANGE_DEG, margin: float = 15.0) -> List[Dict]:
-    """UI 가 그대로 그릴 수 있는 관절별 행 6개. 값이 없으면 value 는 None."""
-    joints = status.get("joints_deg")
-    rows = []
-    for i in range(6):
-        lo, hi = ranges[i]
-        if joints is None:
-            rows.append({"name": f"J{i+1}", "value": None, "rate": None,
-                         "lo": lo, "hi": hi, "fraction": None, "state": "none"})
-            continue
-        v = float(joints[i])
-        span_lo, span_hi = lo - margin, hi + margin
-        frac = (v - span_lo) / (span_hi - span_lo)
-        rows.append({
-            "name": f"J{i+1}", "value": v, "rate": float(rates[i]),
-            "lo": lo, "hi": hi,
-            "fraction": max(0.0, min(1.0, frac)),
-            "state": range_status(v, lo, hi, margin),
-        })
-    return rows
+        values = build_status_values(state, now, self._timeout_s, soft_estop)
+        msg = self._RobotStatus()
+        msg.header.stamp = self._node.get_clock().now().to_msg()
+        msg.connected = values["connected"]
+        msg.estop = values["estop"]
+        msg.soft_estop = values["soft_estop"]
+        msg.fault = values["fault"]
+        msg.main_error = _uint16(values["main_error"])
+        msg.sub_error = _uint16(values["sub_error"])
+        msg.motion_done = values["motion_done"]
+        msg.grip.width_mm = grip_width
+        msg.grip.state = grip_state
+        msg.grip.verified = grip_verified
+        self._status_pub.publish(msg)

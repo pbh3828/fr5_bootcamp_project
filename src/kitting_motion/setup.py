@@ -39,13 +39,8 @@ setup(
     license="TODO: License declaration",
     entry_points={
         "console_scripts": [
+            "motion_node = kitting_motion.node:main",
             "state_bridge = kitting_motion.bridge_main:main",
-            "first_move = kitting_motion.first_move:main",
-            "move_sequence = kitting_motion.move_sequence:main",
-            "demo_origin_places = kitting_motion.demo_origin_places:main",
-            "joint_panel = kitting_motion.joint_panel:main",
-            "euler_check = kitting_motion.euler_check:main",
-            "rt13 = kitting_motion.rt13:main",
         ],
     },
 )
