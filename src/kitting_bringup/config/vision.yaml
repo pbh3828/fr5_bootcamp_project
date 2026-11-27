@@ -53,14 +53,14 @@ camera:
   info_topic: /camera/camera/color/camera_info
 
   # 고정 노출값 (드라이버 단위 100 µs, 83 = 8.3 ms). 자동 노출을 끄고 이 값을 쓴다 (D08 3.1)
-  # [주의] 지금은 kitting.launch.py 가 드라이버를 켜지 않아, 드라이버를 켤 때마다 사람이 넣는다
-  #        (README 7.2.5, 매개변수 이름 11-26 확인). 런치에 드라이버를 넣으면 런치가 넘긴다 (TODO(A)):
+  # [주의] kitting.launch.py mode:=real 이 드라이버를 켤 때 이 값을 넘긴다 (gain·white_balance 도, 11-27).
+  #        rs_launch.py 로 따로 켰다면 사람이 넣는다 (README 7.2.5, 매개변수 이름 11-26 확인):
   #        rgb_camera.enable_auto_exposure false, rgb_camera.exposure 83, rgb_camera.gain 72
   #! [이력] 11-26 문강호 null → 83 (매뉴얼 3.2, D13 6.2. 판까지 깊이 500 mm(플랜지 Tool 0 Z 604.3)에서 흰 판
   #     R 204 G 189 B 212, 하얗게 날아간 점 0 %. 83 은 60 Hz 조명 깜빡임 한 주기라 줄무늬가 없다)
   exposure: 83
-  # 고정 게인 (드라이버 단위, 기본 64, 범위 0 ~ 128). 노출과 같이 드라이버를 켤 때마다 넣는다 (추가)
-  # [주의] 드라이버에 넣는 방법은 exposure 와 같다 (지금은 사람이, launch에 드라이버를 넣으면 launch가)
+  # 고정 게인 (드라이버 단위, 기본 64, 범위 0 ~ 128). 자동 노출을 끄면 노출과 같이 고정한다 (추가)
+  # [주의] 드라이버에 넣는 방법은 exposure 와 같다 (kitting.launch.py 가 넘기고, 따로 켰으면 사람이)
   #! [이력] 11-27 문강호 키 추가, 72 (매뉴얼 3.2 11-26. 64 에서는 흰 판 G 가 180 경계라 72 로 올림)
   gain: 72
   # 고정 화이트밸런스 (K). 자동 화이트밸런스를 끄고 이 값을 쓴다 (D08 3.1)
