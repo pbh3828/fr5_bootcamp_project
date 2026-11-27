@@ -21,7 +21,7 @@ kitting_bringup/config 의 YAML을 읽어 검사하고, SI 단위로 바꿔 돌�
     4) boxes.yaml structure 의 벽 두께(grip.wall_thickness_mm)가 null 인 동안 상자를 집고
        놓는 Goal 의 expected_width_mm 에는 0을 넣는다 (제안, BoxStructure.grip_width_mm).
     5) boxes.yaml 의 n_2x2 가 구멍 표의 2x2 구멍 수와 다르면 노드를 시작하지 않는다 (제안).
-    6) boxes.yaml structure 의 끼운 높이는 크기별 표 seated_top_by_size_mm 로 읽는다.
+    6) #TODO - boxes.yaml structure 의 끼운 높이는 크기별 표 seated_top_by_size_mm 로 읽는다.
        D10 9.2는 한 값 seated_top_mm 이지만, 11/26 실측에서 2x2 가 다른 크기보다 낮게 앉아
        설정 파일의 키가 크기별로 바뀌었다 (boxes.yaml 머리말). C는 이 값을 계산에 쓰지 않고
        파일이 새 형식인지만 확인한다.

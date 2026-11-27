@@ -39,5 +39,5 @@ string detected_item
 uint8 verdict
 
 # 구멍에 든 블록 윗면의 높이. 단위 m, base_link z.
-# A가 boxes.yaml의 seated_top_mm과 비교해 VERDICT_NOT_SEATED를 가린다
+# A가 boxes.yaml의 seated_top_by_size_mm과 비교해 VERDICT_NOT_SEATED를 가린다
 float32 top_height

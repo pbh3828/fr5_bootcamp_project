@@ -163,8 +163,10 @@ def test_load_real_config_files():
     # 구멍 표는 2x2 쪽부터 번호를 매긴다 (D10 9.2)
     assert [h.hole_size for h in cfg.boxes["BASIC"].holes[:3]] == ["2x2", "1x2", "1x2"]
     assert [h.hole_size for h in cfg.boxes["PREMIUM"].holes[:2]] == ["2x2", "2x2"]
-    # 상자 높이는 11/26 실측값이 들어 있다. 2x2(구멍 0)는 1x2(구멍 1)보다 낮게 앉는다
-    assert 0.0 < cfg.boxes["BASIC"].hole(0).seated_top_m < cfg.boxes["BASIC"].hole(1).seated_top_m
+    # 상자 높이는 실측값이 들어 있다. 11/27 BASIC 2x2 구멍에 4 mm 판을 깔아 세 크기 윗면이 같다
+    basic = cfg.boxes["BASIC"]
+    assert all(h.seated_top_m > 0.0 for h in basic.holes)
+    assert basic.hole(0).seated_top_m == pytest.approx(basic.hole(1).seated_top_m)  # 2x2 = 1x2
     assert not any(key.startswith("boxes.yaml structure") for key in cfg.null_keys)
     # cell.yaml 의 자리 값은 아직 실측 전이라 null 로 알린다
     assert "slots.S1.floor_z_m" in cfg.null_keys
