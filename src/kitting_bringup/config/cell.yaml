@@ -305,7 +305,8 @@ collision_objects:
   # 보관 테이블: 상판(보관 판 420 × 260 mm 포함)과 낮은 가이드(25 mm 이하)까지
   - {name: shelf_table, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 상자 지그 + 상자 바깥 형상(윗면까지). 상자 250 × 150 × 50 mm (11/19 확정)에 지그 턱을 더한 크기
-  - {name: box_jig, size_m: [0.260, 0.160, 0.050], xyz_m: [null, null, null], yaw_deg: 0.0}
+  #! [이력] 11-27 문강호 높이 0.050 → 0.056 (실물 바깥 높이 평균 54 mm + 여유 2, 11-26 실측. boxes.yaml 주석)
+  - {name: box_jig, size_m: [0.260, 0.160, 0.056], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 상자 대기 자리 (11/24, D09 9.1)
   - {name: box_stage, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # NG 트레이 바깥 형상. 높이는 안쪽 벽 위를 짚은 값 (D13 8.2의 4번)
