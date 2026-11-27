@@ -5,23 +5,69 @@
 - 화면 E-Stop과 정지 해제 서비스를 제공한다.
 - RobotIO, Motion, Gripper를 생성하지만 이동 액션은 아직 제공하지 않는다.
 
+설정은 kitting_bringup/config의 cell.yaml과 gripper.yaml에서 읽는다.
 실행 중에는 별도의 `state_bridge` 노드를 같이 실행하지 않는다.
-두 노드가 같이 뜨면 `/joint_states`와 `/robot/status` 발행자가 중복된다.
 """
 
 import threading
 import time
+from pathlib import Path
+from typing import Any, Dict
 
 import rclpy
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 
-from .gripper import Gripper
+from .gripper import Gripper, GripperConfig
 from .motions import Motion
 from .robot_io import CommandError, RobotIO, build_stop
-from .state_bridge import JOINT_NAMES, StateBridge
+from .state_bridge import StateBridge
+
+
+class ConfigError(ValueError):
+    """모션 노드를 시작할 수 없을 정도로 설정 파일이 잘못된 경우다."""
+
+
+def _load_yaml(path: Path) -> Dict[str, Any]:
+    """YAML 파일 하나를 읽어 최상위 매핑을 반환한다."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"설정 파일을 읽을 수 없음: {path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"YAML 문법 오류: {path}: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ConfigError(f"YAML 최상위는 매핑이어야 함: {path}")
+    return data
+
+
+def _section(config: Dict[str, Any], key: str, filename: str) -> Dict[str, Any]:
+    """필수 설정 묶음을 꺼내고 매핑인지 확인한다."""
+    value = config.get(key)
+    if not isinstance(value, dict):
+        raise ConfigError(f"{filename}: '{key}' 설정 묶음이 없거나 잘못됨")
+    return value
+
+
+def _number(config: Dict[str, Any], key: str, where: str) -> float:
+    """필수 숫자 설정을 읽는다. bool은 숫자로 인정하지 않는다."""
+    value = config.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where}.{key}: 숫자가 필요함")
+    return float(value)
+
+
+def _integer(config: Dict[str, Any], key: str, where: str) -> int:
+    """필수 정수 설정을 읽는다."""
+    value = config.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where}.{key}: 정수가 필요함")
+    return value
 
 
 class MotionNode(Node):
@@ -30,19 +76,44 @@ class MotionNode(Node):
     def __init__(self) -> None:
         super().__init__("kitting_motion")
 
+        self.declare_parameter("config_dir", "")
         self.declare_parameter("state_topic", "/nonrt_state_data")
         self.declare_parameter("joint_topic", "/joint_states")
         self.declare_parameter("status_topic", "/robot/status")
         self.declare_parameter("status_rate_hz", 10.0)
-        self.declare_parameter("state_timeout_s", 0.5)
-        self.declare_parameter("joint_names", list(JOINT_NAMES))
         self.declare_parameter(
             "command_service", "/fairino_remote_command_service")
-        self.declare_parameter("command_timeout_s", 10.0)
         self.declare_parameter("dry_run", True)
 
-        self._state_timeout_s = float(
-            self.get_parameter("state_timeout_s").value)
+        self._config_dir = self._resolve_config_dir()
+        self._cell_config = _load_yaml(self._config_dir / "cell.yaml")
+        self._gripper_config = _load_yaml(self._config_dir / "gripper.yaml")
+
+        robot_config = _section(self._cell_config, "robot", "cell.yaml")
+        joint_names = robot_config.get("joint_names")
+        if (
+            not isinstance(joint_names, list)
+            or len(joint_names) != 6
+            or not all(isinstance(name, str) and name for name in joint_names)
+        ):
+            raise ConfigError("cell.yaml: robot.joint_names에 관절 이름 6개가 필요함")
+
+        self._state_timeout_s = _number(
+            robot_config, "state_timeout_s", "cell.yaml: robot")
+        command_timeout_s = _number(
+            robot_config, "cmd_timeout_s", "cell.yaml: robot")
+        tool_num = _integer(robot_config, "tool_num", "cell.yaml: robot")
+        user_num = _integer(robot_config, "user_num", "cell.yaml: robot")
+
+        gripper_index = _integer(
+            self._gripper_config, "index", "gripper.yaml")
+        open_percent = _integer(
+            self._gripper_config, "open_percent", "gripper.yaml")
+        close_percent = _integer(
+            self._gripper_config, "close_percent", "gripper.yaml")
+        gripper_timeout_s = _number(
+            self._gripper_config, "motion_timeout_s", "gripper.yaml")
+
         self._safety_lock = threading.Lock()
         self._command_group = ReentrantCallbackGroup()
 
@@ -53,21 +124,32 @@ class MotionNode(Node):
             status_topic=self.get_parameter("status_topic").value,
             status_rate_hz=self.get_parameter("status_rate_hz").value,
             state_timeout_s=self._state_timeout_s,
-            joint_names=self.get_parameter("joint_names").value,
+            joint_names=joint_names,
         )
 
         self.robot_io = RobotIO(
             self,
             service_name=self.get_parameter("command_service").value,
-            timeout_s=self.get_parameter("command_timeout_s").value,
+            timeout_s=command_timeout_s,
             callback_group=self._command_group,
         )
         self.motion = Motion(
             self.robot_io,
+            tool=tool_num,
+            user=user_num,
             dry_run=bool(self.get_parameter("dry_run").value),
             log=self.get_logger().info,
         )
-        self.gripper = Gripper(self.robot_io)
+        self.gripper = Gripper(
+            self.robot_io,
+            GripperConfig(
+                index=gripper_index,
+                open_pct=open_percent,
+                grasp_pct=close_percent,
+                closed_pct=close_percent,
+                done_timeout_s=gripper_timeout_s,
+            ),
+        )
 
         self._emergency_stop_service = self.create_service(
             Trigger,
@@ -84,8 +166,26 @@ class MotionNode(Node):
 
         self.get_logger().info(
             "kitting_motion 1차 노드 시작: 상태 브리지, E-Stop, Reset")
+        self.get_logger().info(
+            f"설정 로드 완료: {self._config_dir / 'cell.yaml'}, "
+            f"{self._config_dir / 'gripper.yaml'}"
+        )
         if bool(self.get_parameter("dry_run").value):
             self.get_logger().info("dry_run=true: 이동 명령은 아직 활성화하지 않음")
+
+    def _resolve_config_dir(self) -> Path:
+        """config_dir 파라미터 또는 설치된 kitting_bringup/config를 사용한다."""
+        configured = str(self.get_parameter("config_dir").value).strip()
+        if configured:
+            config_dir = Path(configured).expanduser()
+        else:
+            config_dir = (
+                Path(get_package_share_directory("kitting_bringup")) / "config"
+            )
+
+        if not config_dir.is_dir():
+            raise ConfigError(f"설정 폴더가 없음: {config_dir}")
+        return config_dir
 
     def _on_emergency_stop(
         self, request: Trigger.Request, response: Trigger.Response
