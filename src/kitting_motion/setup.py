@@ -40,6 +40,7 @@ setup(
     entry_points={
         "console_scripts": [
             "state_bridge = kitting_motion.bridge_main:main",
+            "kitting_motion_node = kitting_motion.node:main",
             "first_move = kitting_motion.first_move:main",
             "move_sequence = kitting_motion.move_sequence:main",
             "demo_origin_places = kitting_motion.demo_origin_places:main",
