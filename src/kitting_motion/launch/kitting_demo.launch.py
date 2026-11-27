@@ -1,8 +1,8 @@
 """kitting_demo.launch.py - 임시 launch (최종 UI 를 만들 때 새로 만들 예정).
 
 실행(터미널에서 ROS 와 워크스페이스를 source 한 뒤):
-  ros2 launch ~/fairino_course/ros2_ws/src/kitting_motion/launch/kitting_demo.launch.py
-  ros2 launch .../kitting_demo.launch.py live:=true speed:=3.0
+  ros2 launch kitting_motion kitting_demo.launch.py
+  ros2 launch kitting_motion kitting_demo.launch.py live:=true speed:=3.0
 
 인자
   live          true 면 실제 이동 (기본 false = dry-run)
