@@ -466,21 +466,21 @@ D14 이후 문서(위험성 평가서, QA Sheet, 운영·시연 절차서, 결�
 
 #### 7.2.5 *업데이트*: 카메라 설정 실측 (11/26)
 
-손목 카메라(D435)의 토픽 이름, 영상 QoS, 노출·게인·화이트밸런스를 실물에서 정했습니다 (🟢 11/26, 문강호 실측, 매뉴얼 3.0~3.2). 토픽 이름 세 개는 설계 제안 그대로이고, 노출과 화이트밸런스는 자동을 끄고 고정합니다 (D13 6.2). 값은 `vision.yaml`의 `camera.exposure`, `camera.gain`, `camera.white_balance`에 기록합니다. 지금은 `kitting.launch.py`가 드라이버를 켜지 않으므로 **드라이버를 켤 때마다** 아래 명령으로 넣습니다 (런치에 드라이버를 넣으면 런치가 이 값을 넘깁니다, 주의 1). v0.8 문서의 '미정' 표시(D07 4절 토픽 표·9절 5번, D08 2.1·3.1·10절 3번, D10 `vision.yaml` 줄, D13 6.2)는 다음 개정에서 이 절에 맞춰 고칩니다. 왼쪽 그림은 높이만 대략 축척입니다.
+손목 카메라(D435)의 토픽 이름, 영상 QoS, 노출·게인·화이트밸런스를 실물에서 정했습니다 (🟢 11/26, 문강호 실측, 매뉴얼 3.0~3.2). 토픽 이름 세 개는 설계 제안 그대로이고, 노출과 화이트밸런스는 자동을 끄고 고정합니다 (D13 6.2). 값은 `vision.yaml`의 `camera.exposure`, `camera.gain`, `camera.white_balance`에 두고, `kitting.launch.py mode:=real`이 드라이버를 켤 때 이 값을 넘깁니다 (11/27). 매뉴얼처럼 `rs_launch.py`로 드라이버를 따로 켰을 때만 아래 명령으로 넣습니다. v0.8 문서의 '미정' 표시(D07 4절 토픽 표·9절 5번, D08 2.1·3.1·10절 3번, D10 `vision.yaml` 줄, D13 6.2)는 다음 개정에서 이 절에 맞춰 고칩니다. 왼쪽 그림은 높이만 대략 축척입니다.
 
 ![카메라 설정 실측 (11/26)](docs/visuals/MakingRobot_261126_camera_settings.png)
 
 | 항목 | 실측·결정 (11/26) | 설정 |
 |---|---|---|
 | 토픽 | 컬러 `/camera/camera/color/image_raw`, 깊이 `/camera/camera/aligned_depth_to_color/image_raw`, `/camera/camera/color/camera_info` | `vision.yaml` `camera.*_topic` (값 그대로) |
-| 해상도·속도 | 컬러 1280x720 15 fps, 깊이 848x480 15 fps, `align_depth` 켬 | 드라이버 실행 인자 |
+| 해상도·속도 | 컬러 1280x720 15 fps, 깊이 848x480 15 fps, `align_depth` 켬 | 드라이버 실행 인자: `kitting.launch.py` `CAMERA_LAUNCH_ARGS` |
 | 영상 QoS | RELIABLE (드라이버 기본) | 노드 구독. best effort로 받으면 VM에서 영상이 한 장도 안 옴 |
-| 노출 | 83 (100 µs 단위 = 8.3 ms), 자동 끔 | `vision.yaml` `camera.exposure: 83` (기록) |
-| 게인 | 72 (기본 64, 범위 0~128), 자동 노출을 끄면 같이 고정 | `vision.yaml` `camera.gain: 72` (기록, 11/27 키 추가) |
-| 화이트밸런스 | 5200.0 K, 자동 끔 | `vision.yaml` `camera.white_balance: 5200.0` (기록) |
+| 노출 | 83 (100 µs 단위 = 8.3 ms), 자동 끔 | `vision.yaml` `camera.exposure: 83` (런치가 넘김) |
+| 게인 | 72 (기본 64, 범위 0~128), 자동 노출을 끄면 같이 고정 | `vision.yaml` `camera.gain: 72` (런치가 넘김, 11/27 키 추가) |
+| 화이트밸런스 | 5200.0 K, 자동 끔 | `vision.yaml` `camera.white_balance: 5200.0` (런치가 넘김) |
 | 잰 높이 | 플랜지(WebApp Tool 0) Z 604.3 mm에서 보관 판 가운데 깊이 500 mm. 손가락 끝(Tool 1 TCP)으로는 Z 449.3 mm, 판 윗면은 base Z 약 −8.5 mm (어림) | 매뉴얼 3.2 1번 |
 
-드라이버를 켠 뒤 넣는 명령입니다. 자동을 먼저 끄고, `white_balance`만 소수점을 붙입니다 (`5200`으로 넣으면 `expected [double] got [integer]` 오류).
+`rs_launch.py`로 드라이버를 따로 켰을 때 넣는 명령입니다. 자동을 먼저 끄고, `white_balance`만 소수점을 붙입니다 (`5200`으로 넣으면 `expected [double] got [integer]` 오류).
 
 ```bash
 ros2 param set /camera/camera rgb_camera.enable_auto_exposure false --no-daemon
@@ -492,7 +492,7 @@ ros2 param set /camera/camera rgb_camera.white_balance 5200.0 --no-daemon
 
 **주의사항**: 카메라를 쓰는 사람은 아래를 지킵니다.
 
-1. **드라이버를 다시 켜면 값이 풀림 (A)**: 위 다섯 줄을 다시 넣고, 매뉴얼 3.2 4번 스크립트로 흰 판이 R 204, G 189, B 212 근처(±10)인지 봅니다. `kitting.launch.py`에 `realsense2_camera`를 넣을 때(`TODO(A)`) 이 다섯 값을 노드 매개변수로 함께 넘기면 이 단계가 없어집니다 (🟡 제안).
+1. **값은 드라이버를 켤 때 들어감 (A)**: `kitting.launch.py mode:=real`로 켜면 매번 `vision.yaml` 값이 들어갑니다 (시작 로그 `[A] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: …`). `rs_launch.py`로 따로 켰다면 위 다섯 줄을 넣습니다. 어느 쪽이든 매뉴얼 3.2 4번 스크립트로 흰 판이 R 204, G 189, B 212 근처(±10)인지 봅니다. `vision.yaml` 값을 고치면 다시 빌드하고 런치를 다시 띄웁니다. 카메라 없이 로봇만 볼 때는 `camera:=false`를 붙입니다.
 2. **설정을 바꾸면 색 범위를 다시 잼 (A)**: 노출·게인·화이트밸런스나 조명(천장 등, 블라인드, 다른 실습실)이 바뀌면 `vision.yaml` `colors`를 다시 잽니다 (D13 6.3 1번).
 3. **분홍기와 비슷한 색 (A)**: 흰 판이 조금 분홍빛입니다 (G만 15~23 낮음). 화이트밸런스는 파랑과 노랑 사이만 움직여서 이것을 고치지 못합니다. G가 낮으면 노랑은 주황 쪽으로, 파랑은 보라 쪽으로 밀리므로, 매뉴얼 3.3에서 여섯 색이 H에서 갈리는지 확인합니다. 겹치면 흰 판을 기준으로 R·G·B에 정해진 배율을 곱하는 소프트웨어 보정을 검토합니다 (🟡 제안).
 4. **VM에서 카메라를 쓸 때 (모두)**: Ubuntu VM 안 브라우저에서 WebApp(3D 화면)을 열면 VM CPU를 차지해 영상이 0.6~1 Hz로 떨어집니다. WebApp은 Windows 브라우저에서 열거나, 재는 동안 최소화합니다. VM 네트워크를 와이파이로 바꾸면 DDS가 끊기므로(`ddsi_udp_conn_write` 경고) 유선으로 되돌리고 드라이버를 다시 켭니다. `ros2` 명령에는 `--no-daemon`을 붙입니다 (VM의 ros2 daemon이 멈춤).

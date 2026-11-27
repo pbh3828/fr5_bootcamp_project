@@ -2,11 +2,13 @@
 ==============================================================================
 kitting.launch.py
 작업 흐름 노드(C)를 띄운다. mode:=fake 이면 가짜 노드도 함께 띄운다.
+mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손목 카메라 드라이버, A).
 
 [인자]
   mode               fake | real   (default: fake)
                      fake: A·B·W 자리에 가짜 노드가 뜬다. 로봇과 카메라가 필요 없다.
-                     real: 작업 흐름 노드만 뜬다. 실물 노드는 각 파트가 이 파일에 더한다.
+                     real: 작업 흐름 노드와 손목 카메라 드라이버(A)가 뜬다.
+                           다른 실물 노드는 각 파트가 이 파일에 더한다.
   scenario           가짜 시나리오 이름 (default: basic_ok)
                      kitting_bringup/fake_scenarios/<이름>.yaml 을 읽는다
   inject_case        주입할 예외 사례 (default: 없음). 예: K1, P5, T3, Q1 (D02 7절)
@@ -16,6 +18,8 @@ kitting.launch.py
                        예: inject_case:="Q3,I1@10"
   inject_at_attempt  대상 호출이 몇 번째 불릴 때 주입할지 (default: 1). @N 이 없는 사례에 쓴다
   config_dir         설정 폴더 (default: 설치된 kitting_bringup/config)
+  camera             mode:=real 에서 손목 카메라 드라이버를 띄울지 (default: true)
+                     카메라 없이 로봇만 볼 때 false. mode:=fake 에서는 쓰지 않는다
   recorder           기록 노드 실행 여부 (default: true)
   recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
 
@@ -26,15 +30,22 @@ kitting.launch.py
   ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=P5
   # 이송 중 낙하(T3) → 즉시 정지, 버튼 대기
   ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=T3
+  # 실물: 손목 카메라 드라이버를 vision.yaml 값(노출·게인·화이트밸런스)으로 띄운다
+  ros2 launch kitting_bringup kitting.launch.py mode:=real
+  # 실물인데 카메라 없이
+  ros2 launch kitting_bringup kitting.launch.py mode:=real camera:=false
 
 [띄우는 노드]
   항상         kitting_task_manager (C)
   mode:=fake   fake_vision, fake_webcam, fake_motion (kitting_fake, C)
+  mode:=real   realsense2_camera (손목 D435 드라이버, A, camera:=true 일 때)
+               vision.yaml camera.exposure·gain·white_balance 를 드라이버에 넘긴다 (README 7.2.5)
 
 [!] 같은 역할의 진짜 노드와 가짜 노드를 함께 띄우지 않는다. 같은 이름의 서비스와
     액션을 제공하기 때문이다 (D06 9.3, CONVENTIONS 4절).
 [주의] 이 파일에는 파트 C의 노드만 있다. 다른 파트는 자기 패키지를 올릴 때 여기에 더한다.
-    TODO(A): kitting_vision, realsense2_camera            (mode:=real)
+    TODO(A): kitting_vision                               (mode:=real)
+             (realsense2_camera 는 11-27 에 더함)
     TODO(B): kitting_motion, ros2_cmd_server, move_group   (mode:=real)
              motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
     TODO(D): kitting_webcam (mode:=real), kitting_dashboard,
@@ -43,17 +54,120 @@ kitting.launch.py
       ros2 topic echo /task/prompt --once
       ros2 service call /operator/command kitting_interfaces/srv/OperatorCommand \
         "{prompt_id: '<위에서 본 값>', command: 'RETRY', area_clear_confirmed: true}"
-[근거] D05 7.3, D06 9절, FR-705
+[근거] D05 7.3, D06 9절, FR-705, 카메라 드라이버: D08 3.1, D13 6.2, 매뉴얼 3.0~3.2
 ==============================================================================
 """
 
+import os
+import tempfile
+
+import yaml  # vision.yaml 을 읽는다 (launch 가 이미 쓰는 PyYAML)
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, LogInfo
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    LogInfo,
+    OpaqueFunction,
+)
 from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+
+# ---------------- A: 손목 카메라 드라이버 인자 ----------------
+# 매뉴얼 3.0 에서 실물로 확인한 rs_launch.py 인자 그대로다 (11-26, realsense2_camera 4.59.2).
+# 셀마다 바뀌는 값이 아니라 여기 둔다. 셀마다 바뀌는 노출·게인·화이트밸런스는
+# vision.yaml 에서 읽는다 (_camera_driver).
+#   rgb_camera.color_profile   색 영상 1280x720, 15 fps (vision.yaml '제안 설정')
+#   depth_module.depth_profile 깊이 848x480, 15 fps (D435 깊이 권장 해상도)
+#   align_depth.enable         깊이를 색 영상에 맞춘 토픽(aligned_depth_to_color)을 낸다.
+#                              vision.yaml depth_topic 이 이 토픽이다
+#   enable_sync                색과 깊이 프레임의 시각을 맞춘다
+#   spatial·temporal_filter    깊이 잡음을 줄인다
+# [주의] 드라이버 이름은 rs_launch.py 기본(camera_namespace camera, camera_name camera)을 쓴다.
+#        그래서 토픽이 /camera/camera/... 이고 vision.yaml 토픽 이름과 같다.
+#        이름을 바꾸면 vision.yaml 토픽도 고친다.
+# [주의] 컬러 해상도를 바꾸면 camera_info 의 K 가 바뀐다. Hand-Eye(매뉴얼 4.2) 전에 정한다
+#        (README 7.2.5 주의 5).
+CAMERA_LAUNCH_ARGS = {
+    "rgb_camera.color_profile": "1280x720x15",
+    "depth_module.depth_profile": "848x480x15",
+    "align_depth.enable": "true",
+    "enable_sync": "true",
+    "spatial_filter.enable": "true",
+    "temporal_filter.enable": "true",
+}
+
+
+def _camera_driver(context, *args, **kwargs):
+    """
+    손목 카메라 드라이버(realsense2_camera)를 vision.yaml 의 값으로 띄운다.
+
+    [호출] mode:=real, camera:=true 일 때 launch 가 노드를 띄우기 직전에 부른다 (OpaqueFunction).
+    [순서] 1) config_dir/vision.yaml 의 camera.exposure·gain·white_balance 를 읽는다
+           2) 드라이버 매개변수 이름으로 바꿔 임시 yaml 에 쓴다 (예: /tmp/kitting_camera_xxxx.yaml)
+           3) rs_launch.py 를 CAMERA_LAUNCH_ARGS 와 config_file:=<임시 yaml> 로 띄운다.
+              rs_launch.py 는 config_file 의 '매개변수 이름: 값' 을 드라이버 노드에 그대로 넘긴다
+    [주의] 값이 null 이면 그 항목은 넘기지 않고 자동으로 둔 채 경고만 낸다 (D13 6.2 를 하기 전).
+           gain 은 노출을 고정할 때만 넘긴다 (자동 노출이면 드라이버가 게인도 정한다).
+    [주의] 드라이버는 뜰 때 한 번 값을 받는다. vision.yaml 을 고쳤으면 launch 를 다시 띄운다
+           (colcon build 도 다시. --symlink-install 이면 바로 반영).
+    [!] rgb_camera.white_balance 는 실수형만 받는다. 5200 을 넘기면 expected [double] got [integer]
+        오류가 나므로 float() 로 바꿔 넘긴다.
+    [!] OpaqueFunction 안에서는 인자 값을 .perform(context) 로 문자열로 꺼낼 수 있다.
+        그래서 config_dir 을 실행할 때 정해진 폴더로 읽을 수 있다.
+    """
+    config_dir = os.path.expanduser(LaunchConfiguration("config_dir").perform(context))
+    vision_path = os.path.join(config_dir, "vision.yaml")
+    with open(vision_path, encoding="utf-8") as f:
+        camera = (yaml.safe_load(f) or {}).get("camera") or {}
+
+    # 드라이버 매개변수 이름 (README 7.2.5 의 ros2 param set 다섯 줄과 같다, 11-26 확인)
+    driver_params = {}
+    warnings = []
+    exposure = camera.get("exposure")
+    gain = camera.get("gain")
+    if exposure is None:
+        warnings.append("vision.yaml camera.exposure 가 null 이라 자동 노출로 둡니다 (D13 6.2)")
+    else:
+        driver_params["rgb_camera.enable_auto_exposure"] = False
+        driver_params["rgb_camera.exposure"] = int(exposure)
+        if gain is not None:
+            driver_params["rgb_camera.gain"] = int(gain)
+    white_balance = camera.get("white_balance")
+    if white_balance is None:
+        warnings.append(
+            "vision.yaml camera.white_balance 가 null 이라 자동 화이트밸런스로 둡니다 (D13 6.2)"
+        )
+    else:
+        driver_params["rgb_camera.enable_auto_white_balance"] = False
+        driver_params["rgb_camera.white_balance"] = float(white_balance)
+
+    # rs_launch.py 는 config_file 이 "''" 이면 파일을 읽지 않는다
+    config_file = "''"
+    if driver_params:
+        fd, config_file = tempfile.mkstemp(prefix="kitting_camera_", suffix=".yaml")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            yaml.safe_dump(driver_params, f, sort_keys=False)
+
+    summary = ", ".join(f"{k} {v}" for k, v in driver_params.items()) or "없음 (모두 자동)"
+    actions = [
+        LogInfo(msg=f"[A] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: {summary}")
+    ]
+    actions += [LogInfo(msg=f"[A][경고] {w}") for w in warnings]
+    actions.append(
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                PathJoinSubstitution(
+                    [FindPackageShare("realsense2_camera"), "launch", "rs_launch.py"]
+                )
+            ),
+            launch_arguments={**CAMERA_LAUNCH_ARGS, "config_file": config_file}.items(),
+        )
+    )
+    return actions
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -66,6 +180,7 @@ def generate_launch_description() -> LaunchDescription:
     config_dir = LaunchConfiguration("config_dir")
     recorder = LaunchConfiguration("recorder")
     recorder_data_dir = LaunchConfiguration("recorder_data_dir")
+    camera = LaunchConfiguration("camera")
 
     bringup_share = FindPackageShare("kitting_bringup")
 
@@ -95,7 +210,13 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument(
             "config_dir",
             default_value=PathJoinSubstitution([bringup_share, "config"]),
-            description="products·boxes·cell·task.yaml 이 있는 폴더",
+            description="products·boxes·cell·task·vision.yaml 등 설정 yaml 이 있는 폴더",
+        ),
+        DeclareLaunchArgument(
+            "camera",
+            default_value="true",
+            choices=["true", "false"],
+            description="mode:=real 에서 손목 카메라 드라이버(realsense2_camera)를 띄울지",
         ),
         DeclareLaunchArgument(
             "recorder",
@@ -114,6 +235,10 @@ def generate_launch_description() -> LaunchDescription:
     # PythonExpression: 문자열을 이어 붙여 파이썬 식으로 계산한다. 예: 'fake' == 'fake' → True
     is_fake = IfCondition(PythonExpression(["'", mode, "' == 'fake'"]))
     is_real = IfCondition(PythonExpression(["'", mode, "' == 'real'"]))
+    # mode:=real 이고 camera:=true 일 때만 카메라 드라이버를 띄운다
+    is_real_camera = IfCondition(
+        PythonExpression(["'", mode, "' == 'real' and '", camera, "' == 'true'"])
+    )
 
     # ---------------- 공통 파라미터 ----------------
     # 모든 노드가 같은 설정 폴더를 읽는다. value_type=str: 값을 항상 문자열로 넘긴다.
@@ -170,10 +295,12 @@ def generate_launch_description() -> LaunchDescription:
             fake_node("fake_webcam"),  # W를 대신한다
             fake_node("fake_motion"),  # B를 대신한다
             # ---------------- 실물 노드 (mode:=real) ----------------
+            # A: 손목 카메라 드라이버. vision.yaml 값을 읽어야 해서 OpaqueFunction 으로 띄운다
+            OpaqueFunction(function=_camera_driver, condition=is_real_camera),
             LogInfo(
                 condition=is_real,
-                msg="mode:=real — 실물 노드(A·B·W)는 아직 이 launch 에 없습니다. "
-                "각 파트가 자기 패키지를 올릴 때 더합니다.",
+                msg="mode:=real — 실물 노드 중 손목 카메라 드라이버(A)만 이 launch 에 있습니다. "
+                "kitting_vision(A)·B·W 는 각 파트가 자기 패키지를 올릴 때 더합니다.",
             ),
         ]
     )
