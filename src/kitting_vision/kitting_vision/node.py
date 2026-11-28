@@ -3,8 +3,8 @@
 node.py (kitting_vision)
 A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으로 /vision/* 서비스 5개에 답한다.
 
-[단계] 11-28 2단계 (마커·CheckCalibration). check_calibration 을 판정한다.
-       나머지 4개는 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
+[단계] 11-28 3단계 (재고). check_calibration, detect_block, estimate_stock 을 판정한다.
+       locate_box, inspect_box 는 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
        단계 번호는 11-27 안내(MakingRobot_vision_package_안내_1127.md) 3절 표의 순서다.
 [하는 일]
   1) config_dir 의 설정 다섯 파일을 읽는다. 값이 틀리면 시작하지 않는다.
@@ -48,7 +48,7 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   4단계  _on_locate_box  (marker.locate_box)
   5단계  _on_inspect_box  (inspector.inspect_box). 지그 LocateBox 결과를 _box_reference 에
          기억해 두고 상자 움직임을 비교한다
-  지금은 2단계까지 들어 있다. 뒤 단계의 서비스는 _not_ready 로 206 을 돌려준다.
+  지금은 3단계까지 들어 있다. 뒤 단계의 서비스는 _not_ready 로 206 을 돌려준다.
 [설계서와의 차이]
   - 영상이나 TF 를 제때 못 받으면 206 NODE_TIMEOUT 으로 답한다
     (D07 3절 X1 과 같은 뜻, 새 코드 없음).
@@ -63,6 +63,7 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   x, y, z: 3차원 좌표 성분 (m). 어느 좌표계인지는 변수 이름이나 주석에 적었다
   qx, qy, qz, qw (xyzw): 쿼터니언(quaternion, 사원수) 성분. 회전을 숫자 4개로, w 가 실수부
   tx, ty, tz: 이동(translation) 성분 (m)
+  yaw: z 축(위쪽) 둘레 회전각 (rad). 위에서 내려다볼 때 반시계 방향이 +
   BGR, RGB: 픽셀 색을 담는 순서. BGR 파랑·초록·빨강(OpenCV 기본), RGB 빨강·초록·파랑
   rclpy: ROS 2 의 Python 클라이언트 라이브러리 (ROS Client Library for Python)
   msg: ROS 메시지 (kitting_interfaces/msg 폴더 이름에 맞춤). .msg 는 메시지 정의 파일
@@ -88,7 +89,7 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from builtin_interfaces.msg import Time as TimeMsg
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import Pose, TransformStamped
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
@@ -103,10 +104,10 @@ from kitting_interfaces.srv import (
     InspectBox,
     LocateBox,
 )
-from kitting_vision import codes, debug_view, marker
+from kitting_vision import codes, color_segmentation, debug_view, marker, stock
 from kitting_vision.config import VisionConfig, VisionConfigError, load_vision_config
 from kitting_vision.frame_source import FrameError, FrameSource
-from kitting_vision.geometry import FrameBundle
+from kitting_vision.geometry import FrameBundle, PlanarPose, wrap_half_pi
 
 #: 노드 이름 (README 6절 이름 규칙, D06 9.1)
 NODE_NAME = "kitting_vision"
@@ -117,10 +118,26 @@ FRAME_FAIL_CODE = ResultCode.NODE_TIMEOUT
 #: 판정을 아직 넣지 않은 서비스가 돌려주는 결과 코드 (11-27 빈 틀과 같음).
 #: 206 NODE_TIMEOUT 은 2xx 라 C 가 즉시 정지한다. TODO(A): 5단계에서 이 값과 _not_ready 를 지운다
 NOT_READY_CODE = ResultCode.NODE_TIMEOUT
+#: SlotStock.source 값 (EstimateStock 은 늘 scan, SlotStock.msg)
+STOCK_SOURCE = "scan"
 #: debug_image 발행 큐 길이 (마지막 한 장만 의미 있음)
 DEBUG_QUEUE = 1
 #: 응답 시간이 이보다 길면 경고 로그 (s). C 의 시간 제한 5초보다 넉넉히 작게 (제안)
 SLOW_RESPONSE_WARNING_S = 3.0
+
+
+def to_pose_msg(pose: PlanarPose) -> Pose:
+    """PlanarPose → geometry_msgs/Pose (base_link, 위치 m, 방향은 z 축 회전 yaw 하나)."""
+    msg = Pose()
+    msg.position.x = float(pose.x)
+    msg.position.y = float(pose.y)
+    msg.position.z = float(pose.z)
+    qx, qy, qz, qw = pose.quaternion_xyzw()
+    msg.orientation.x = float(qx)
+    msg.orientation.y = float(qy)
+    msg.orientation.z = float(qz)
+    msg.orientation.w = float(qw)
+    return msg
 
 
 def to_time_msg(stamp_s: float) -> TimeMsg:
@@ -129,6 +146,11 @@ def to_time_msg(stamp_s: float) -> TimeMsg:
     # 반올림으로 나노초가 10억이 되는 경우도 초로 맞게 넘어간다
     sec, nanosec = divmod(int(round(stamp_s * 1e9)), 1_000_000_000)
     return TimeMsg(sec=sec, nanosec=nanosec)
+
+
+def _to_uint8(value: int) -> int:
+    """uint8 필드에 넣을 값 (0 ~ 255 로 자름)."""
+    return max(0, min(255, int(value)))
 
 
 class KittingVision(Node):
@@ -209,8 +231,8 @@ class KittingVision(Node):
 
         self.get_logger().info(
             f"[A] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
-            f"debug_image: {'켬' if self._debug_publisher else '끔'}). 2단계: "
-            f"check_calibration 만 판정, 나머지 4개는 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
+            f"debug_image: {'켬' if self._debug_publisher else '끔'}). 3단계: "
+            f"locate_box, inspect_box 는 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
         )
 
     # ---------------- 정적 TF ----------------
@@ -368,15 +390,45 @@ class KittingVision(Node):
         """자리 위 0.3 m 에서 다시 보고 집을 블록 하나를 고른다.
 
         [호출] C 가 GoPose(SLOT_VIEW_Sn) 뒤, 그리고 집은 뒤 재관찰 (DetectBlock.srv [순서])
-        [반환] 지금은 206. TODO(A): 3단계에서 D08 5.2 판정 순서로 판정한다
+        [반환] D08 5.2 판정 순서 101 → 301 → 101 → 201 → 102 → OK. 영상 실패·자리 값 null 은 206
+        [주의] OK 가 아니어도 찾은 블록이 있으면 가장 높은 블록의 자세·높이를 채운다 (기록용).
+               C 는 OK 일 때만 top_pose 를 Pick 에 넘긴다.
         """
+        started = time.monotonic()
         detection = response.detection
         # 요청 값은 응답에 그대로 돌려준다 (BlockDetection.msg)
         detection.slot_id = request.slot_id
         detection.expected_item = request.expected_item
         detection.found = False
-        response.code = self._not_ready(
-            "detect_block", f"slot_id {request.slot_id}, expected_item {request.expected_item}"
+        bundle = self._grab("detect_block")
+        if bundle is None:
+            response.code = FRAME_FAIL_CODE
+            return response
+        labels = color_segmentation.label_image(bundle.color_bgr, self.config.colors)
+        result = stock.detect_block(
+            bundle, labels, self.config, request.slot_id, request.expected_item
+        )
+        response.code = result.code
+        detection.found = bool(result.found)
+        detection.matches = bool(result.matches)
+        detection.detected_item = result.detected_item
+        detection.count_estimate = _to_uint8(result.count_estimate)
+        shown = result.chosen
+        if shown is None and result.view is not None:
+            known = [block for block in result.view.blocks if block.item_code]
+            shown = max(known, key=lambda block: block.pose.z) if known else None
+        if shown is not None:
+            detection.top_pose = to_pose_msg(shown.pose)
+            detection.grasp_yaw = float(wrap_half_pi(shown.pose.yaw))
+            detection.top_height = float(shown.pose.z)
+            detection.graspable = bool(shown.graspable and result.chosen is not None)
+            detection.confidence = float(min(1.0, max(0.0, shown.confidence)))
+        self._finish(
+            "detect_block",
+            result.code,
+            f"{request.slot_id} ({request.expected_item}) {result.detail}",
+            started,
+            (bundle, lambda: debug_view.draw_detect(bundle, self.config, request.slot_id, result)),
         )
         return response
 
@@ -388,11 +440,42 @@ class KittingVision(Node):
         """관찰 자세 하나에서 보이는 자리들의 재고를 잰다.
 
         [호출] C 가 GoPose(SHELF_VIEW_ALL 또는 SLOT_VIEW_Sn) 뒤 (EstimateStock.srv [순서])
-        [반환] 지금은 206, slots 는 빈 목록. TODO(A): 3단계에서 D08 5.3 으로 판정한다
+        [반환] OK + 자리별 SlotStock (source "scan"). 영상 실패는 206, slots 빈 목록
+        [주의] A 는 level 을 LEVEL_OK·LEVEL_EMPTY·LEVEL_UNKNOWN 중에서만 정한다.
+               LEVEL_WARN·LEVEL_CRITICAL 은 C 가 products.yaml 로 계산한다 (SlotStock.msg [주의]).
         """
-        slots = ", ".join(request.slot_ids) or "보이는 자리 전부"
-        response.code = self._not_ready(
-            "estimate_stock", f"view_name {request.view_name}, slot_ids {slots}"
+        started = time.monotonic()
+        bundle = self._grab("estimate_stock")
+        if bundle is None:
+            response.code = FRAME_FAIL_CODE
+            return response
+        labels = color_segmentation.label_image(bundle.color_bgr, self.config.colors)
+        result = stock.estimate_stock(bundle, labels, self.config, list(request.slot_ids))
+        response.code = result.code
+        measured_at = to_time_msg(bundle.stamp_s)
+        for slot in result.slots:
+            msg = SlotStock()
+            msg.slot_id = slot.slot_id
+            msg.item_code = slot.item_code
+            msg.count = _to_uint8(slot.count)
+            msg.capacity = _to_uint8(slot.capacity)
+            msg.level = _to_uint8(slot.level)
+            msg.top_height = float(slot.top_height)
+            msg.item_matches = bool(slot.item_matches)
+            msg.detected_item = slot.detected_item
+            msg.offset_mm = float(slot.offset_mm)
+            msg.tilted = bool(slot.tilted)
+            msg.measured_at = measured_at
+            msg.source = STOCK_SOURCE
+            response.slots.append(msg)
+        response.stray_blocks = [to_pose_msg(pose) for pose in result.strays]
+        summary = ", ".join(f"{slot.slot_id}={slot.count}" for slot in result.slots)
+        self._finish(
+            "estimate_stock",
+            result.code,
+            f"{request.view_name}: {summary}. {result.detail}",
+            started,
+            (bundle, lambda: debug_view.draw_stock(bundle, self.config, result)),
         )
         return response
 
