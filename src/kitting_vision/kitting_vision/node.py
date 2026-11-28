@@ -3,8 +3,8 @@
 node.py (kitting_vision)
 A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으로 /vision/* 서비스 5개에 답한다.
 
-[단계] 11-28 1단계 (바탕). 11-27 빈 틀에 영상 받기(frame_source)를 붙였다.
-       판정은 아직 없어서 서비스 5개 모두 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
+[단계] 11-28 2단계 (마커·CheckCalibration). check_calibration 을 판정한다.
+       나머지 4개는 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
        단계 번호는 11-27 안내(MakingRobot_vision_package_안내_1127.md) 3절 표의 순서다.
 [하는 일]
   1) config_dir 의 설정 다섯 파일을 읽는다. 값이 틀리면 시작하지 않는다.
@@ -12,14 +12,16 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   3) 실측 전 값(Hand-Eye, 색 범위, cell.yaml)을 시작 로그에 경고로 알린다.
   4) hand_eye.yaml 값이 있으면 parent_frame → child_frame 정적 TF 를 발행한다 (D06 2.2).
   5) 컬러·깊이·camera_info 를 구독한다 (frame_source.FrameSource).
-  6) /vision/* 서비스 5개를 연다. 지금은 요청마다 영상 묶음만 받아 보고(grab)
-     206 으로 답한다 (_not_ready). 2단계부터 서비스마다 판정을 넣는다.
+  6) /vision/* 서비스 5개를 연다. 요청마다 (D08 2.3)
+       영상 묶음 받기(grab) → 색 나누기(label_image) → 판정 모듈 → 응답 채우기 → debug_image
+     판정을 아직 넣지 않은 서비스는 영상 묶음만 받아 보고 206 으로 답한다 (_not_ready).
 [연결] 제공 (모두 A → C, D07 6.1. fake_vision 과 같은 이름과 타입)
   srv /vision/check_calibration  kitting_interfaces/srv/CheckCalibration   (2단계)
   srv /vision/detect_block       kitting_interfaces/srv/DetectBlock        (3단계)
   srv /vision/estimate_stock     kitting_interfaces/srv/EstimateStock      (3단계)
   srv /vision/locate_box         kitting_interfaces/srv/LocateBox          (4단계)
   srv /vision/inspect_box        kitting_interfaces/srv/InspectBox         (5단계)
+  pub /vision/debug_image        sensor_msgs/Image (bgr8, 개발용. C·D 는 쓰지 않음)
   tf_static  <parent_frame> → <child_frame>   hand_eye.yaml 값이 있을 때만 (flange → camera_link)
   구독 (vision.yaml camera.*_topic) 컬러, 정렬된 깊이, camera_info, /tf, /tf_static
 [설정] 파라미터 config_dir: kitting_bringup/config 폴더
@@ -28,6 +30,7 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
        (보통은 ros2 launch kitting_bringup kitting.launch.py mode:=real)
        하나씩 확인:  ros2 service call /vision/check_calibration \
                          kitting_interfaces/srv/CheckCalibration
+       결과 그림:    ros2 run rqt_image_view rqt_image_view /vision/debug_image
 [근거] D08 2절, D08 5절, D07 6.1, D06 2.2·9.3, hand_eye.yaml [실측 필요]
 [!] fake_vision 과 함께 띄우지 않는다. 서비스 이름이 같다 (D06 9.3).
     launch 는 mode:=real 에서만 이 노드를 띄운다.
@@ -45,23 +48,30 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   4단계  _on_locate_box  (marker.locate_box)
   5단계  _on_inspect_box  (inspector.inspect_box). 지그 LocateBox 결과를 _box_reference 에
          기억해 두고 상자 움직임을 비교한다
-  지금은 1단계만 들어 있다. 서비스 다섯 개 모두 _not_ready 로 206 을 돌려준다.
+  지금은 2단계까지 들어 있다. 뒤 단계의 서비스는 _not_ready 로 206 을 돌려준다.
 [설계서와의 차이]
   - 영상이나 TF 를 제때 못 받으면 206 NODE_TIMEOUT 으로 답한다
     (D07 3절 X1 과 같은 뜻, 새 코드 없음).
+  - cell.yaml 에 그 서비스가 쓸 실측 값(자리, 기준 마커)이 없으면 206 으로 답한다
+    (11-27 빈 틀과 같음).
   - 판정을 아직 넣지 않은 서비스는 206 으로 답한다. C 는 2xx 라 즉시 정지하고 관리자를
     기다린다 (11-27 빈 틀과 같음, 새 코드 없음). 5단계에서는 이런 서비스가 없다.
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
+  np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
+  (H, W), (N, 3): 배열 모양. H 세로 픽셀 수, W 가로 픽셀 수, N·M 개수, 3 은 x·y·z 세 성분
+  ascontiguousarray: 칸이 메모리에 빈틈없이 이어진(contiguous) 배열로 만든다
   x, y, z: 3차원 좌표 성분 (m). 어느 좌표계인지는 변수 이름이나 주석에 적었다
   qx, qy, qz, qw (xyzw): 쿼터니언(quaternion, 사원수) 성분. 회전을 숫자 4개로, w 가 실수부
   tx, ty, tz: 이동(translation) 성분 (m)
+  BGR, RGB: 픽셀 색을 담는 순서. BGR 파랑·초록·빨강(OpenCV 기본), RGB 빨강·초록·파랑
   rclpy: ROS 2 의 Python 클라이언트 라이브러리 (ROS Client Library for Python)
   msg: ROS 메시지 (kitting_interfaces/msg 폴더 이름에 맞춤). .msg 는 메시지 정의 파일
   srv: ROS 서비스 정의 (요청·응답 한 쌍). 콜백은 관례대로 request, response 로 받는다
   TF: ROS 2 의 좌표 변환(transform) 체계. 좌표계 사이 자세를 /tf, /tf_static 으로 나눈다
   sec, nanosec: ROS 시각 메시지(builtin_interfaces/Time)의 초, 나노초 필드
+  is_bigendian: 여러 바이트 숫자를 큰 자리 바이트부터 적었는지 (big-endian). 0 이면 작은 자리부터
   ID, _id: 식별 번호(identifier). 예: slot_id 자리 이름(S1 등), frame_id 좌표계 이름
-  이름 끝 단위: _m 미터, _mm 밀리미터, _deg 도, _s 초
+  이름 끝 단위: _m 미터, _mm 밀리미터, _rad 라디안, _deg 도, _s 초
   공유 yaml 키를 따른 짧은 이름: quat 쿼터니언
   args: 명령줄 인자(arguments) 목록. ROS 2 노드 main 의 관례 이름으로, rclpy.init 에 넘긴다
 ==============================================================================
@@ -69,14 +79,20 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
 
 from __future__ import annotations
 
+import array
+import math
 import os
+import time
 
+import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
+from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import TransformStamped
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from sensor_msgs.msg import Image
 from tf2_ros import StaticTransformBroadcaster
 
 from kitting_interfaces.msg import HoleInspection, ResultCode, SlotStock
@@ -87,7 +103,7 @@ from kitting_interfaces.srv import (
     InspectBox,
     LocateBox,
 )
-from kitting_vision import codes
+from kitting_vision import codes, debug_view, marker
 from kitting_vision.config import VisionConfig, VisionConfigError, load_vision_config
 from kitting_vision.frame_source import FrameError, FrameSource
 from kitting_vision.geometry import FrameBundle
@@ -101,6 +117,18 @@ FRAME_FAIL_CODE = ResultCode.NODE_TIMEOUT
 #: 판정을 아직 넣지 않은 서비스가 돌려주는 결과 코드 (11-27 빈 틀과 같음).
 #: 206 NODE_TIMEOUT 은 2xx 라 C 가 즉시 정지한다. TODO(A): 5단계에서 이 값과 _not_ready 를 지운다
 NOT_READY_CODE = ResultCode.NODE_TIMEOUT
+#: debug_image 발행 큐 길이 (마지막 한 장만 의미 있음)
+DEBUG_QUEUE = 1
+#: 응답 시간이 이보다 길면 경고 로그 (s). C 의 시간 제한 5초보다 넉넉히 작게 (제안)
+SLOW_RESPONSE_WARNING_S = 3.0
+
+
+def to_time_msg(stamp_s: float) -> TimeMsg:
+    """초(float) → builtin_interfaces/Time."""
+    # divmod: 몫(초)과 나머지(나노초)를 한 번에 구한다.
+    # 반올림으로 나노초가 10억이 되는 경우도 초로 맞게 넘어간다
+    sec, nanosec = divmod(int(round(stamp_s * 1e9)), 1_000_000_000)
+    return TimeMsg(sec=sec, nanosec=nanosec)
 
 
 class KittingVision(Node):
@@ -153,6 +181,11 @@ class KittingVision(Node):
         #: 영상 묶음 공급원
         self._frames = FrameSource(self, self.config, self._image_group)
 
+        #: 판정 그림 발행기. vision.yaml processing.publish_debug_image 가 false 면 None
+        self._debug_publisher = None
+        if self.config.processing.publish_debug_image:
+            self._debug_publisher = self.create_publisher(Image, "/vision/debug_image", DEBUG_QUEUE)
+
         # ---------------- 6) 서비스 서버 (D07 6.1) ----------------
         group = self._service_group
         self.create_service(
@@ -175,8 +208,9 @@ class KittingVision(Node):
         )
 
         self.get_logger().info(
-            f"[A] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}). "
-            f"1단계라 서비스 5개가 모두 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
+            f"[A] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
+            f"debug_image: {'켬' if self._debug_publisher else '끔'}). 2단계: "
+            f"check_calibration 만 판정, 나머지 4개는 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
         )
 
     # ---------------- 정적 TF ----------------
@@ -231,6 +265,49 @@ class KittingVision(Node):
             )
             return None
 
+    def _finish(self, service: str, code: int, detail: str, started: float, image=None) -> None:
+        """응답 로그를 남기고 debug_image 를 발행한다.
+
+        [호출] 판정을 넣은 서비스 콜백의 끝 (5단계에서 다섯 개 모두)
+        [인자] code: 응답 코드, detail: 판정 설명 (판정 모듈의 detail), started: time.monotonic()
+               image: 그림 (FrameBundle, 그림 함수) 짝. 없으면 발행하지 않음
+        """
+        took = time.monotonic() - started
+        text = f"[A] {service}: 코드 {code}, {took:.2f}초. {detail}"
+        if code == codes.OK:
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warn(text)
+        if took > SLOW_RESPONSE_WARNING_S:
+            self.get_logger().warn(f"[A] {service}: 응답이 {took:.1f}초 걸림 (C 시간 제한 5초)")
+        if image is not None:
+            self._publish_debug(*image)
+
+    def _publish_debug(self, bundle: FrameBundle, draw) -> None:
+        """판정 그림을 /vision/debug_image 로 발행한다.
+
+        [인자] draw: 인자 없이 부르면 BGR 영상 (H, W, 3) 을 돌려주는 함수
+        [주의] 그림 오류는 서비스 응답에 영향을 주지 않는다 (경고 로그만).
+        """
+        if self._debug_publisher is None:
+            return
+        try:
+            image = np.ascontiguousarray(draw())
+        except Exception as error:  # 그림 실패로 서비스가 죽지 않게 모든 예외를 잡는다
+            self.get_logger().warn(f"[A] debug_image 그리기 실패: {error}")
+            return
+        msg = Image()
+        msg.header.stamp = to_time_msg(bundle.stamp_s)
+        msg.header.frame_id = bundle.camera_frame
+        msg.height, msg.width = int(image.shape[0]), int(image.shape[1])
+        msg.encoding = "bgr8"
+        msg.is_bigendian = 0
+        msg.step = int(image.shape[1]) * 3
+        # array.array 로 넣는다. bytes 를 그대로 넣으면 rclpy 가 원소 270만 개를
+        # 하나씩 검사해 느리다
+        msg.data = array.array("B", image.tobytes())
+        self._debug_publisher.publish(msg)
+
     def _not_ready(self, service: str, detail: str) -> int:
         """판정을 아직 넣지 않은 서비스의 응답 코드를 정하고 로그를 남긴다.
 
@@ -262,11 +339,25 @@ class KittingVision(Node):
         """기준 마커로 Hand-Eye 오차를 잰다.
 
         [호출] C 가 00 자가 점검에서 BOX_VIEW 로 보낸 뒤 한 번 (CheckCalibration.srv [순서])
-        [반환] 지금은 206. TODO(A): 2단계에서 marker.check_calibration 으로 판정한다
+        [반환] OK / 211 CALIBRATION_ERROR (기준 넘음, 마커 못 찾음) /
+               206 (영상 실패, 기준 위치 null)
         """
-        response.code = self._not_ready("check_calibration", "기준 마커 측정 전")
-        response.position_error_mm = 0.0
-        response.angle_error_deg = 0.0
+        started = time.monotonic()
+        bundle = self._grab("check_calibration")
+        if bundle is None:
+            response.code = FRAME_FAIL_CODE
+            return response
+        result = marker.check_calibration(bundle, self.config)
+        response.code = result.code
+        response.position_error_mm = float(result.position_error_m * 1000.0)
+        response.angle_error_deg = float(math.degrees(result.angle_error_rad))
+        self._finish(
+            "check_calibration",
+            result.code,
+            result.detail,
+            started,
+            (bundle, lambda: debug_view.draw_calibration(bundle, result)),
+        )
         return response
 
     # ---------------- 05 자리 관찰 (D08 5.2, 3단계) ----------------
