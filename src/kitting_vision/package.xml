@@ -9,9 +9,13 @@
   [하는 일]
     - /vision/* 서비스 5개 제공 (D07 6.1): 보정 점검, 자리 관찰, 재고 측정, 상자 찾기, 상자 검사
     - Hand-Eye 정적 TF 발행 (hand_eye.yaml, D06 2.2)
-  [단계] 11-27 빈 틀: 서비스 5개와 설정 읽기, 정적 TF 까지. 판정은 D08 2.2 모듈 순서로 더한다.
+  [단계] 11-27 빈 틀: 서비스 5개와 설정 읽기, 정적 TF 까지.
+         11-28 비전 다음 단계 (1 ~ 5단계): 영상 받기, 판정 모듈, /vision/debug_image.
+         의존성은 처음 올릴 때 한 번에 더한다 (아래 [이력]).
   [근거] D05 7.1 (패키지 구성), D08 2절, D07 6.1
   [!] fake_vision(kitting_fake)과 서비스 이름이 같다. 둘을 함께 띄우지 않는다 (D06 9.3).
+  [이력] 11-28 sensor_msgs, builtin_interfaces, message_filters, python3-opencv, python3-numpy 추가.
+         cv_bridge 는 쓰지 않는다 (frame_source.py 머리말 [설계서와의 차이]).
   ==============================================================================
 -->
 <package format="3">
@@ -27,6 +31,12 @@
   <exec_depend>kitting_interfaces</exec_depend>
   <!-- 서비스 응답 안의 Pose, 정적 TF 메시지(TransformStamped) -->
   <exec_depend>geometry_msgs</exec_depend>
+  <!-- 컬러·깊이 영상과 camera_info 구독, /vision/debug_image 발행 (frame_source.py, node.py) -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <!-- SlotStock.measured_at, debug_image 시각 (builtin_interfaces/Time) -->
+  <exec_depend>builtin_interfaces</exec_depend>
+  <!-- 컬러·깊이 시각 맞추기 ApproximateTimeSynchronizer (frame_source.py) -->
+  <exec_depend>message_filters</exec_depend>
   <!-- Hand-Eye 정적 TF 발행 (StaticTransformBroadcaster). Python 모듈은 tf2_ros_py 에 있다 -->
   <exec_depend>tf2_ros_py</exec_depend>
   <!-- config_dir 파라미터가 비었을 때 kitting_bringup 의 설치 경로를 찾는다 -->
@@ -39,13 +49,13 @@
   <!-- 설정 파일(YAML) 읽기 -->
   <exec_depend>python3-yaml</exec_depend>
   <!--
-    TODO(A): 영상 처리를 더할 때 아래를 함께 더한다 (D08 2.2, 4절).
-      <exec_depend>sensor_msgs</exec_depend>      컬러·깊이 영상, camera_info
-      <exec_depend>cv_bridge</exec_depend>        ROS 영상 ↔ numpy
-      <exec_depend>python3-opencv</exec_depend>   HSV 색 분할, ArUco
-      <exec_depend>python3-numpy</exec_depend>
-      <exec_depend>message_filters</exec_depend>  컬러·깊이 시각 맞추기 (frame_source.py)
+    HSV 색 분할, ArUco 마커, minAreaRect (color_segmentation.py, marker.py, geometry.py).
+    Ubuntu 22.04 apt 의 python3-opencv 는 4.5.4 이고 aruco 가 들어 있다.
+    [주의] pip 로 opencv-python 을 따로 깔면 apt 것과 섞여 aruco 가 사라질 수 있다. apt 것만 쓴다.
   -->
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- 배열 계산 (모든 판정 모듈). apt 의 1.21 에서 시험함 -->
+  <exec_depend>python3-numpy</exec_depend>
 
   <!-- 순수 Python 모듈 단위 시험 (D08 9.1) -->
   <test_depend>python3-pytest</test_depend>

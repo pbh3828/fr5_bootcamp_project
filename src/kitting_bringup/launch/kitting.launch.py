@@ -155,9 +155,11 @@ def _camera_driver(context, *args, **kwargs):
 
     summary = ", ".join(f"{k} {v}" for k, v in driver_params.items()) or "없음 (모두 자동)"
     actions = [
-        LogInfo(msg=f"[A] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: {summary}")
+        LogInfo(
+            msg=f"[VISION] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: {summary}"
+        )
     ]
-    actions += [LogInfo(msg=f"[A][경고] {w}") for w in warnings]
+    actions += [LogInfo(msg=f"[VISION][경고] {w}") for w in warnings]
     actions.append(
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
