@@ -3,8 +3,8 @@
 node.py (kitting_vision)
 A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으로 /vision/* 서비스 5개에 답한다.
 
-[단계] 11-28 3단계 (재고). check_calibration, detect_block, estimate_stock 을 판정한다.
-       locate_box, inspect_box 는 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
+[단계] 11-28 4단계 (LocateBox). inspect_box 하나만 아직 판정이 없다.
+       inspect_box 는 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
        단계 번호는 11-27 안내(MakingRobot_vision_package_안내_1127.md) 3절 표의 순서다.
 [하는 일]
   1) config_dir 의 설정 다섯 파일을 읽는다. 값이 틀리면 시작하지 않는다.
@@ -48,12 +48,15 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   4단계  _on_locate_box  (marker.locate_box)
   5단계  _on_inspect_box  (inspector.inspect_box). 지그 LocateBox 결과를 _box_reference 에
          기억해 두고 상자 움직임을 비교한다
-  지금은 3단계까지 들어 있다. 뒤 단계의 서비스는 _not_ready 로 206 을 돌려준다.
+  지금은 4단계까지 들어 있다. 뒤 단계의 서비스는 _not_ready 로 206 을 돌려준다.
 [설계서와의 차이]
   - 영상이나 TF 를 제때 못 받으면 206 NODE_TIMEOUT 으로 답한다
     (D07 3절 X1 과 같은 뜻, 새 코드 없음).
   - cell.yaml 에 그 서비스가 쓸 실측 값(자리, 기준 마커)이 없으면 206 으로 답한다
     (11-27 빈 틀과 같음).
+  - LocateBox 는 구멍마다 occupied 만 알려 주고 OK 로 답한다. LocateBox 요청에 주문 구멍이 없어
+    '주문할 구멍이 차 있음(T6)'은 C 가 holes 의 occupied 로 정한다
+    (D08 5.4의 4, HoleTarget.msg 주석).
   - 판정을 아직 넣지 않은 서비스는 206 으로 답한다. C 는 2xx 라 즉시 정지하고 관리자를
     기다린다 (11-27 빈 틀과 같음, 새 코드 없음). 5단계에서는 이런 서비스가 없다.
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
@@ -96,7 +99,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from tf2_ros import StaticTransformBroadcaster
 
-from kitting_interfaces.msg import HoleInspection, ResultCode, SlotStock
+from kitting_interfaces.msg import HoleInspection, HoleTarget, ResultCode, SlotStock
 from kitting_interfaces.srv import (
     CheckCalibration,
     DetectBlock,
@@ -231,8 +234,8 @@ class KittingVision(Node):
 
         self.get_logger().info(
             f"[A] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
-            f"debug_image: {'켬' if self._debug_publisher else '끔'}). 3단계: "
-            f"locate_box, inspect_box 는 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
+            f"debug_image: {'켬' if self._debug_publisher else '끔'}). 4단계: "
+            f"inspect_box 는 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
         )
 
     # ---------------- 정적 TF ----------------
@@ -487,10 +490,33 @@ class KittingVision(Node):
         """상자 안 마커로 상자 종류·위치·구멍을 확인한다.
 
         [호출] C 가 05 상자 꺼내기에서 두 번 (BOX_STAGE_VIEW, BOX_VIEW. LocateBox.srv [순서])
-        [반환] 지금은 206. TODO(A): 4단계에서 marker.locate_box 로 판정한다
+        [반환] 대기 자리: OK(holes 비움) / 204 K1·K2.  지그: OK(holes, occupied) / 204.
+               영상 실패는 206
         """
-        response.code = self._not_ready(
-            "locate_box", f"expected_box_type {request.expected_box_type}"
+        started = time.monotonic()
+        bundle = self._grab("locate_box")
+        if bundle is None:
+            response.code = FRAME_FAIL_CODE
+            return response
+        result = marker.locate_box(bundle, self.config, request.expected_box_type)
+        response.code = result.code
+        response.box_type = result.box_type
+        if result.box_pose is not None:
+            response.box_pose = to_pose_msg(result.box_pose)
+        for hole in result.holes:
+            hole_target = HoleTarget()
+            hole_target.hole_index = _to_uint8(hole.hole_index)
+            hole_target.hole_size = hole.hole_size
+            hole_target.pose = to_pose_msg(hole.pose)
+            hole_target.yaw = float(hole.yaw)
+            hole_target.occupied = bool(hole.occupied)
+            response.holes.append(hole_target)
+        self._finish(
+            "locate_box",
+            result.code,
+            f"{result.view} (주문 {request.expected_box_type}) {result.detail}",
+            started,
+            (bundle, lambda: debug_view.draw_locate(bundle, self.config, result)),
         )
         return response
 
