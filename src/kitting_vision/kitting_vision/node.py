@@ -171,7 +171,7 @@ class KittingVision(Node):
             #: 설정 (읽기 전용). 값을 바꾸면 노드를 다시 켠다
             self.config: VisionConfig = load_vision_config(config_dir)
         except VisionConfigError as error:
-            self.get_logger().fatal(f"[A] 설정 오류로 시작하지 않습니다: {error}")
+            self.get_logger().fatal(f"[VISION] 설정 오류로 시작하지 않습니다: {error}")
             raise
 
         # ---------------- 2) 결과 코드 숫자 맞춰 보기 ----------------
@@ -180,12 +180,12 @@ class KittingVision(Node):
         )
         if wrong:
             error_message = "codes.py 와 kitting_interfaces 상수가 다릅니다: " + "; ".join(wrong)
-            self.get_logger().fatal(f"[A] {error_message}")
+            self.get_logger().fatal(f"[VISION] {error_message}")
             raise VisionConfigError(error_message)
 
         # ---------------- 3) 실측 전 값 알림 ----------------
         for reason in self.config.not_ready():
-            self.get_logger().warn(f"[A] 실측 전: {reason}")
+            self.get_logger().warn(f"[VISION] 실측 전: {reason}")
 
         # ---------------- 4) Hand-Eye 정적 TF (D06 2.2) ----------------
         #: 정적 TF 발행기. /tf_static 은 한 번 보내면 나중에 붙는 노드도 받는다
@@ -229,7 +229,7 @@ class KittingVision(Node):
         )
 
         self.get_logger().info(
-            f"[A] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
+            f"[VISION] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
             f"debug_image: {'켬' if self._debug_publisher else '끔'})"
         )
 
@@ -261,7 +261,7 @@ class KittingVision(Node):
         transform.transform.rotation.w = qw
         self._static_tf_broadcaster.sendTransform(transform)
         self.get_logger().info(
-            f"[A] Hand-Eye 정적 TF 발행: {hand_eye.parent_frame} → {hand_eye.child_frame} "
+            f"[VISION] Hand-Eye 정적 TF 발행: {hand_eye.parent_frame} → {hand_eye.child_frame} "
             f"(보정 {hand_eye.measured_on or '날짜 없음'})"
         )
 
@@ -280,7 +280,7 @@ class KittingVision(Node):
             last = self._frames.last_stamp()
             age = f"{now_s - last:.1f}초 전" if last is not None else "한 장도 없음"
             self.get_logger().error(
-                f"[A] {service}: 영상 묶음 실패로 {FRAME_FAIL_CODE} 응답. {error} "
+                f"[VISION] {service}: 영상 묶음 실패로 {FRAME_FAIL_CODE} 응답. {error} "
                 f"(마지막 영상 {age})"
             )
             return None
@@ -293,13 +293,13 @@ class KittingVision(Node):
                image: 그림 (FrameBundle, 그림 함수) 짝. 없으면 발행하지 않음
         """
         took = time.monotonic() - started
-        text = f"[A] {service}: 코드 {code}, {took:.2f}초. {detail}"
+        text = f"[VISION] {service}: 코드 {code}, {took:.2f}초. {detail}"
         if code == codes.OK:
             self.get_logger().info(text)
         else:
             self.get_logger().warn(text)
         if took > SLOW_RESPONSE_WARNING_S:
-            self.get_logger().warn(f"[A] {service}: 응답이 {took:.1f}초 걸림 (C 시간 제한 5초)")
+            self.get_logger().warn(f"[VISION] {service}: 응답이 {took:.1f}초 걸림 (C 시간 제한 5초)")
         if image is not None:
             self._publish_debug(*image)
 
@@ -314,7 +314,7 @@ class KittingVision(Node):
         try:
             image = np.ascontiguousarray(draw())
         except Exception as error:  # 그림 실패로 서비스가 죽지 않게 모든 예외를 잡는다
-            self.get_logger().warn(f"[A] debug_image 그리기 실패: {error}")
+            self.get_logger().warn(f"[VISION] debug_image 그리기 실패: {error}")
             return
         msg = Image()
         msg.header.stamp = to_time_msg(bundle.stamp_s)
@@ -516,7 +516,7 @@ class KittingVision(Node):
             return response
         if self._box_reference is None:
             self.get_logger().warn(
-                "[A] inspect_box: 지그 LocateBox 결과가 없어 상자 움직임을 비교하지 않습니다"
+                "[VISION] inspect_box: 지그 LocateBox 결과가 없어 상자 움직임을 비교하지 않습니다"
             )
         labels = color_segmentation.label_image(bundle.color_bgr, self.config.colors)
         expected = [(int(item.hole_index), item.item_code) for item in request.expected]
