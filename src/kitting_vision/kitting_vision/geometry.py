@@ -30,7 +30,8 @@ geometry.py (kitting_vision)
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
   (H, W), (N, 3): 배열 모양. H 세로 픽셀 수, W 가로 픽셀 수, N·M 개수, 3 은 x·y·z 세 성분
   (..., 3): 앞쪽 모양은 무엇이든 되고 마지막 차원만 3 인 배열
-  dtype: 배열 칸의 자료형(data type). uint 부호 없는 정수(uint8 은 0~255), int 정수, float 실수. 숫자는 비트 수
+  dtype: 배열 칸의 자료형(data type). 이름 끝 숫자는 비트 수 (uint8 은 8비트)
+  uint, int, float: dtype 이름. 부호 없는 정수(uint8 은 0~255), 정수, 실수
   nan: 값 없음 표시(not a number). 깊이가 빈 픽셀처럼 잴 수 없는 칸
   isfinite: nan 이나 무한대가 아닌 보통 숫자인지 (is finite)
   np.linalg: 선형대수(linear algebra) 함수 모음. norm 벡터 길이, svd 특이값 분해

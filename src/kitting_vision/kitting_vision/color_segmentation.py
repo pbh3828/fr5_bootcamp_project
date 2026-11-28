@@ -23,7 +23,8 @@ HSV 색 분할과 윗면 색 이름 판정을 한다 (D08 4.1).
   np.ndarray: NumPy 의 n차원 배열(n-dimensional array). 같은 자료형 숫자를 표처럼 칸마다 담는다
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
   (H, W), (N, 3): 배열 모양. H 세로 픽셀 수, W 가로 픽셀 수, N·M 개수, 3 은 x·y·z 세 성분
-  dtype: 배열 칸의 자료형(data type). uint 부호 없는 정수(uint8 은 0~255), int 정수, float 실수. 숫자는 비트 수
+  dtype: 배열 칸의 자료형(data type). 이름 끝 숫자는 비트 수 (uint8 은 8비트)
+  uint, int, float: dtype 이름. 부호 없는 정수(uint8 은 0~255), 정수, 실수
   arg 붙은 함수: 값 대신 그 위치 번호(argument)를 돌려준다. argmax 가장 큰 값의 번호
   bincount: 0, 1, 2 … 각 정수가 몇 번 나오는지 센다 (bin 은 셈 칸)
   cv2: 영상 처리 패키지 OpenCV 의 Python 모듈 이름 (판 번호와 상관없이 cv2)

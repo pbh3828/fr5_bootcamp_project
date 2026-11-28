@@ -299,7 +299,9 @@ class KittingVision(Node):
         else:
             self.get_logger().warn(text)
         if took > SLOW_RESPONSE_WARNING_S:
-            self.get_logger().warn(f"[VISION] {service}: 응답이 {took:.1f}초 걸림 (C 시간 제한 5초)")
+            self.get_logger().warn(
+                f"[VISION] {service}: 응답이 {took:.1f}초 걸림 (C 시간 제한 5초)"
+            )
         if image is not None:
             self._publish_debug(*image)
 

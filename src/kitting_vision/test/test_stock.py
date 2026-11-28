@@ -13,7 +13,8 @@ test_stock.py (kitting_vision)
        실측 값으로 바꿔도 이 시험은 그대로 맞아야 한다. 틀리면 두 색 범위가 너무 가깝다는 뜻이다.
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
-  dtype: 배열 칸의 자료형. uint 부호 없는 정수(uint8 은 0~255), int 정수, float 실수. 숫자는 비트 수
+  dtype: 배열 칸의 자료형(data type). 이름 끝 숫자는 비트 수 (uint8 은 8비트)
+  uint, int, float: dtype 이름. 부호 없는 정수(uint8 은 0~255), 정수, 실수
   x, y, z: 3차원 좌표 성분 (m). 어느 좌표계인지는 변수 이름이나 주석에 적었다
   yaw: z 축(위쪽) 둘레 회전각 (rad). 위에서 내려다볼 때 반시계 방향이 +
   BGR, RGB: 픽셀 색을 담는 순서. BGR 파랑·초록·빨강(OpenCV 기본), RGB 빨강·초록·파랑

@@ -14,7 +14,8 @@ frame_source.py 의 영상 변환 함수(image_to_array, depth_to_m, median_dept
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np.ndarray: NumPy 의 n차원 배열(n-dimensional array). 같은 자료형 숫자를 표처럼 칸마다 담는다
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
-  dtype: 배열 칸의 자료형. uint 부호 없는 정수(uint8 은 0~255), int 정수, float 실수. 숫자는 비트 수
+  dtype: 배열 칸의 자료형(data type). 이름 끝 숫자는 비트 수 (uint8 은 8비트)
+  uint, int, float: dtype 이름. 부호 없는 정수(uint8 은 0~255), 정수, 실수
   nan: 값 없음 표시(not a number). 깊이가 빈 픽셀처럼 잴 수 없는 칸
   ascontiguousarray: 칸이 메모리에 빈틈없이 이어진(contiguous) 배열로 만든다
   BGR, RGB: 픽셀 색을 담는 순서. BGR 파랑·초록·빨강(OpenCV 기본), RGB 빨강·초록·파랑

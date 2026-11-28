@@ -15,7 +15,8 @@ synth_scene.py (kitting_vision 시험 도우미)
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np.ndarray: NumPy 의 n차원 배열(n-dimensional array). 같은 자료형 숫자를 표처럼 칸마다 담는다
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
-  dtype: 배열 칸의 자료형. uint 부호 없는 정수(uint8 은 0~255), int 정수, float 실수. 숫자는 비트 수
+  dtype: 배열 칸의 자료형(data type). 이름 끝 숫자는 비트 수 (uint8 은 8비트)
+  uint, int, float: dtype 이름. 부호 없는 정수(uint8 은 0~255), 정수, 실수
   nan: 값 없음 표시(not a number). 깊이가 빈 픽셀처럼 잴 수 없는 칸
   arg 붙은 함수: 값 대신 그 위치 번호(argument)를 돌려준다. argsort 정렬 순서 번호
   meshgrid: 가로·세로 좌표 목록으로 격자 모양 좌표 배열 두 개를 만든다
