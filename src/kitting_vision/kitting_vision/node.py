@@ -3,8 +3,7 @@
 node.py (kitting_vision)
 A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으로 /vision/* 서비스 5개에 답한다.
 
-[단계] 11-28 4단계 (LocateBox). inspect_box 하나만 아직 판정이 없다.
-       inspect_box 는 영상 묶음만 받아 보고 206 NODE_TIMEOUT 으로 답한다.
+[단계] 11-27 빈 틀 → 11-28 비전 다음 단계 (1 ~ 5단계를 모두 반영한 최종 모습)
        단계 번호는 11-27 안내(MakingRobot_vision_package_안내_1127.md) 3절 표의 순서다.
 [하는 일]
   1) config_dir 의 설정 다섯 파일을 읽는다. 값이 틀리면 시작하지 않는다.
@@ -14,7 +13,6 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   5) 컬러·깊이·camera_info 를 구독한다 (frame_source.FrameSource).
   6) /vision/* 서비스 5개를 연다. 요청마다 (D08 2.3)
        영상 묶음 받기(grab) → 색 나누기(label_image) → 판정 모듈 → 응답 채우기 → debug_image
-     판정을 아직 넣지 않은 서비스는 영상 묶음만 받아 보고 206 으로 답한다 (_not_ready).
 [연결] 제공 (모두 A → C, D07 6.1. fake_vision 과 같은 이름과 타입)
   srv /vision/check_calibration  kitting_interfaces/srv/CheckCalibration   (2단계)
   srv /vision/detect_block       kitting_interfaces/srv/DetectBlock        (3단계)
@@ -48,7 +46,6 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   4단계  _on_locate_box  (marker.locate_box)
   5단계  _on_inspect_box  (inspector.inspect_box). 지그 LocateBox 결과를 _box_reference 에
          기억해 두고 상자 움직임을 비교한다
-  지금은 4단계까지 들어 있다. 뒤 단계의 서비스는 _not_ready 로 206 을 돌려준다.
 [설계서와의 차이]
   - 영상이나 TF 를 제때 못 받으면 206 NODE_TIMEOUT 으로 답한다
     (D07 3절 X1 과 같은 뜻, 새 코드 없음).
@@ -57,8 +54,7 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   - LocateBox 는 구멍마다 occupied 만 알려 주고 OK 로 답한다. LocateBox 요청에 주문 구멍이 없어
     '주문할 구멍이 차 있음(T6)'은 C 가 holes 의 occupied 로 정한다
     (D08 5.4의 4, HoleTarget.msg 주석).
-  - 판정을 아직 넣지 않은 서비스는 206 으로 답한다. C 는 2xx 라 즉시 정지하고 관리자를
-    기다린다 (11-27 빈 틀과 같음, 새 코드 없음). 5단계에서는 이런 서비스가 없다.
+  - InspectBox 를 LocateBox(지그) 없이 부르면 상자 움직임 비교 없이 검사하고 경고 로그를 남긴다.
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
   (H, W), (N, 3): 배열 모양. H 세로 픽셀 수, W 가로 픽셀 수, N·M 개수, 3 은 x·y·z 세 성분
@@ -77,6 +73,7 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   ID, _id: 식별 번호(identifier). 예: slot_id 자리 이름(S1 등), frame_id 좌표계 이름
   이름 끝 단위: _m 미터, _mm 밀리미터, _rad 라디안, _deg 도, _s 초
   공유 yaml 키를 따른 짧은 이름: quat 쿼터니언
+  _: 받기만 하고 쓰지 않는 값 자리 (Python 관례)
   args: 명령줄 인자(arguments) 목록. ROS 2 노드 main 의 관례 이름으로, rclpy.init 에 넘긴다
 ==============================================================================
 """
@@ -107,7 +104,7 @@ from kitting_interfaces.srv import (
     InspectBox,
     LocateBox,
 )
-from kitting_vision import codes, color_segmentation, debug_view, marker, stock
+from kitting_vision import codes, color_segmentation, debug_view, inspector, marker, stock
 from kitting_vision.config import VisionConfig, VisionConfigError, load_vision_config
 from kitting_vision.frame_source import FrameError, FrameSource
 from kitting_vision.geometry import FrameBundle, PlanarPose, wrap_half_pi
@@ -118,9 +115,6 @@ NODE_NAME = "kitting_vision"
 BRINGUP_PACKAGE = "kitting_bringup"
 #: 영상·TF 를 못 받았을 때의 결과 코드 (X1: 노드 무응답·카메라 통신 오류)
 FRAME_FAIL_CODE = ResultCode.NODE_TIMEOUT
-#: 판정을 아직 넣지 않은 서비스가 돌려주는 결과 코드 (11-27 빈 틀과 같음).
-#: 206 NODE_TIMEOUT 은 2xx 라 C 가 즉시 정지한다. TODO(A): 5단계에서 이 값과 _not_ready 를 지운다
-NOT_READY_CODE = ResultCode.NODE_TIMEOUT
 #: SlotStock.source 값 (EstimateStock 은 늘 scan, SlotStock.msg)
 STOCK_SOURCE = "scan"
 #: debug_image 발행 큐 길이 (마지막 한 장만 의미 있음)
@@ -205,6 +199,8 @@ class KittingVision(Node):
         self._image_group = ReentrantCallbackGroup()
         #: 영상 묶음 공급원
         self._frames = FrameSource(self, self.config, self._image_group)
+        #: 지그에서 잰 상자 (LocateBox jig 결과). InspectBox 가 움직임 비교에 쓴다 (D08 5.4의 5)
+        self._box_reference: inspector.BoxReference | None = None
 
         #: 판정 그림 발행기. vision.yaml processing.publish_debug_image 가 false 면 None
         self._debug_publisher = None
@@ -234,8 +230,7 @@ class KittingVision(Node):
 
         self.get_logger().info(
             f"[A] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
-            f"debug_image: {'켬' if self._debug_publisher else '끔'}). 4단계: "
-            f"inspect_box 는 {NOT_READY_CODE}(NODE_TIMEOUT)으로 답합니다."
+            f"debug_image: {'켬' if self._debug_publisher else '끔'})"
         )
 
     # ---------------- 정적 TF ----------------
@@ -275,7 +270,7 @@ class KittingVision(Node):
     def _grab(self, service: str) -> FrameBundle | None:
         """요청 하나에 쓸 영상 묶음을 받는다 (D08 2.3의 1 ~ 3).
 
-        [호출] 서비스 콜백 다섯 개의 처음 (판정을 아직 넣지 않은 서비스는 _not_ready 안에서)
+        [호출] 서비스 콜백 다섯 개의 처음
         [반환] FrameBundle. 영상·camera_info·TF 를 제때 못 받으면 None (호출한 쪽이 206 으로 답함)
         """
         now_s = self.get_clock().now().nanoseconds * 1e-9
@@ -293,7 +288,7 @@ class KittingVision(Node):
     def _finish(self, service: str, code: int, detail: str, started: float, image=None) -> None:
         """응답 로그를 남기고 debug_image 를 발행한다.
 
-        [호출] 판정을 넣은 서비스 콜백의 끝 (5단계에서 다섯 개 모두)
+        [호출] 서비스 콜백 다섯 개의 끝
         [인자] code: 응답 코드, detail: 판정 설명 (판정 모듈의 detail), started: time.monotonic()
                image: 그림 (FrameBundle, 그림 함수) 짝. 없으면 발행하지 않음
         """
@@ -332,29 +327,6 @@ class KittingVision(Node):
         # 하나씩 검사해 느리다
         msg.data = array.array("B", image.tobytes())
         self._debug_publisher.publish(msg)
-
-    def _not_ready(self, service: str, detail: str) -> int:
-        """판정을 아직 넣지 않은 서비스의 응답 코드를 정하고 로그를 남긴다.
-
-        [호출] 판정을 아직 넣지 않은 서비스 콜백 (단계마다 줄어든다. 5단계에서 이 함수를 지운다)
-        [인자] service: 서비스 이름, detail: 요청 내용 요약 (로그용)
-        [반환] NOT_READY_CODE (206)
-        [주의] 판정은 없지만 영상 묶음은 받아 본다. 영상·깊이·TF 가 들어오는지를 이 로그로
-               확인한다 (못 받으면 _grab 이 이유를 error 로그로 남긴다).
-        """
-        bundle = self._grab(service)
-        if bundle is not None:
-            height, width = bundle.shape
-            valid_percent = float(bundle.valid_mask().mean()) * 100.0
-            camera_z = float(bundle.base_from_camera.translation[2])
-            self.get_logger().info(
-                f"[A] {service}: 영상 묶음 받음 ({width}x{height}, "
-                f"깊이 있는 픽셀 {valid_percent:.0f}%, 카메라 높이 base z {camera_z:.3f} m)"
-            )
-        self.get_logger().warn(
-            f"[A] {service}: 아직 판정을 넣지 않아 {NOT_READY_CODE}으로 답합니다 ({detail})"
-        )
-        return NOT_READY_CODE
 
     # ---------------- 00 자가 점검 (D08 5.1, 2단계) ----------------
 
@@ -492,6 +464,8 @@ class KittingVision(Node):
         [호출] C 가 05 상자 꺼내기에서 두 번 (BOX_STAGE_VIEW, BOX_VIEW. LocateBox.srv [순서])
         [반환] 대기 자리: OK(holes 비움) / 204 K1·K2.  지그: OK(holes, occupied) / 204.
                영상 실패는 206
+        [주의] 대기 자리에서 부르면 이전 주문의 지그 기준(_box_reference)을 지운다 (새 상자).
+               지그에서 OK 면 그 자세를 _box_reference 에 기억한다 (InspectBox 가 비교).
         """
         started = time.monotonic()
         bundle = self._grab("locate_box")
@@ -511,6 +485,10 @@ class KittingVision(Node):
             hole_target.yaw = float(hole.yaw)
             hole_target.occupied = bool(hole.occupied)
             response.holes.append(hole_target)
+        if result.view == "stage":
+            self._box_reference = None
+        elif result.code == codes.OK and result.box_pose is not None:
+            self._box_reference = inspector.BoxReference(result.box_type, result.box_pose)
         self._finish(
             "locate_box",
             result.code,
@@ -528,10 +506,42 @@ class KittingVision(Node):
         """상자 구멍을 검사한다 (끼운 직후 확인, 06 품질검사).
 
         [호출] C 가 GoPose(BOX_VIEW) 뒤. LocateBox(지그)를 먼저 부른다 (InspectBox.srv [순서])
-        [반환] 지금은 206. TODO(A): 5단계에서 inspector.inspect_box 로 판정한다
+        [반환] OK + 구멍별 verdict, 상자 위 블록 / 204 (상자 마커 없음, 움직임, 구멍 가려짐).
+               영상 실패는 206. 코드 107·108·109·203 은 C 가 verdict 로 정한다
         """
-        holes = ", ".join(str(item.hole_index) for item in request.expected) or "없음"
-        response.code = self._not_ready("inspect_box", f"구멍 {holes}")
+        started = time.monotonic()
+        bundle = self._grab("inspect_box")
+        if bundle is None:
+            response.code = FRAME_FAIL_CODE
+            return response
+        if self._box_reference is None:
+            self.get_logger().warn(
+                "[A] inspect_box: 지그 LocateBox 결과가 없어 상자 움직임을 비교하지 않습니다"
+            )
+        labels = color_segmentation.label_image(bundle.color_bgr, self.config.colors)
+        expected = [(int(item.hole_index), item.item_code) for item in request.expected]
+        skipped = {int(hole_index) for hole_index in request.skipped_holes}
+        result = inspector.inspect_box(
+            bundle, labels, self.config, expected, skipped, self._box_reference
+        )
+        response.code = result.code
+        for verdict in result.holes:
+            msg = HoleInspection()
+            msg.hole_index = _to_uint8(verdict.hole_index)
+            msg.expected_item = verdict.expected_item
+            msg.detected_item = verdict.detected_item
+            msg.verdict = _to_uint8(verdict.verdict)
+            msg.top_height = float(verdict.top_height)
+            response.holes.append(msg)
+        response.extra_block_poses = [to_pose_msg(pose) for pose, _ in result.extras]
+        response.extra_block_graspable = [bool(graspable) for _, graspable in result.extras]
+        self._finish(
+            "inspect_box",
+            result.code,
+            result.detail,
+            started,
+            (bundle, lambda: debug_view.draw_inspect(bundle, self.config, result)),
+        )
         return response
 
 
