@@ -21,6 +21,7 @@ import rclpy
 import yaml
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.parameter import Parameter
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from scipy.spatial.transform import Rotation as R
@@ -169,8 +170,10 @@ class KittingMotionNode(Node):
         self.declare_parameter("tcp_link", "pgea_tcp")
         self.declare_parameter("joint_topic", "/joint_states")
         self.declare_parameter("publish_joint_states", True)
-        self.declare_parameter("joint_lo_deg", [0.0] * 0)       # URDF 한계. 비어 있으면 check_reach 거부
-        self.declare_parameter("joint_hi_deg", [0.0] * 0)
+        # self.declare_parameter("joint_lo_deg", [0.0] * 0)
+        # self.declare_parameter("joint_hi_deg", [0.0] * 0)
+        self.declare_parameter("joint_lo_deg", Parameter.Type.DOUBLE_ARRAY)
+        self.declare_parameter("joint_hi_deg", Parameter.Type.DOUBLE_ARRAY)
 
         with open(self.get_parameter("cell_yaml").value, encoding="utf-8") as f:
             self.cell = yaml.safe_load(f)
@@ -192,7 +195,8 @@ class KittingMotionNode(Node):
         self.grip = GripAdapter(cmd, self.bridge, self.gcfg)
 
         self.mcfg = M.MotionConfig(
-            safe_height_m=float(hh["safe_height_m"]),
+            # safe_height_m=float(hh["safe_height_m"]),
+            safe_height_m=hh["safe_height_m"],
             approach_m=float(hh["approach_mm"]) / 1000.0,
             slow_zone_m=float(hh["slow_zone_mm"]) / 1000.0,
             v_movej=float(rb.get("v_movej", 30)),
@@ -244,8 +248,10 @@ class KittingMotionNode(Node):
 
     def _on_check_reach(self, req, res):
         n = len(req.targets)
-        lo = list(self.get_parameter("joint_lo_deg").value)
-        hi = list(self.get_parameter("joint_hi_deg").value)
+        # lo = list(self.get_parameter("joint_lo_deg").value)
+        # hi = list(self.get_parameter("joint_hi_deg").value)
+        lo = list(self.get_parameter("joint_lo_deg").value or [])
+        hi = list(self.get_parameter("joint_hi_deg").value or [])
         snap = self.bridge.latest
         state = None
         if snap is not None and snap.connected and snap.joints_deg:
