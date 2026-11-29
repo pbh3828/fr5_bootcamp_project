@@ -3,11 +3,14 @@
 로봇과 그리퍼는 포트(Protocol)로 주입받는다. node.py 가 실제 어댑터를 만들어 넣는다.
 각 함수는 MotionResult(code, grip, stage) 를 돌려주고, 단계마다 feedback(stage, progress) 를 부른다.
 
-높이 규칙(설계서 텍스트가 깨져 있어 해석한 것이니 D09 5.x 와 대조할 것):
-- safe_height_m : 목표(또는 현재) 위로 올리는 여유 높이
-- approach_m    : 목표 바로 위 접근 높이
+높이 규칙 (cell.yaml 기준으로 고침):
+- safe_height_m : base_link 기준 '절대 높이'(m). 이 높이 위에서만 옆으로 움직인다. None 이면 208.
+- approach_m    : 목표 바로 위 접근 높이 (목표 z 에 더한다)
 - slow_zone_m   : 이 높이부터는 느린 속도로 내려감 (Place)
 grip_depth_m, release_above_m 는 기본값을 두지 않았다. 잘못 넣으면 블록을 떨어뜨리거나 누르므로 호출하는 쪽이 정한다.
+
+이동 명령(move_j, move_l)이 False 를 돌려주면 거부된 것으로 보고 208 로 끝낸다.
+(None 을 돌려주는 가짜 로봇은 성공으로 본다.)
 """
 import math
 import threading
@@ -47,8 +50,8 @@ class MotionResult:
 
 
 class RobotPort(Protocol):
-    def move_j(self, joints_deg: Sequence[float], v: float) -> None: ...
-    def move_l(self, pos_m: Sequence[float], quat_xyzw: Sequence[float], v: float) -> None: ...
+    def move_j(self, joints_deg: Sequence[float], v: float) -> Optional[bool]: ...
+    def move_l(self, pos_m: Sequence[float], quat_xyzw: Sequence[float], v: float) -> Optional[bool]: ...
     def wait_done(self, timeout_s: float) -> bool: ...
     def tcp(self) -> Tuple[np.ndarray, np.ndarray]: ...      # (pos_m, quat_xyzw)
     def status(self) -> dict: ...                            # connected, estop, softestop, fault, protective
@@ -63,7 +66,7 @@ class GripPort(Protocol):
 
 @dataclass(frozen=True)
 class MotionConfig:
-    safe_height_m: float = 0.10
+    safe_height_m: Optional[float] = None     # base_link 절대 높이. None 이면 이동 액션은 208
     approach_m: float = 0.060
     slow_zone_m: float = 0.015
     v_movej: float = 30.0
@@ -125,10 +128,32 @@ class Motions:
         if not ok:
             raise _Abort(MOTIONFAILED, stage)
 
-    def _line(self, stage: str, pos, yaw, v: float) -> None:
+    def _safe_z(self) -> float:
+        if self.cfg.safe_height_m is None:
+            raise _Abort(MOTIONFAILED, "no_safe_height")
+        return float(self.cfg.safe_height_m)
+
+    def _tcp(self, stage: str):
+        try:
+            return self.r.tcp()
+        except RuntimeError:
+            raise _Abort(NODETIMEOUT, stage)
+
+    def _move_l(self, stage: str, pos, quat, v: float) -> None:
         self._check(stage)
-        self.r.move_l([float(x) for x in pos], tcp_quat(yaw).tolist(), v)
+        if self.r.move_l([float(x) for x in pos], [float(q) for q in quat], v) is False:
+            raise _Abort(MOTIONFAILED, stage)
         self._wait(stage)
+
+    def _line(self, stage: str, pos, yaw, v: float) -> None:
+        self._move_l(stage, pos, tcp_quat(yaw).tolist(), v)
+
+    def _rise(self, stage: str, v: float) -> None:
+        """현재 x,y 에서 수직으로 safe_height_m(절대 높이)까지 올라간다. 이미 높으면 그대로."""
+        pos, quat = self._tcp(stage)
+        z = max(float(pos[2]), self._safe_z())
+        if z - float(pos[2]) > 1e-4:
+            self._move_l(stage, (pos[0], pos[1], z), list(quat), v)
 
     def _grip_cmd(self, stage: str, fn) -> None:
         self._check(stage)
@@ -143,25 +168,19 @@ class Motions:
     # ---- GoPose ----
     def go_pose(self, name: str, feedback: Optional[Callable] = None) -> MotionResult:
         stage = "moving"
+        c = self.cfg
         try:
             self._fb(feedback, stage, 0.0)
             if name == "SAFELIFT":
-                pos, quat = self.r.tcp()
-                up = [pos[0], pos[1], pos[2] + self.cfg.safe_height_m]
-                self._check(stage)
-                self.r.move_l(up, list(quat), self.cfg.v_movel_slow)
-                self._wait(stage)
+                self._rise(stage, c.v_movel_slow)
             else:
-                joints = (self.cfg.poses_deg or {}).get(name)
-                if joints is None:
+                joints = (c.poses_deg or {}).get(name)
+                if joints is None or len(joints) != 6 or any(j is None for j in joints):
                     return MotionResult(MOTIONFAILED, None, "unknown_pose")  # null/없음: 208 (D09 9)
-                pos, quat = self.r.tcp()
-                lift = [pos[0], pos[1], pos[2] + self.cfg.safe_height_m]
+                self._rise(stage, c.v_movel_slow)                            # 먼저 올린 뒤 관절 이동
                 self._check(stage)
-                self.r.move_l(lift, list(quat), self.cfg.v_movel_slow)   # 먼저 올린 뒤 관절 이동
-                self._wait(stage)
-                self._check(stage)
-                self.r.move_j([float(j) for j in joints], self.cfg.v_movej)
+                if self.r.move_j([float(j) for j in joints], c.v_movej) is False:
+                    raise _Abort(MOTIONFAILED, stage)
                 self._wait(stage)
             self._fb(feedback, stage, 1.0)
             return MotionResult(OK, None, stage)
@@ -177,8 +196,11 @@ class Motions:
         x, y, z = (float(v) for v in top_m)
         info = GripInfo()
         try:
+            safe = self._safe_z()
             self._fb(feedback, "approach", 0.0)
             self._grip_cmd("approach", self.g.open)
+            self._rise("approach", c.v_movel_fast)
+            self._line("approach", (x, y, safe), yaw_rad, c.v_movel_fast)
             self._line("approach", (x, y, z + c.approach_m), yaw_rad, c.v_movel_fast)
             self._fb(feedback, "descend", 0.25)
             self._line("descend", (x, y, z - grip_depth_m), yaw_rad, c.v_movel_slow)
@@ -192,7 +214,7 @@ class Motions:
                 return MotionResult(GRASPWIDTHABNORMAL, info, "close")
             self._fb(feedback, "lift", 0.75)
             self._line("lift", (x, y, z + c.approach_m), yaw_rad, c.v_movel_slow)
-            self._line("lift", (x, y, z + c.safe_height_m), yaw_rad, c.v_movel_fast)
+            self._line("lift", (x, y, safe), yaw_rad, c.v_movel_fast)
             self._fb(feedback, "lift", 1.0)
             return MotionResult(OK, info, "lift")   # verified false 면 state=UNKNOWN 으로 OK
         except _Abort as a:
@@ -207,8 +229,10 @@ class Motions:
         x, y, z = (float(v) for v in target_m)
         info = GripInfo()
         try:
+            safe = self._safe_z()
             self._fb(feedback, "transit", 0.0)
-            self._line("transit", (x, y, z + c.safe_height_m), yaw_rad, c.v_movel_fast)
+            self._rise("transit", c.v_movel_fast)
+            self._line("transit", (x, y, safe), yaw_rad, c.v_movel_fast)
             self._fb(feedback, "above_target", 0.2)
             self._line("above_target", (x, y, z + c.approach_m), yaw_rad, c.v_movel_fast)
             info = self.g.state()
@@ -223,7 +247,7 @@ class Motions:
             self._grip_cmd("release", self.g.open)
             self._fb(feedback, "retreat", 0.8)
             self._line("retreat", (x, y, z + c.approach_m), yaw_rad, c.v_movel_slow)
-            self._line("retreat", (x, y, z + c.safe_height_m), yaw_rad, c.v_movel_fast)
+            self._line("retreat", (x, y, safe), yaw_rad, c.v_movel_fast)
             self._fb(feedback, "retreat", 1.0)
             return MotionResult(OK, info, "retreat")
         except _Abort as a:

@@ -4,9 +4,12 @@ MoveIt 2 의 IK 로 목표 위치들이 닿는지 미리 본다. 로봇은 움�
 - check_targets : ROS 없이 시험 가능 (ik 함수를 주입받는다)
 - MoveItIK      : /compute_ik 어댑터. 콜백 안에서 불러도 막히지 않게 spin 을 하지 않고 future 를 폴링한다.
                   서비스 콜백과 다른(또는 Reentrant) callback group + MultiThreadedExecutor 에서 써야 한다.
+                  MoveIt 은 URDF 링크만 알므로 tip_link 는 URDF 의 마지막 링크(wrist3_link)로 두고,
+                  tip_to_tcp(tip 에서 본 tcp 의 위치 m, 방향 quat)로 목표를 tip 기준으로 바꿔 보낸다.
 
 사유: NOSTATE, IKFAIL, COLLISION, JOINTLIMIT, LINEJUMP, J6RANGE
 기본 임계값은 설계서 텍스트가 깨져 있어 추정이다. 설계서 D09 7.2, cell.yaml 과 대조할 것.
+관절 한계(lo_rad, hi_rad)가 None 이면 한계 확인만 건너뛴다 (cell.yaml 약속).
 """
 import math
 import time
@@ -15,6 +18,8 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.spatial.transform import Rotation as R
+
+from .motions import tcp_quat as tcp_quat_for_yaw   # Pick/Place 와 같은 식을 쓴다
 
 NOSTATE = "NOSTATE"
 IKFAIL = "IKFAIL"
@@ -37,11 +42,6 @@ class ReachConfig:
 IkFn = Callable[[Sequence[float], Sequence[float], Sequence[float]], Tuple[str, Optional[List[float]]]]
 
 
-def tcp_quat_for_yaw(yaw_rad: float) -> np.ndarray:
-    q = R.from_euler("z", yaw_rad) * R.from_euler("x", math.pi)
-    return q.as_quat()
-
-
 def line_points(pos_m: Sequence[float], approach_m: float, n: int) -> List[np.ndarray]:
     p = np.asarray(pos_m, float)
     top = p + np.array([0.0, 0.0, approach_m])
@@ -59,13 +59,14 @@ def check_one(pos_m, yaw_rad, seed_rad, ik: IkFn, lo_rad, hi_rad, cfg: ReachConf
     quat = tcp_quat_for_yaw(yaw_rad)
     prev = list(seed_rad)
     prev_sol = None
+    use_limits = lo_rad is not None and hi_rad is not None
     for p in line_points(pos_m, cfg.approach_m, cfg.n_line):
         status, sol = ik(p.tolist(), quat.tolist(), prev)
         if status == "collision":
             return False, COLLISION
         if status != "ok" or sol is None:
             return False, IKFAIL
-        if not check_limits(sol, lo_rad, hi_rad, cfg.limit_margin_deg):
+        if use_limits and not check_limits(sol, lo_rad, hi_rad, cfg.limit_margin_deg):
             return False, JOINTLIMIT
         if prev_sol is not None:
             jump = max(abs(a - b) for a, b in zip(sol, prev_sol))
@@ -99,11 +100,13 @@ class MoveItIK:
 
     callback_group 에는 서비스/액션 서버와 다른 group 이나 ReentrantCallbackGroup 을 준다.
     실행기는 MultiThreadedExecutor 여야 한다. 단일 스레드면 폴링 중에 응답을 처리할 수 없어 시간 초과가 난다.
+    tip_to_tcp = (위치 m [x,y,z], 방향 quat [x,y,z,w]): tip_link 좌표계에서 본 tcp.
     """
 
     def __init__(self, node, group: str, tip_link: str, joint_names: Sequence[str],
                  frame: str = "base_link", timeout_s: float = 0.1, srv: str = "/compute_ik",
-                 callback_group=None, poll_s: float = 0.005):
+                 callback_group=None, poll_s: float = 0.005,
+                 tip_to_tcp=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))):
         from moveit_msgs.srv import GetPositionIK
         self._Req = GetPositionIK.Request
         self._group = group
@@ -112,14 +115,24 @@ class MoveItIK:
         self._frame = frame
         self._timeout = float(timeout_s)
         self._poll = poll_s
+        self._p_tt = np.asarray(tip_to_tcp[0], float)
+        self._R_tt = R.from_quat(tip_to_tcp[1])
+        self.last_error = None          # 마지막 MoveItErrorCodes 값 (원인 확인용)
         self._cli = node.create_client(GetPositionIK, srv, callback_group=callback_group)
 
     def ready(self, wait_s: float = 0.0) -> bool:
         return self._cli.wait_for_service(timeout_sec=wait_s)
 
+    def _tcp_to_tip(self, pos_m, quat_xyzw):
+        """tcp 자세 -> tip 링크 자세. T_base_tip = T_base_tcp * inv(T_tip_tcp)."""
+        R_tip = R.from_quat(quat_xyzw) * self._R_tt.inv()
+        p_tip = np.asarray(pos_m, float) - R_tip.apply(self._p_tt)
+        return p_tip, R_tip.as_quat()
+
     def __call__(self, pos_m, quat_xyzw, seed_rad):
         from builtin_interfaces.msg import Duration
         from geometry_msgs.msg import PoseStamped
+        pos_m, quat_xyzw = self._tcp_to_tip(pos_m, quat_xyzw)
         req = self._Req()
         r = req.ik_request
         r.group_name = self._group
@@ -140,12 +153,15 @@ class MoveItIK:
         while not fut.done():
             if time.monotonic() - t0 > self._timeout + 1.0:
                 fut.cancel()
+                self.last_error = "timeout"
                 return "fail", None
             time.sleep(self._poll)
         res = fut.result()
         if res is None:
+            self.last_error = "noresult"
             return "fail", None
         code = res.error_code.val
+        self.last_error = code
         if code == 1:
             js = res.solution.joint_state
             pos = dict(zip(js.name, js.position))
