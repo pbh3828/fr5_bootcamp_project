@@ -3,15 +3,16 @@
 구성 (D09 8.1, 8.2 에 맞춰 /nonrt_state_data 구독 방식)
 - snapshot_from_msg : RobotNonrtState 메시지 하나를 RobotSnapshot 으로 바꾼다 (ROS 없이 시험 가능)
 - StateBridge       : /nonrt_state_data 를 구독하고, 타이머로 두 토픽을 발행한다
-    - JointState (rad)     기본 /kitting/joint_states
+    - JointState (rad)     기본 /joint_states
     - String(JSON)         기본 /robot/status
   서비스를 부르지 않으므로 정지 명령과 락을 두고 다투지 않는다.
   state_timeout_s(기본 0.5초) 넘게 메시지가 없으면 connected=False 이고 관절값은 내보내지 않는다.
 - JointRates / range_status / build_rows : UI 가 쓰는 순수 계산 (Qt 없음)
 
-주의: 기본 관절 토픽을 /joint_states 가 아닌 /kitting/joint_states 로 둔 이유는
-MoveIt 데모(가상 팔)의 joint_state_broadcaster 가 이미 /joint_states 를 발행하기 때문이다.
-가상 팔을 끄고 실제 팔만 보여 줄 때는 joint_topic 을 /joint_states 로 바꾼다.
+주의: 기본 관절 토픽은 /joint_states 이다. ros2_control 의
+joint_state_broadcaster(MoveIt 데모, 하드웨어 플러그인 사용 시)가 같은
+토픽을 이미 발행하면 두 발행자가 충돌하므로, 그 경우
+publish_joint_states=False 로 끄거나 joint_topic 을 다른 이름으로 지정한다.
 
 메시지 필드 이름은 FIELD_NAMES 한 곳에 모았다. 이름이 다르면 거기만 고친다.
 처음 메시지를 받을 때 없는 필드를 로그로 알려 주고, 관절 필드가 없으면 연결이 끊긴 것으로 본다.
@@ -177,17 +178,24 @@ def snapshot_from_msg(msg, names: dict, stamp: float, connected: bool = True) ->
     )
 
 
+class _NullPublisher:
+    """publish_joint_states=False 일 때 JointState 발행을 건너뛰는 자리표시자."""
+    def publish(self, msg):
+        pass
+
+
 class StateBridge:
     """/nonrt_state_data 를 구독해 JointState 와 JSON 상태를 주기적으로 발행한다."""
 
     def __init__(self, node, io=None, rate_hz: float = 10.0,
-                 joint_topic: str = "/kitting/joint_states",
+                 joint_topic: str = "/joint_states",
                  status_topic: str = "/robot/status",
                  state_topic: str = "/nonrt_state_data",
                  state_timeout_s: float = 0.5,
                  joint_names: Optional[Sequence[str]] = None,
                  extra_status: Optional[Callable[[], dict]] = None,
-                 msg_type=None, clock=time.monotonic):
+                 msg_type=None, clock=time.monotonic,
+                 publish_joint_states: bool = True):
         # io 는 이전 구조와 인자 자리를 맞추려고 남겼다. 쓰지 않는다.
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import JointState
@@ -207,7 +215,8 @@ class StateBridge:
         self._rx = None
         self._latest = None
 
-        self._pub_js = node.create_publisher(JointState, joint_topic, 10)
+        self._pub_js = (node.create_publisher(JointState, joint_topic, 10)
+                        if publish_joint_states else _NullPublisher())
         self._pub_st = node.create_publisher(String, status_topic, 10)
         # 발행 쪽 QoS 를 모르므로 센서 데이터(best-effort)로 받는다. reliable 발행자와도 연결된다.
         self._sub = node.create_subscription(msg_type, state_topic, self._on_state, qos_profile_sensor_data)

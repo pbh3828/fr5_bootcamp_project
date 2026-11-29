@@ -167,6 +167,8 @@ class KittingMotionNode(Node):
         self.declare_parameter("gripper_yaml", "")
         self.declare_parameter("planning_group", "")
         self.declare_parameter("tcp_link", "pgea_tcp")
+        self.declare_parameter("joint_topic", "/joint_states")
+        self.declare_parameter("publish_joint_states", True)
         self.declare_parameter("joint_lo_deg", [0.0] * 0)       # URDF 한계. 비어 있으면 check_reach 거부
         self.declare_parameter("joint_hi_deg", [0.0] * 0)
 
@@ -181,7 +183,10 @@ class KittingMotionNode(Node):
         self.svc_group = ReentrantCallbackGroup()
         self.io_group = ReentrantCallbackGroup()
 
-        self.bridge = StateBridge(self, rate_hz=10.0, joint_names=self.joint_names)
+        self.bridge = StateBridge(
+            self, rate_hz=10.0, joint_names=self.joint_names,
+            joint_topic=self.get_parameter("joint_topic").value,
+            publish_joint_states=self.get_parameter("publish_joint_states").value)
         cmd = CmdClient(self, self.io_group, timeout_s=float(rb.get("cmd_timeout_s", 2.0)))
         self.robot = RobotAdapter(cmd, self.bridge, int(rb.get("tool_num", 1)))
         self.grip = GripAdapter(cmd, self.bridge, self.gcfg)
