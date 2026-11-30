@@ -3,15 +3,18 @@
 이 파일에는 로봇 좌표를 직접 적지 않는다. 이름 붙은 관절 자세와 관절
 한계는 ``kitting_bringup/config/cell.yaml``을 읽은 ``node.py``가 전달한다.
 
-``node.py``의 GoPose 액션이 ``move_named()``을 호출한다. 필수 설정이 비어 있으면
-dry-run 여부와 관계없이 이동을 거부한다.
+``node.py``의 GoPose 액션이 ``move_named()``을, Pick·Place 액션이 ``move_linear()``를
+호출한다 (경로 계산은 ``pick_place.py``). 필수 설정이 비어 있으면 dry-run 여부와 관계없이
+이동을 거부한다.
 """
 
 import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .robot_io import CommandError, PointBank, build_movej_point, build_stop
+from .pose_conv import PoseMM
+from .robot_io import (CommandError, PointBank, build, build_movej_point,
+                       build_movel_point, build_stop)
 
 
 class SafetyError(CommandError):
@@ -38,6 +41,8 @@ class MotionLimits:
     arrive_tol_deg: float
     joint_min: Tuple[float, ...]
     joint_max: Tuple[float, ...]
+    arrive_tol_mm: float = 1.0       # 직선 이동 도착 기준: 위치 (D09 3.4)
+    arrive_tol_rot_deg: float = 1.0  # 직선 이동 도착 기준: 자세
 
 
 class Motion:
@@ -54,6 +59,7 @@ class Motion:
         bank: Optional[PointBank] = None,
         tool: int = 0,
         user: int = 0,
+        speed_scale_pct: Optional[float] = None,
         dry_run: bool = True,
         sleep=time.sleep,
         log=print,
@@ -66,6 +72,8 @@ class Motion:
         self.default_speed_pct = float(default_speed_pct)
         self._tool = tool
         self._user = user
+        self._speed_scale_pct = speed_scale_pct
+        self._speed_scale_sent = False
         self.dry_run = dry_run
         self._sleep = sleep
         self._log = log
@@ -156,6 +164,7 @@ class Motion:
             self._log("[dry-run] 이동 명령을 보내지 않았습니다")
             return list(current)
 
+        self._ensure_speed_scale()
         reference = self._bank.store_joint(point.name, point.joints_deg)
         self._io.call_ok(build_movej_point(reference, speed, self._tool, self._user))
         try:
@@ -178,6 +187,65 @@ class Motion:
                 f"{limits.arrive_tol_deg}°를 넘습니다"
             )
         self._log(f"[완료] {point.name} 도착, 오차 {error:.3f}°")
+        return final
+
+    # ---------------- 직선 이동 (Pick·Place) ----------------
+    def current_tcp(self) -> PoseMM:
+        """지금 TCP 자세 (mm, 도). dry-run 에서도 실제 값을 읽는다."""
+        return self._io.get_tcp_pose()
+
+    def _ensure_speed_scale(self) -> None:
+        """첫 실제 이동 전에 전체 속도 비율(cell.yaml robot.speed_scale_percent)을 한 번 보낸다 (D09 3.2)."""
+        if self._speed_scale_sent or self._speed_scale_pct is None:
+            return
+        self._io.call_ok(build("SetSpeed", int(round(self._speed_scale_pct))))
+        self._speed_scale_sent = True
+
+    def move_linear(
+        self,
+        name: str,
+        target: PoseMM,
+        speed_pct: float,
+        timeout_s: float = 30.0,
+        stop_requested: Optional[Callable[[], bool]] = None,
+    ) -> PoseMM:
+        """TCP 를 target 까지 직선(MoveL)으로 옮기고 도착을 확인한다."""
+        self.require_ready()
+        if not (0.0 < float(speed_pct) <= 100.0):
+            raise SafetyError(f"MoveL 속도 {speed_pct}% 가 (0, 100] 밖입니다")
+        values = target.as_tuple()
+        self._log(
+            f"[계획] {name}: MoveL → x={values[0]:.1f} y={values[1]:.1f} z={values[2]:.1f} mm, "
+            f"rx={values[3]:.1f} ry={values[4]:.1f} rz={values[5]:.1f}°, 속도 {speed_pct}%"
+        )
+        if self.dry_run:
+            self._log("[dry-run] 이동 명령을 보내지 않았습니다")
+            return target
+
+        self._ensure_speed_scale()
+        reference = self._bank.store_cart(name, target)
+        self._io.call_ok(build_movel_point(reference, speed_pct))
+        try:
+            self._wait_motion_done(timeout_s, stop_requested)
+        except BaseException:
+            self.stop()
+            raise
+
+        final = self._io.get_tcp_pose()
+        pos_error = max(abs(a - b) for a, b in zip(values[:3], final.as_tuple()[:3]))
+        rot_error = max(
+            abs((a - b + 180.0) % 360.0 - 180.0)
+            for a, b in zip(values[3:], final.as_tuple()[3:])
+        )
+        limits = self.limits
+        assert limits is not None
+        if pos_error > limits.arrive_tol_mm or rot_error > limits.arrive_tol_rot_deg:
+            self.stop()
+            raise SafetyError(
+                f"{name} 도착 오차 위치 {pos_error:.2f} mm / 자세 {rot_error:.2f}° 가 "
+                f"허용값 {limits.arrive_tol_mm} mm / {limits.arrive_tol_rot_deg}° 를 넘습니다"
+            )
+        self._log(f"[완료] {name} 도착, 위치 오차 {pos_error:.2f} mm")
         return final
 
     def _wait_motion_done(

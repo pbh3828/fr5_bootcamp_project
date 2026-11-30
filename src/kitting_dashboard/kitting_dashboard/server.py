@@ -1,17 +1,29 @@
-"""HTTP로 정적 자산을 제공하고 WebSocket으로 표시용 관절 상태를 보낸다 (D06)."""
+"""HTTP로 정적 자산을 제공하고 WebSocket으로 표시용 관절 상태를 보낸다 (D06).
+
+작업 연동 (D11 4·5·9절):
+  POST /api/orders            화면에서 고른 구성 → /order/submit (C 작업관리자)
+  POST /api/operator-command  관리자 버튼 → /operator/command
+  GET  /api/task              /task/state, /task/prompt, /task/event, /inventory/state 마지막 값
+  GET  /api/order-config      상자 구멍 크기와 품목 표 (boxes.yaml, products.yaml)
+[!] 대시보드는 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 B 에 시킨다.
+"""
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+from typing import Dict
 
 import yaml
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from .joint_state import JointStateStore
 from .ros_bridge import RosBridge
+from .task_link import (NO_REPLY_MESSAGE, SET_TO_BOX, OrderError, TaskStore,
+                        build_order_items, order_message)
 from .webcam_state import WebcamState
 
 
@@ -26,21 +38,65 @@ def resource_paths():
 
 def load_config(path=None):
     _, default = resource_paths()
-    with Path(path or os.environ.get('KITTING_DASHBOARD_CONFIG', default)).open() as stream:
+    config_path = Path(path or os.environ.get('KITTING_DASHBOARD_CONFIG', default))
+    with config_path.open() as stream:
         config = yaml.safe_load(stream)
     if config['broadcast_hz'] <= 0 or config['stale_timeout_s'] <= 0:
         raise ValueError('broadcast_hz와 stale_timeout_s는 양수여야 한다.')
     if len(config['joint_names']) != len(set(config['joint_names'])):
         raise ValueError('joint_names는 중복될 수 없다.')
+    config.setdefault('_config_dir', str(config_path.parent))
     return config
 
 
-def create_app(config=None, store=None, enable_ros=True):
+def load_order_tables(config):
+    """boxes.yaml·products.yaml 을 읽는다. dashboard.yaml 옆에 없으면 kitting_bringup 설정 폴더."""
+    candidates = [Path(config.get('_config_dir', '.'))]
+    try:
+        from ament_index_python.packages import get_package_share_directory
+        candidates.append(Path(get_package_share_directory('kitting_bringup')) / 'config')
+    except Exception:  # ament 가 없거나 kitting_bringup 이 설치되지 않음
+        pass
+    for folder in candidates:
+        boxes, products = folder / 'boxes.yaml', folder / 'products.yaml'
+        if boxes.is_file() and products.is_file():
+            with boxes.open() as stream:
+                box_table = yaml.safe_load(stream)['boxes']
+            with products.open() as stream:
+                product_table = yaml.safe_load(stream)['products']
+            return box_table, product_table
+    return None, None
+
+
+def same_origin(headers):
+    """같은 서버의 화면(또는 Origin 이 없는 명령줄 도구)에서 온 요청인지 본다."""
+    origin = headers.get('origin')
+    host = headers.get('host', '')
+    return not origin or origin in ('http://' + host, 'https://' + host)
+
+
+FOREIGN_ORIGIN = dict(ok=False, code=None, message='다른 사이트에서 보낸 요청은 받지 않습니다.')
+
+
+class OrderRequest(BaseModel):
+    set: str
+    quantities: Dict[str, int]
+
+
+class OperatorRequest(BaseModel):
+    prompt_id: str
+    command: str
+    area_clear_confirmed: bool = False
+
+
+def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None):
     config = config or load_config()
     static, _ = resource_paths()
     store = store or JointStateStore(config['joint_names'], config['stale_timeout_s'])
+    tasks = tasks or TaskStore()
     webcam = WebcamState(config['webcam_timeout_s'])
-    bridge = RosBridge(store, config['joint_topic'], webcam, config['webcam_topic'])
+    bridge = bridge or RosBridge(store, config['joint_topic'], webcam, config['webcam_topic'], tasks)
+    boxes, products = load_order_tables(config)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -54,6 +110,7 @@ def create_app(config=None, store=None, enable_ros=True):
 
     app = FastAPI(title='Kitting Dashboard', lifespan=lifespan)
     app.state.joint_store = store
+    app.state.task_store = tasks
 
     @app.get('/api/health')
     async def health():
@@ -71,6 +128,61 @@ def create_app(config=None, store=None, enable_ros=True):
         return dict(model_url=config['model_url'], packages=config['model_packages'],
                     joint_names=config['joint_names'], joint_topic=config['joint_topic'],
                     stale_timeout_s=config['stale_timeout_s'])
+
+    # ---------------- 작업 연동 ----------------
+    @app.get('/api/order-config')
+    async def order_config():
+        if boxes is None:
+            return dict(ready=False, reason='boxes.yaml·products.yaml 을 찾지 못했습니다.')
+        return dict(ready=True,
+                    boxes={name: [dict(hole_index=hole['hole_index'], hole_size=hole['hole_size'])
+                                  for hole in box['holes']] for name, box in boxes.items()},
+                    products=[dict(item_code=p['item_code'], size=p['size'],
+                                   display_name=p.get('display_name', p['item_code']),
+                                   slot_id=p.get('slot_id')) for p in products])
+
+    @app.get('/api/task')
+    async def task_snapshot():
+        return tasks.snapshot()
+
+    @app.post('/api/orders')
+    async def submit_order(order: OrderRequest, request: Request):
+        if not same_origin(request.headers):
+            return FOREIGN_ORIGIN
+        box_type = SET_TO_BOX.get(order.set.lower())
+        if box_type is None:
+            return dict(ok=False, code=None, message=f'알 수 없는 세트입니다: {order.set}')
+        if boxes is None:
+            return dict(ok=False, code=None, message='상자 설정(boxes.yaml)을 찾지 못했습니다.')
+        try:
+            items = build_order_items(box_type, order.quantities, boxes, products)
+        except OrderError as exc:
+            return dict(ok=False, code=None, message=str(exc))
+        if not enable_ros:
+            return dict(ok=False, code=None, items=items, message='ROS 연동이 꺼져 있습니다.')
+        response, error = await asyncio.to_thread(bridge.submit_order, box_type, items)
+        if response is None:
+            message = NO_REPLY_MESSAGE if error == 'timeout' else error
+            return dict(ok=False, code=None, items=items, message=message)
+        return dict(ok=response.code == 0, code=int(response.code), order_id=response.order_id,
+                    reason=response.reason, box_type=box_type, items=items,
+                    message=order_message(response.code, response.order_id, response.reason))
+
+    @app.post('/api/operator-command')
+    async def operator_command(command: OperatorRequest, request: Request):
+        if not same_origin(request.headers):
+            return FOREIGN_ORIGIN
+        if not enable_ros:
+            return dict(ok=False, code=None, message='ROS 연동이 꺼져 있습니다.')
+        response, error = await asyncio.to_thread(
+            bridge.operator_command, command.prompt_id, command.command,
+            command.area_clear_confirmed)
+        if response is None:
+            return dict(ok=False, code=None,
+                        message=NO_REPLY_MESSAGE if error == 'timeout' else error)
+        return dict(ok=response.code == 0, code=int(response.code), reason=response.reason,
+                    message='버튼을 전달했습니다.' if response.code == 0
+                    else f'버튼을 받을 수 없습니다: {response.reason or response.code}')
 
     @app.websocket('/ws/joint-states')
     async def joint_states(socket: WebSocket):

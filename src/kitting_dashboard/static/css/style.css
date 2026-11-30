@@ -333,3 +333,43 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .webcam-stream-status[data-state="RECEIVING"] { color: #17644c; }
 .webcam-stream-status[data-state="STALE"] { color: #85460c; }
 .connections #webcam-connection[data-state="RECEIVING"]::after { content: '영상 수신 중'; }
+
+/* ---------------- 작업관리자 연동 (11-30): 주문 응답, 작업 상태, 재고 단계, 로그, 버튼 창 ---------------- */
+.order-status { margin: 10px 0 0; padding: 10px; border: 1px solid #c4cfdb; border-radius: 8px; background: #f2f5f8; color: #26394f; font-size: 12px; line-height: 1.6; }
+.order-status[data-tone="ok"] { border-color: #76a898; background: #eef8f2; color: #17644c; }
+.order-status[data-tone="error"] { border-color: #d9a0a0; background: #fbeeee; color: #9b2c2c; }
+.order-status[data-tone="pending"] { border-color: #a9bcd2; background: #eef3f9; color: #315e89; }
+.task-badge em, .inventory-badge em { font-style: normal; }
+.task-badge[data-state="IDLE"] > span, .task-badge[data-state="DONE"] > span, .inventory-badge[data-state="RECEIVING"] > span { background: #2f9a6b; }
+.task-badge[data-state="RUNNING"] > span, .task-badge[data-state="SCANNING_INVENTORY"] > span { background: #315e89; }
+.task-badge[data-state="WAITING_RESTOCK"] > span { background: #d59b18; }
+.task-badge[data-state="WAITING_OPERATOR"] > span, .task-badge[data-state="ABORTED"] > span, .task-badge[data-state="UNAVAILABLE"] > span { background: #c43b3b; }
+.task-stages li.is-done > span { border-color: #2f9a6b; background: #2f9a6b; color: #fff; }
+.task-stages li.is-active { color: #315e89; font-weight: 700; }
+.task-stages li.is-active > span { border-color: #315e89; background: #315e89; color: #fff; }
+.task-stages li.is-halted > span { border-color: #c43b3b; background: #c43b3b; color: #fff; }
+.inventory-product[data-level="WARN"] dd { color: #b07a0c; }
+.inventory-product[data-level="CRITICAL"] dd, .inventory-product[data-level="EMPTY"] dd { color: #c43b3b; }
+.inventory-product[data-level="UNKNOWN"] dd { color: #7a8b9e; font-size: 14px; }
+.main-page .task-log-panel { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 8px; overflow: hidden; }
+.main-page .task-log-panel h2 { margin: 0; font-size: 16px; }
+.task-log { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; font-size: 12px; line-height: 1.5; }
+.task-log li { display: flex; gap: 10px; padding: 3px 6px; border-left: 3px solid #9fb0c3; }
+.task-log li + li { margin-top: 2px; }
+.task-log time { flex-shrink: 0; color: #536174; font-variant-numeric: tabular-nums; }
+.task-log li[data-level="WARN"] { border-left-color: #d59b18; background: rgba(255,240,200,.45); }
+.task-log li[data-level="CRITICAL"], .task-log li[data-level="HALT"] { border-left-color: #c43b3b; background: rgba(251,225,225,.55); }
+.task-log .task-log-empty { border-left-color: transparent; color: #536174; }
+.operator-prompt { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; background: rgba(15,25,38,.55); }
+.operator-prompt[hidden] { display: none; }
+.operator-prompt-box { width: min(520px,100%); padding: 22px; border-radius: 14px; background: #fff; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+.operator-prompt-box h2 { margin: 0 0 8px; color: #9b2c2c; font-size: 20px; }
+.operator-prompt-code { margin: 0 0 6px; color: #536174; font-size: 13px; font-weight: 700; }
+.operator-prompt-text { margin: 0 0 14px; color: #26394f; font-size: 15px; line-height: 1.6; white-space: pre-line; }
+.operator-prompt-area { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 10px; border: 1px solid #d9a0a0; border-radius: 8px; background: #fbeeee; font-size: 14px; font-weight: 600; }
+.operator-prompt-area[hidden] { display: none; }
+.operator-prompt-buttons { display: grid; grid-template-columns: repeat(auto-fit,minmax(110px,1fr)); gap: 8px; }
+.operator-prompt-buttons button { padding: 12px 10px; border: 0; border-radius: 8px; background: #26394f; color: #fff; font-size: 14px; font-weight: 700; cursor: pointer; }
+.operator-prompt-buttons button[data-command="ABORT"] { background: #c43b3b; }
+.operator-prompt-buttons button:disabled { opacity: .45; cursor: not-allowed; }
+.operator-prompt-status { min-height: 1.5em; margin: 10px 0 0; color: #536174; font-size: 13px; }
