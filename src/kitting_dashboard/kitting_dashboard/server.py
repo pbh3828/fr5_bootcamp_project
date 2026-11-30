@@ -5,6 +5,7 @@
   POST /api/operator-command  관리자 버튼 → /operator/command
   GET  /api/task              /task/state, /task/prompt, /task/event, /inventory/state 마지막 값
   GET  /api/order-config      상자 구멍 크기와 품목 표 (boxes.yaml, products.yaml)
+  GET  /api/realsense-config  D435 컬러·검출 영상 토픽 (web_video_server 로 보는 영상, D11 5절)
 [!] 대시보드는 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 B 에 시킨다.
 """
 import argparse
@@ -24,7 +25,16 @@ from .joint_state import JointStateStore
 from .ros_bridge import RosBridge
 from .task_link import (NO_REPLY_MESSAGE, SET_TO_BOX, OrderError, TaskStore,
                         build_order_items, order_message)
-from .webcam_state import WebcamState
+from .webcam_state import CameraInfoState, WebcamState
+
+# dashboard.yaml 에 키가 없을 때 쓰는 D435 기본값. 토픽 이름은 vision.yaml(11-26 실물 확인)과 같다.
+REALSENSE_DEFAULTS = dict(
+    realsense_color_topic='/camera/camera/color/image_raw',
+    realsense_info_topic='/camera/camera/color/camera_info',
+    realsense_debug_topic='/vision/debug_image',
+    realsense_timeout_s=2.0,
+    realsense_jpeg_quality=70,
+)
 
 
 def resource_paths():
@@ -46,6 +56,8 @@ def load_config(path=None):
     if len(config['joint_names']) != len(set(config['joint_names'])):
         raise ValueError('joint_names는 중복될 수 없다.')
     config.setdefault('_config_dir', str(config_path.parent))
+    for key, value in REALSENSE_DEFAULTS.items():
+        config.setdefault(key, value)
     return config
 
 
@@ -95,7 +107,9 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     store = store or JointStateStore(config['joint_names'], config['stale_timeout_s'])
     tasks = tasks or TaskStore()
     webcam = WebcamState(config['webcam_timeout_s'])
-    bridge = bridge or RosBridge(store, config['joint_topic'], webcam, config['webcam_topic'], tasks)
+    realsense = CameraInfoState(config['realsense_timeout_s'])
+    bridge = bridge or RosBridge(store, config['joint_topic'], webcam, config['webcam_topic'], tasks,
+                                 realsense, config['realsense_info_topic'])
     boxes, products = load_order_tables(config)
 
     @asynccontextmanager
@@ -114,14 +128,24 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
 
     @app.get('/api/health')
     async def health():
+        ros_ready = store.snapshot()['ros_status'] == 'SUBSCRIBED'
         return dict(server='READY', joint_topic=config['joint_topic'],
-                    webcam=webcam.snapshot(store.snapshot()['ros_status'] == 'SUBSCRIBED'), **store.snapshot())
+                    webcam=webcam.snapshot(ros_ready), realsense=realsense.snapshot(ros_ready),
+                    **store.snapshot())
 
     @app.get('/api/webcam-config')
     async def webcam_config():
         return dict(image_topic=config['webcam_topic'], video_port=config['video_port'],
                     publish_fps=config['webcam_publish_fps'], jpeg_quality=config['webcam_jpeg_quality'],
                     request_timeout_s=config['webcam_request_timeout_s'], status_interval_s=config['webcam_status_interval_s'])
+
+    @app.get('/api/realsense-config')
+    async def realsense_config():
+        return dict(color_topic=config['realsense_color_topic'],
+                    debug_topic=config['realsense_debug_topic'],
+                    video_port=config['video_port'], jpeg_quality=config['realsense_jpeg_quality'],
+                    request_timeout_s=config['webcam_request_timeout_s'],
+                    status_interval_s=config['webcam_status_interval_s'])
 
     @app.get('/api/viewer-config')
     async def viewer_config():

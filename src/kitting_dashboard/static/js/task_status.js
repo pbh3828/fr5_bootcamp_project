@@ -32,7 +32,6 @@
   let startedOrder = '';
   let finishedAt = null;
   let shownPrompt = '';
-  let lastEventKey = '';
   window.kittingTask = {alive: false, state: null};
 
   async function loadOrderConfig() {
@@ -148,31 +147,6 @@
     $('#inventory-note').textContent = '작업관리자가 발행한 재고입니다 (확인 전 = 아직 관찰하지 않음).';
   }
 
-  function renderLog(events) {
-    const key = events.length ? `${events[0].time}|${events[0].text}|${events.length}` : '';
-    if (key === lastEventKey) return;
-    lastEventKey = key;
-    const list = $('#task-log');
-    list.replaceChildren();
-    if (!events.length) {
-      const empty = document.createElement('li');
-      empty.className = 'task-log-empty';
-      empty.textContent = '아직 기록이 없습니다.';
-      list.append(empty);
-      return;
-    }
-    events.slice(0, 40).forEach(event => {
-      const item = document.createElement('li');
-      item.dataset.level = event.level;
-      const time = document.createElement('time');
-      time.textContent = event.time ? new Date(event.time * 1000).toLocaleTimeString('ko-KR') : '';
-      const text = document.createElement('span');
-      text.textContent = [event.case_id && `[${event.case_id}]`, event.text].filter(Boolean).join(' ');
-      item.append(time, text);
-      list.append(item);
-    });
-  }
-
   function renderPrompt(prompt) {
     const dialog = $('#operator-prompt');
     if (!prompt || !prompt.active) {
@@ -240,7 +214,6 @@
       const snapshot = await (await fetch('/api/task', {cache: 'no-store'})).json();
       renderTask(snapshot);
       renderInventory(snapshot.inventory);
-      renderLog(snapshot.events || []);
       renderPrompt(snapshot.task_manager_alive ? snapshot.prompt : null);
     } catch {
       window.kittingTask = {alive: false, state: null};

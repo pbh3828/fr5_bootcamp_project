@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MakingRobot | Main</title>
-<link rel="stylesheet" href="./css/style.css?v=20261130-task-link">
+<link rel="stylesheet" href="./css/style.css?v=20261130-d435">
 </head>
 <body class="main-page">
 <!-- 서버와 관절 수신 상태를 표시한다. 영상과 정지 명령은 미연결이다. -->
 <header class="topbar">
 <nav class="navigation" aria-label="화면 이동"><a href="./index.html" aria-current="page">main</a><a href="./camera.html">camera</a><a href="./record.html">record</a></nav>
 <ul class="connections" aria-label="서버 및 관절 수신 상태">
-<li id="server-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">서버</span></li><li id="joint-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">관절 대기</span></li><li data-state="WAITING"><span class="status-dot"></span>리얼센스</li><li id="webcam-connection" data-state="WAITING"><span class="status-dot"></span>cctv</li>
+<li id="server-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">서버</span></li><li id="joint-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">관절 대기</span></li><li id="realsense-connection" data-state="WAITING"><span class="status-dot"></span>리얼센스</li><li id="webcam-connection" data-state="WAITING"><span class="status-dot"></span>cctv</li>
 </ul>
 <button class="estop" type="button" disabled title="화면 시안: 정지 명령 미연결">E-stop</button>
 </header>
@@ -78,9 +78,10 @@
 <div class="inventory-updated"><span>마지막 확인</span><strong id="inventory-updated">—</strong></div>
 <p id="inventory-note" class="inventory-note">작업관리자가 재고를 발행하면 수량이 표시됩니다.</p>
 </div>
-</section></div><section class="log-panel task-log-panel"><h2>로그</h2><ol id="task-log" class="task-log" aria-live="polite"><li class="task-log-empty">아직 기록이 없습니다.</li></ol></section></main>
+</section></div><section class="log-panel task-log-panel" aria-labelledby="task-log-title"><div class="task-log-head"><h2 id="task-log-title">로그</h2><span class="task-log-live" data-state="WAITING"><span aria-hidden="true"></span><em>연결 대기</em></span><div class="task-log-filter" role="group" aria-label="로그 등급 거르기"><button type="button" data-filter="ALL" aria-pressed="true">전체 <b>0</b></button><button type="button" data-filter="WARN" aria-pressed="false">경고 <b>0</b></button><button type="button" data-filter="HALT" aria-pressed="false">정지 <b>0</b></button></div></div><ol id="task-log" class="task-log" aria-live="polite"></ol></section></main>
 <div id="operator-prompt" class="operator-prompt" role="alertdialog" aria-modal="true" aria-labelledby="operator-prompt-title" hidden><div class="operator-prompt-box"><h2 id="operator-prompt-title">작업이 멈췄습니다</h2><p id="operator-prompt-code" class="operator-prompt-code"></p><p id="operator-prompt-text" class="operator-prompt-text"></p><label id="operator-prompt-area" class="operator-prompt-area" hidden><input id="operator-prompt-clear" type="checkbox"> 작업 영역에 사람이 없음을 확인했습니다</label><div id="operator-prompt-buttons" class="operator-prompt-buttons"></div><p id="operator-prompt-status" class="operator-prompt-status" role="status"></p></div></div>
 <script src="./js/task_status.js" defer></script>
+<script src="./js/task_log.js?v=2" defer></script>
 <script src="./js/order.js" defer></script>
 <script src="./js/connection_status.js" defer></script>
 </body>

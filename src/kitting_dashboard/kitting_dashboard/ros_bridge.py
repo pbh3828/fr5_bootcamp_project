@@ -1,6 +1,7 @@
 """별도 스레드에서 ROS 토픽을 구독하고 서비스를 부른다. FastAPI 이벤트 루프를 막지 않는다.
 
-[구독]  /joint_states (화면 로봇 모델), /webcam/image_raw (영상 수신 상태)
+[구독]  /joint_states (화면 로봇 모델), /webcam/image_raw (영상 수신 상태),
+        D435 color/camera_info (손목 카메라 수신 상태. 영상 자체는 web_video_server 가 보낸다)
         /task/state, /task/prompt, /task/event, /inventory/state (C 작업관리자, D07 5.2)
 [호출]  /order/submit, /operator/command (C 작업관리자, D07 6.4)
 [!] 로봇을 직접 움직이는 서비스·액션은 부르지 않는다. 작업은 C 를 통해서만 시킨다 (D06, D11 2절).
@@ -16,9 +17,11 @@ SERVICE_TIMEOUT_S = 5.0  # D11 4.3: 5초 안에 응답이 없으면 '응답 없�
 
 
 class RosBridge:
-    def __init__(self, store, topic, webcam=None, webcam_topic=None, tasks=None):
+    def __init__(self, store, topic, webcam=None, webcam_topic=None, tasks=None,
+                 realsense=None, realsense_info_topic=None):
         self.store, self.topic = store, topic
         self.webcam, self.webcam_topic = webcam, webcam_topic
+        self.realsense, self.realsense_info_topic = realsense, realsense_info_topic
         self.tasks = tasks
         self.stop_event = threading.Event()
         self.thread = None
@@ -72,7 +75,7 @@ class RosBridge:
             from rclpy.context import Context
             from rclpy.executors import SingleThreadedExecutor
             from rclpy.qos import qos_profile_sensor_data
-            from sensor_msgs.msg import JointState, Image
+            from sensor_msgs.msg import CameraInfo, JointState, Image
             context = Context()
             rclpy.init(args=[], context=context)
             node = rclpy.create_node('kitting_dashboard', context=context)
@@ -87,6 +90,10 @@ class RosBridge:
             if self.webcam is not None:
                 node.create_subscription(Image, self.webcam_topic, self.webcam.receive, qos_profile_sensor_data)
                 node.get_logger().info(f'영상 수신 상태를 구독한다: {self.webcam_topic}')
+            if self.realsense is not None and self.realsense_info_topic:
+                node.create_subscription(CameraInfo, self.realsense_info_topic,
+                                         self.realsense.receive, qos_profile_sensor_data)
+                node.get_logger().info(f'D435 수신 상태를 구독한다: {self.realsense_info_topic}')
             self._setup_task_link(node)
             self.store.set_ros_status('SUBSCRIBED')
             node.get_logger().info(f'화면 표시용 관절 토픽을 구독한다: {self.topic}')
