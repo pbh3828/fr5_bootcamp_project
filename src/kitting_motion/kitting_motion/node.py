@@ -1,374 +1,1060 @@
-"""node.py - kitting_motion ROS 2 노드.
+"""kitting_motion 실물 로봇 노드.
 
-액션  motion/go_pose, motion/pick, motion/place
-서비스 motion/check_reach, motion/get_grip_state, motion/emergency_stop, motion/reset_stop
+현재 구현 범위
+- FAIRINO `/nonrt_state_data`를 `/joint_states`, `/robot/status`로 변환한다.
+- 화면 E-Stop과 정지 해제 서비스를 제공한다.
+- MoveIt `/compute_ik`를 이용한 `/motion/check_reach` 서비스를 제공한다.
+- 이름 붙은 관절 자세를 처리하는 `/motion/go_pose` 액션을 제공한다.
+- Pick·Place 액션은 등록하되 교시·안전 설정 전에는 208로 안전하게 거부한다.
 
-실행 구성: MultiThreadedExecutor + callback group 2개
-- svc_group (Reentrant): 액션/서비스 서버. 이동 시퀀스는 여기서 오래 돈다.
-- io_group  (Reentrant): Command Server 클라이언트, /compute_ik 클라이언트. 서버 콜백 안에서 부르므로 분리한다.
-상태 구독(StateBridge)은 기본 group 에 둔다. 서버 콜백이 길어도 상태가 계속 갱신된다.
-
-이 파일은 문법 검사만 했다. ROS 에서 실행해 본 적이 없다.
-[확인 필요] 표시는 설계서/인터페이스 패키지와 대조해야 하는 가정이다. robot_io.py 가 이미 있으면 아래 어댑터를 그쪽으로 바꾼다.
+설정은 kitting_bringup/config의 cell.yaml과 gripper.yaml에서 읽는다.
+실행 중에는 별도의 `state_bridge` 노드를 같이 실행하지 않는다.
 """
-import re
+
+import math
 import threading
 import time
-from typing import Optional, Sequence, Tuple
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
-import numpy as np
 import rclpy
 import yaml
+from ament_index_python.packages import get_package_share_directory
+from kitting_interfaces.action import GoPose, Pick, Place
+from kitting_interfaces.msg import ResultCode
+from kitting_interfaces.srv import CheckReach, GetGripState
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.parameter import Parameter
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from scipy.spatial.transform import Rotation as R
 from std_srvs.srv import Trigger
 
-from fairino_msgs.srv import RemoteCmdInterface                       # [확인 필요] cmd_str / cmd_res
-from kitting_interfaces.action import GoPose, Pick, Place             # [확인 필요] 패키지/필드 이름
-from kitting_interfaces.msg import GripState                          # [확인 필요] state, width_mm, verified
-from kitting_interfaces.srv import CheckReach, GetGripState          # [확인 필요]
-
-from . import motions as M
-from .reach import MoveItIK, ReachConfig, check_targets
+from .gripper import Gripper, GripperConfig, GripperError, UNKNOWN
+from .motions import (
+    Motion,
+    MotionInterrupted,
+    MotionLimits,
+    SafetyError,
+    TaughtPoint,
+)
+from .pose_conv import quaternion_multiply, quaternion_rotate
+from .reach import (
+    NO_CONFIG,
+    NO_MOVEIT,
+    NO_STATE,
+    MoveItIK,
+    ReachConfig,
+    check_targets,
+)
+from .robot_io import CommandError, RobotIO, build_stop
 from .state_bridge import StateBridge
+from .tcp_tf import TcpTfPublisher, parse_tcp_tf_config
 
 
-def _pos_quat_from_tcp(tcp) -> Tuple[np.ndarray, np.ndarray]:
-    """(x,y,z mm, rx,ry,rz deg) -> (pos m, quat xyzw). 오일러는 R = Rz*Ry*Rx (scipy 'xyz' 외재)."""
-    pos = np.array(tcp[:3], float) / 1000.0
-    quat = R.from_euler("xyz", tcp[3:6], degrees=True).as_quat()
-    return pos, quat
+class ConfigError(ValueError):
+    """모션 노드를 시작할 수 없을 정도로 설정 파일이 잘못된 경우다."""
 
 
-class CmdClient:
-    """Command Server(fairino_remote_command_service) 호출. spin 하지 않고 폴링한다."""
+def _load_yaml(path: Path) -> Dict[str, Any]:
+    """YAML 파일 하나를 읽어 최상위 매핑을 반환한다."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"설정 파일을 읽을 수 없음: {path}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"YAML 문법 오류: {path}: {exc}") from exc
 
-    def __init__(self, node: Node, group, timeout_s: float = 2.0, srv: str = "/fairino_remote_command_service"):
-        self._cli = node.create_client(RemoteCmdInterface, srv, callback_group=group)
-        self._timeout = timeout_s
-
-    def call(self, cmd: str) -> Optional[str]:
-        req = RemoteCmdInterface.Request()
-        req.cmd_str = cmd
-        fut = self._cli.call_async(req)
-        t0 = time.monotonic()
-        while not fut.done():
-            if time.monotonic() - t0 > self._timeout:
-                fut.cancel()
-                return None
-            time.sleep(0.005)
-        res = fut.result()
-        return None if res is None else str(res.cmd_res)
+    if not isinstance(data, dict):
+        raise ConfigError(f"YAML 최상위는 매핑이어야 함: {path}")
+    return data
 
 
-class RobotAdapter:
-    """RobotPort 구현. 명령 문자열은 D09 3.1 표기를 따랐다 [확인 필요]."""
-
-    def __init__(self, cmd: CmdClient, bridge: StateBridge, tool_num: int = 1):
-        self.cmd, self.bridge = cmd, bridge
-        self.softestop = False
-
-    def _ok(self, res: Optional[str]) -> bool:
-        return res is not None and res.strip().startswith("0")
-
-    def move_j(self, joints_deg, v):
-        j = ",".join(f"{x:.4f}" for x in joints_deg)
-        if not self._ok(self.cmd.call(f"JNTPoint(1,{j})")):
-            return
-        self.cmd.call(f"MoveJ(JNT1,{v},1,0)")
-
-    def move_l(self, pos_m, quat_xyzw, v):
-        x, y, z = (float(p) * 1000.0 for p in pos_m)
-        rx, ry, rz = R.from_quat(quat_xyzw).as_euler("xyz", degrees=True)
-        if not self._ok(self.cmd.call(f"CARTPoint(1,{x:.3f},{y:.3f},{z:.3f},{rx:.4f},{ry:.4f},{rz:.4f})")):
-            return
-        self.cmd.call(f"MoveL(CART1,{v},1,0)")
-
-    def wait_done(self, timeout_s: float) -> bool:
-        """robot_motion_done 이 연속 3번 1 이면 도착 (D09 3.3). 오래된 1 을 피하려고 0.3초는 기다린다."""
-        t0 = time.monotonic()
-        seen_busy, ok_count = False, 0
-        while time.monotonic() - t0 < timeout_s:
-            s = self.bridge.latest
-            if s is None or not s.connected:
-                return False
-            if s.motion_done is False:
-                seen_busy, ok_count = True, 0
-            elif s.motion_done and (seen_busy or time.monotonic() - t0 > 0.3):
-                ok_count += 1
-                if ok_count >= 3:
-                    return True
-            time.sleep(0.05)
-        return False
-
-    def tcp(self):
-        s = self.bridge.latest
-        if s is None or s.tcp is None:
-            raise RuntimeError("TCP 상태 없음")
-        return _pos_quat_from_tcp(s.tcp)
-
-    def status(self) -> dict:
-        s = self.bridge.latest
-        if s is None or not s.connected:
-            return {"connected": False}
-        return {"connected": True, "estop": bool(s.estop), "softestop": self.softestop,
-                "protective": bool(s.abnormal_stop), "fault": bool(s.fault)}   # abnormal_stop 의미 [확인 필요]
-
-    def stop(self):
-        self.cmd.call("StopMotion()")
+def _section(config: Dict[str, Any], key: str, filename: str) -> Dict[str, Any]:
+    """필수 설정 묶음을 꺼내고 매핑인지 확인한다."""
+    value = config.get(key)
+    if not isinstance(value, dict):
+        raise ConfigError(f"{filename}: '{key}' 설정 묶음이 없거나 잘못됨")
+    return value
 
 
-class GripAdapter:
-    """GripPort 구현. percent_to_mm 는 gripper.yaml 의 두 점으로 선형 변환."""
-
-    def __init__(self, cmd: CmdClient, bridge: StateBridge, gcfg: dict):
-        self.cmd, self.bridge, self.g = cmd, bridge, gcfg
-        p = gcfg.get("percent_to_mm", [0, 0, 100, 40])
-        flat = [float(v) for pair in p for v in (pair if isinstance(pair, (list, tuple)) else [pair])]
-        self._p0, self._m0, self._p1, self._m1 = flat[:4]
-        self._timeout = float(gcfg.get("motion_timeout_s", 3.0))
-
-    def _move(self, pct: float) -> bool:
-        if self.cmd.call("ActGripper(1,1)") is None:
-            return False
-        if self.cmd.call(f"MoveGripper(1,{pct})") is None:
-            return False
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < self._timeout:
-            s = self.bridge.latest
-            if s is not None and s.grip_motion_done:
-                return True
-            time.sleep(0.05)
-        return False
-
-    def open(self) -> bool:
-        return self._move(float(self.g.get("open_percent", 100)))
-
-    def close(self) -> bool:
-        return self._move(float(self.g.get("close_percent", 0)))
-
-    def state(self) -> M.GripInfo:
-        res = self.cmd.call("GetGripperCurPosition")
-        nums = re.findall(r"-?\d+\.?\d*", res or "")
-        if len(nums) < 3:
-            return M.GripInfo(M.UNKNOWN, None, False)
-        pos = float(nums[-1])                                    # res,fault,position [확인 필요]
-        mm = self._m0 + (pos - self._p0) * (self._m1 - self._m0) / (self._p1 - self._p0)
-        return M.GripInfo(M.UNKNOWN, mm, bool(self.g.get("verified", False)))
+def _number(config: Dict[str, Any], key: str, where: str) -> float:
+    """필수 숫자 설정을 읽는다. bool은 숫자로 인정하지 않는다."""
+    value = config.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where}.{key}: 숫자가 필요함")
+    return float(value)
 
 
-class KittingMotionNode(Node):
-    def __init__(self):
+def _integer(config: Dict[str, Any], key: str, where: str) -> int:
+    """필수 정수 설정을 읽는다."""
+    value = config.get(key)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where}.{key}: 정수가 필요함")
+    return value
+
+
+def _boolean(config: Dict[str, Any], key: str, where: str) -> bool:
+    """필수 불리언 설정을 읽는다."""
+    value = config.get(key)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where}.{key}: true 또는 false가 필요함")
+    return value
+
+
+def _gripper_calibration(config: Dict[str, Any]) -> Tuple[Tuple[float, float], ...]:
+    """gripper.yaml의 위치 % ↔ 간격 mm 대응표를 검증한다."""
+    raw = config.get("percent_to_mm")
+    if not isinstance(raw, list) or len(raw) < 2:
+        raise ConfigError("gripper.yaml: percent_to_mm에는 두 점 이상이 필요함")
+    table = []
+    previous = None
+    for index, pair in enumerate(raw):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ConfigError(
+                f"gripper.yaml: percent_to_mm[{index}]는 [percent, mm]여야 함"
+            )
+        percent, width_mm = pair
+        if any(
+            isinstance(value, bool) or not isinstance(value, (int, float))
+            for value in pair
+        ):
+            raise ConfigError(
+                f"gripper.yaml: percent_to_mm[{index}]에 숫자가 필요함"
+            )
+        percent = float(percent)
+        width_mm = float(width_mm)
+        if not 0.0 <= percent <= 100.0 or width_mm < 0.0:
+            raise ConfigError(
+                f"gripper.yaml: percent_to_mm[{index}] 값의 범위가 잘못됨"
+            )
+        if previous is not None and percent <= previous:
+            raise ConfigError("gripper.yaml: percent_to_mm 위치 %는 오름차순이어야 함")
+        previous = percent
+        table.append((percent, width_mm))
+    return tuple(table)
+
+
+def _optional_number(config: Dict[str, Any], key: str, where: str) -> Optional[float]:
+    """선택 숫자를 읽는다. null은 None으로 두고 잘못된 타입만 거부한다."""
+    value = config.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where}.{key}: 숫자 또는 null이 필요함")
+    return float(value)
+
+
+def _six_numbers(value: Any, where: str) -> Tuple[float, ...]:
+    """관절값 6개를 실수 튜플로 검사·변환한다."""
+    if not isinstance(value, (list, tuple)) or len(value) != 6:
+        raise ConfigError(f"{where}: 숫자 6개가 필요함")
+    if any(
+        isinstance(item, bool) or not isinstance(item, (int, float))
+        for item in value
+    ):
+        raise ConfigError(f"{where}: 숫자 6개가 필요함")
+    return tuple(float(item) for item in value)
+
+
+@dataclass(frozen=True)
+class MotionConfiguration:
+    """cell.yaml에서 읽어 검증한 이동 설정이다."""
+
+    points: Dict[str, TaughtPoint]
+    limits: Optional[MotionLimits]
+    default_speed_pct: float
+    blocked_reasons: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReachConfiguration:
+    """CheckReach 계산과 MoveIt 연결에 필요한 검증된 설정이다."""
+
+    check: ReachConfig
+    group_name: Optional[str]
+    base_frame: str
+    tip_link: str
+    joint_names: Tuple[str, ...]
+    lower_rad: Optional[Tuple[float, ...]]
+    upper_rad: Optional[Tuple[float, ...]]
+    ik_timeout_s: float
+    service_timeout_s: float
+    tip_to_tcp: Tuple[Tuple[float, ...], Tuple[float, ...]]
+
+
+def _positive_number(config: Dict[str, Any], key: str, where: str) -> float:
+    value = _number(config, key, where)
+    if value <= 0.0:
+        raise ConfigError(f"{where}.{key}: 0보다 커야 함")
+    return value
+
+
+def _parse_reach_configuration(
+    cell_config: Dict[str, Any], joint_names: Tuple[str, ...]
+) -> ReachConfiguration:
+    """cell.yaml에서 CheckReach 설정과 tip→tcp 변환을 만든다."""
+    robot = _section(cell_config, "robot", "cell.yaml")
+    heights = _section(cell_config, "heights", "cell.yaml")
+    moveit = _section(cell_config, "moveit", "cell.yaml")
+
+    group_value = moveit.get("group_name")
+    if group_value is None:
+        group_name = None
+    elif isinstance(group_value, str) and group_value.strip():
+        group_name = group_value.strip()
+    else:
+        raise ConfigError("cell.yaml: moveit.group_name은 문자열 또는 null이어야 함")
+
+    base_frame = moveit.get("base_frame")
+    if not isinstance(base_frame, str) or not base_frame.strip():
+        raise ConfigError("cell.yaml: moveit.base_frame에 문자열이 필요함")
+
+    line_points = _integer(moveit, "line_points", "cell.yaml: moveit")
+    if not 2 <= line_points <= 20:
+        raise ConfigError("cell.yaml: moveit.line_points는 2~20이어야 함")
+
+    joint_limits = robot.get("joint_limits_deg")
+    lower_rad: Optional[Tuple[float, ...]] = None
+    upper_rad: Optional[Tuple[float, ...]] = None
+    if joint_limits is not None:
+        if not isinstance(joint_limits, (list, tuple)) or len(joint_limits) != 6:
+            raise ConfigError(
+                "cell.yaml: robot.joint_limits_deg에는 [최소, 최대] 6쌍이 필요함"
+            )
+        lower = []
+        upper = []
+        for index, pair in enumerate(joint_limits, start=1):
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ConfigError(
+                    f"cell.yaml: robot.joint_limits_deg J{index}은 [최소, 최대]여야 함"
+                )
+            low, high = pair
+            if any(
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                for value in pair
+            ):
+                raise ConfigError(
+                    f"cell.yaml: robot.joint_limits_deg J{index}에 숫자가 필요함"
+                )
+            if float(low) >= float(high):
+                raise ConfigError(
+                    "cell.yaml: robot.joint_limits_deg "
+                    f"J{index} 최소가 최대보다 작아야 함"
+                )
+            lower.append(math.radians(float(low)))
+            upper.append(math.radians(float(high)))
+        lower_rad = tuple(lower)
+        upper_rad = tuple(upper)
+
+    flange, tcp = parse_tcp_tf_config(cell_config)
+    if tcp is None:
+        # 서비스는 계속 제공하되 요청 시 NO_CONFIG로 안전하게 거부한다.
+        tip_to_tcp_position = flange.xyz_m
+        tip_to_tcp_quaternion = flange.quaternion
+    else:
+        tcp_offset = quaternion_rotate(flange.quaternion, tcp.xyz_m)
+        tip_to_tcp_position = tuple(
+            flange_value + tcp_value
+            for flange_value, tcp_value in zip(flange.xyz_m, tcp_offset)
+        )
+        tip_to_tcp_quaternion = quaternion_multiply(
+            flange.quaternion, tcp.quaternion
+        )
+
+    return ReachConfiguration(
+        check=ReachConfig(
+            approach_m=_positive_number(
+                heights, "approach_mm", "cell.yaml: heights"
+            )
+            / 1000.0,
+            line_points=line_points,
+            max_jump_deg=_positive_number(
+                moveit, "line_jump_max_deg", "cell.yaml: moveit"
+            ),
+            limit_margin_deg=_number(
+                robot, "joint_limit_margin_deg", "cell.yaml: robot"
+            ),
+            j6_ref_deg=_optional_number(
+                robot, "j6_ref_deg", "cell.yaml: robot"
+            ),
+            j6_half_range_deg=_positive_number(
+                moveit, "j6_range_deg", "cell.yaml: moveit"
+            ),
+        ),
+        group_name=group_name if tcp is not None else None,
+        base_frame=base_frame.strip(),
+        tip_link=flange.parent,
+        joint_names=joint_names,
+        lower_rad=lower_rad,
+        upper_rad=upper_rad,
+        ik_timeout_s=_positive_number(
+            moveit, "ik_timeout_s", "cell.yaml: moveit"
+        ),
+        service_timeout_s=_positive_number(
+            moveit, "service_timeout_s", "cell.yaml: moveit"
+        ),
+        tip_to_tcp=(tip_to_tcp_position, tip_to_tcp_quaternion),
+    )
+
+
+def _parse_motion_configuration(cell_config: Dict[str, Any]) -> MotionConfiguration:
+    """cell.yaml을 Motion용 값으로 바꾸고 미입력 필수값을 기록한다."""
+    robot = _section(cell_config, "robot", "cell.yaml")
+    heights = _section(cell_config, "heights", "cell.yaml")
+    poses = _section(cell_config, "poses_deg", "cell.yaml")
+
+    default_speed_pct = _number(robot, "v_movej", "cell.yaml: robot")
+    if not 0.0 < default_speed_pct <= 100.0:
+        raise ConfigError("cell.yaml: robot.v_movej는 0보다 크고 100 이하여야 함")
+
+    arrive_tol = _section(robot, "arrive_tol", "cell.yaml: robot")
+    arrive_tol_deg = _number(
+        arrive_tol, "joint_deg", "cell.yaml: robot.arrive_tol"
+    )
+    if arrive_tol_deg <= 0.0:
+        raise ConfigError("cell.yaml: robot.arrive_tol.joint_deg는 0보다 커야 함")
+
+    points: Dict[str, TaughtPoint] = {}
+    for name, value in poses.items():
+        if value is None:
+            continue
+        if not isinstance(name, str) or not name:
+            raise ConfigError(
+                "cell.yaml: poses_deg의 자세 이름은 빈 문자열일 수 없음"
+            )
+        points[name] = TaughtPoint(
+            name=name,
+            joints_deg=_six_numbers(value, f"cell.yaml: poses_deg.{name}"),
+        )
+
+    blocked = []
+    if not points:
+        blocked.append("poses_deg(교시 완료 자세 없음)")
+
+    joint_limits = robot.get("joint_limits_deg")
+    limits: Optional[MotionLimits] = None
+    if joint_limits is None:
+        blocked.append("robot.joint_limits_deg")
+    else:
+        if not isinstance(joint_limits, (list, tuple)) or len(joint_limits) != 6:
+            raise ConfigError(
+                "cell.yaml: robot.joint_limits_deg에는 [최소, 최대] 6쌍이 필요함"
+            )
+        margin = _number(robot, "joint_limit_margin_deg", "cell.yaml: robot")
+        if margin < 0.0:
+            raise ConfigError("cell.yaml: robot.joint_limit_margin_deg는 0 이상이어야 함")
+
+        lower = []
+        upper = []
+        for index, pair in enumerate(joint_limits, start=1):
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ConfigError(
+                    f"cell.yaml: robot.joint_limits_deg J{index}은 [최소, 최대]여야 함"
+                )
+            if any(
+                isinstance(item, bool) or not isinstance(item, (int, float))
+                for item in pair
+            ):
+                raise ConfigError(
+                    f"cell.yaml: robot.joint_limits_deg J{index}에 숫자가 필요함"
+                )
+            safe_lo = float(pair[0]) + margin
+            safe_hi = float(pair[1]) - margin
+            if safe_lo >= safe_hi:
+                raise ConfigError(
+                    f"cell.yaml: robot.joint_limits_deg J{index} 범위가 여유값보다 좁음"
+                )
+            lower.append(safe_lo)
+            upper.append(safe_hi)
+
+        limits = MotionLimits(
+            max_speed_pct=default_speed_pct,
+            arrive_tol_deg=arrive_tol_deg,
+            joint_min=tuple(lower),
+            joint_max=tuple(upper),
+        )
+
+    if _optional_number(robot, "j6_ref_deg", "cell.yaml: robot") is None:
+        blocked.append("robot.j6_ref_deg")
+
+    safe_height = _optional_number(heights, "safe_height_m", "cell.yaml: heights")
+    if safe_height is None:
+        blocked.append("heights.safe_height_m")
+    elif safe_height <= 0.0:
+        raise ConfigError("cell.yaml: heights.safe_height_m는 0보다 커야 함")
+
+    stop_command = robot.get("stop_command")
+    if not isinstance(stop_command, str) or not stop_command.strip():
+        blocked.append("robot.stop_command")
+
+    return MotionConfiguration(
+        points=points,
+        limits=limits,
+        default_speed_pct=default_speed_pct,
+        blocked_reasons=tuple(blocked),
+    )
+
+
+class MotionNode(Node):
+    """로봇 상태와 명령을 한곳에서 관리하는 실물 모션 노드."""
+
+    def __init__(self) -> None:
         super().__init__("kitting_motion")
-        self.declare_parameter("cell_yaml", "")
-        self.declare_parameter("gripper_yaml", "")
-        self.declare_parameter("planning_group", "")
-        self.declare_parameter("tcp_link", "pgea_tcp")
+
+        self.declare_parameter("config_dir", "")
+        self.declare_parameter("state_topic", "/nonrt_state_data")
         self.declare_parameter("joint_topic", "/joint_states")
-        self.declare_parameter("publish_joint_states", True)
-        # self.declare_parameter("joint_lo_deg", [0.0] * 0)
-        # self.declare_parameter("joint_hi_deg", [0.0] * 0)
-        self.declare_parameter("joint_lo_deg", Parameter.Type.DOUBLE_ARRAY)
-        self.declare_parameter("joint_hi_deg", Parameter.Type.DOUBLE_ARRAY)
+        self.declare_parameter("status_topic", "/robot/status")
+        self.declare_parameter("status_rate_hz", 10.0)
+        self.declare_parameter(
+            "command_service", "/fairino_remote_command_service")
+        self.declare_parameter("dry_run", True)
 
-        with open(self.get_parameter("cell_yaml").value, encoding="utf-8") as f:
-            self.cell = yaml.safe_load(f)
-        with open(self.get_parameter("gripper_yaml").value, encoding="utf-8") as f:
-            self.gcfg = yaml.safe_load(f)
-        rb, hh = self.cell["robot"], self.cell["heights"]
-        self.heights = hh
-        self.joint_names = rb.get("joint_names", ["j1", "j2", "j3", "j4", "j5", "j6"])
+        self._config_dir = self._resolve_config_dir()
+        self._cell_config = _load_yaml(self._config_dir / "cell.yaml")
+        self._gripper_config = _load_yaml(self._config_dir / "gripper.yaml")
+        self.tcp_tf = TcpTfPublisher(self, self._cell_config)
 
-        self.svc_group = ReentrantCallbackGroup()
-        self.io_group = ReentrantCallbackGroup()
+        robot_config = _section(self._cell_config, "robot", "cell.yaml")
+        motion_config = _parse_motion_configuration(self._cell_config)
+        joint_names = robot_config.get("joint_names")
+        if (
+            not isinstance(joint_names, list)
+            or len(joint_names) != 6
+            or not all(isinstance(name, str) and name for name in joint_names)
+        ):
+            raise ConfigError("cell.yaml: robot.joint_names에 관절 이름 6개가 필요함")
+        joint_names_tuple = tuple(joint_names)
+        reach_config = _parse_reach_configuration(
+            self._cell_config, joint_names_tuple
+        )
 
-        self.bridge = StateBridge(
-            self, rate_hz=10.0, joint_names=self.joint_names,
+        self._state_timeout_s = _number(
+            robot_config, "state_timeout_s", "cell.yaml: robot")
+        command_timeout_s = _number(
+            robot_config, "cmd_timeout_s", "cell.yaml: robot")
+        tool_num = _integer(robot_config, "tool_num", "cell.yaml: robot")
+        user_num = _integer(robot_config, "user_num", "cell.yaml: robot")
+
+        gripper_index = _integer(
+            self._gripper_config, "index", "gripper.yaml")
+        open_percent = _integer(
+            self._gripper_config, "open_percent", "gripper.yaml")
+        close_percent = _integer(
+            self._gripper_config, "close_percent", "gripper.yaml")
+        gripper_timeout_s = _number(
+            self._gripper_config, "motion_timeout_s", "gripper.yaml")
+        gripper_done_grace_s = _number(
+            self._gripper_config, "done_grace_s", "gripper.yaml")
+        gripper_calibration = _gripper_calibration(self._gripper_config)
+        expected_width_mm = _number(
+            self._gripper_config, "expected_width_mm", "gripper.yaml")
+        width_tolerance_mm = _number(
+            self._gripper_config, "width_tolerance_mm", "gripper.yaml")
+        empty_below_mm = _number(
+            self._gripper_config, "empty_below_mm", "gripper.yaml")
+        gripper_verified = _boolean(
+            self._gripper_config, "verified", "gripper.yaml")
+
+        self._safety_lock = threading.Lock()
+        self._goal_lock = threading.Lock()
+        self._goal_reserved = False
+        self._command_group = ReentrantCallbackGroup()
+        self._reach_group = ReentrantCallbackGroup()
+        self._action_group = ReentrantCallbackGroup()
+
+        self.state_bridge = StateBridge(
+            self,
+            state_topic=self.get_parameter("state_topic").value,
             joint_topic=self.get_parameter("joint_topic").value,
-            publish_joint_states=self.get_parameter("publish_joint_states").value)
-        cmd = CmdClient(self, self.io_group, timeout_s=float(rb.get("cmd_timeout_s", 2.0)))
-        self.robot = RobotAdapter(cmd, self.bridge, int(rb.get("tool_num", 1)))
-        self.grip = GripAdapter(cmd, self.bridge, self.gcfg)
-
-        self.mcfg = M.MotionConfig(
-            # safe_height_m=float(hh["safe_height_m"]),
-            safe_height_m=hh["safe_height_m"],
-            approach_m=float(hh["approach_mm"]) / 1000.0,
-            slow_zone_m=float(hh["slow_zone_mm"]) / 1000.0,
-            v_movej=float(rb.get("v_movej", 30)),
-            v_movel_fast=float(rb.get("v_movel_fast", 20)),
-            v_movel_slow=float(rb.get("v_movel_slow", 5)),
-            expected_width_mm=float(self.gcfg.get("expected_width_mm", 25.0)),
-            width_tol_mm=float(self.gcfg.get("width_tolerance_mm", 3.0)),
-            empty_below_mm=float(self.gcfg.get("empty_below_mm", 5.0)),
-            poses_deg=self.cell.get("poses_deg") or {},
-        )
-        self.cancel = threading.Event()
-        self.motions = M.Motions(self.robot, self.grip, self.mcfg, self.cancel)
-        self._busy = threading.Lock()
-
-        self.ik = MoveItIK(self, self.get_parameter("planning_group").value,
-                           self.get_parameter("tcp_link").value, self.joint_names,
-                           callback_group=self.io_group)
-        self.reach_cfg = ReachConfig(
-            approach_m=self.mcfg.approach_m,
-            limit_margin_deg=float(rb.get("joint_limit_margin_deg", 5.0)),
-            j6_ref_deg=rb.get("j6_ref_deg"),
+            status_topic=self.get_parameter("status_topic").value,
+            status_rate_hz=self.get_parameter("status_rate_hz").value,
+            state_timeout_s=self._state_timeout_s,
+            joint_names=joint_names,
         )
 
-        g = self.svc_group
-        self.create_service(CheckReach, "motion/check_reach", self._on_check_reach, callback_group=g)
-        self.create_service(GetGripState, "motion/get_grip_state", self._on_get_grip, callback_group=g)
-        self.create_service(Trigger, "motion/emergency_stop", self._on_estop, callback_group=g)
-        self.create_service(Trigger, "motion/reset_stop", self._on_reset, callback_group=g)
-        for typ, name, fn in ((GoPose, "motion/go_pose", self._exec_go),
-                              (Pick, "motion/pick", self._exec_pick),
-                              (Place, "motion/place", self._exec_place)):
-            ActionServer(self, typ, name, execute_callback=fn, goal_callback=self._on_goal,
-                         cancel_callback=self._on_cancel, callback_group=g)
+        self._reach_config = reach_config
+        self._reach_ik = None
+        self._reach_unavailable_reason: Optional[str] = None
+        if reach_config.group_name is None:
+            self._reach_unavailable_reason = NO_CONFIG
+            self.get_logger().warn(
+                "CheckReach 비활성: cell.yaml의 moveit.group_name 또는 tcp 설정이 없음"
+            )
+        else:
+            try:
+                self._reach_ik = MoveItIK(
+                    self,
+                    group_name=reach_config.group_name,
+                    tip_link=reach_config.tip_link,
+                    joint_names=reach_config.joint_names,
+                    base_frame=reach_config.base_frame,
+                    ik_timeout_s=reach_config.ik_timeout_s,
+                    service_timeout_s=reach_config.service_timeout_s,
+                    callback_group=self._reach_group,
+                    tip_to_tcp=reach_config.tip_to_tcp,
+                )
+            except (ImportError, ModuleNotFoundError) as exc:
+                self._reach_unavailable_reason = NO_MOVEIT
+                self.get_logger().warn(
+                    "CheckReach 비활성: MoveIt 메시지 패키지를 "
+                    f"불러올 수 없음: {exc}"
+                )
 
-    # ---- 서비스 ----
-    def _grip_msg(self, info: Optional[M.GripInfo]) -> GripState:
-        m = GripState()
-        if info is not None:
-            m.state, m.verified = info.state, bool(info.verified)
-            m.width_mm = float(info.width_mm) if info.width_mm is not None else 0.0
-        return m
+        self.robot_io = RobotIO(
+            self,
+            service_name=self.get_parameter("command_service").value,
+            timeout_s=command_timeout_s,
+            callback_group=self._command_group,
+        )
+        self.motion = Motion(
+            self.robot_io,
+            points=motion_config.points,
+            limits=motion_config.limits,
+            blocked_reasons=motion_config.blocked_reasons,
+            default_speed_pct=motion_config.default_speed_pct,
+            tool=tool_num,
+            user=user_num,
+            dry_run=bool(self.get_parameter("dry_run").value),
+            log=self.get_logger().info,
+        )
+        self.gripper = Gripper(
+            self.robot_io,
+            GripperConfig(
+                index=gripper_index,
+                open_pct=open_percent,
+                grasp_pct=close_percent,
+                closed_pct=close_percent,
+                done_timeout_s=gripper_timeout_s,
+                done_grace_s=gripper_done_grace_s,
+                percent_to_mm=gripper_calibration,
+                expected_width_mm=expected_width_mm,
+                width_tolerance_mm=width_tolerance_mm,
+                empty_below_mm=empty_below_mm,
+                verified=gripper_verified,
+            ),
+            motion_done=self._gripper_motion_done,
+            dry_run=bool(self.get_parameter("dry_run").value),
+            log=self.get_logger().info,
+        )
 
-    def _on_get_grip(self, req, res):
-        info = self.grip.state()
-        info.state = M.classify_grip(info, self.mcfg.expected_width_mm, self.mcfg.width_tol_mm,
-                                     self.mcfg.empty_below_mm)
-        res.code, res.grip = M.OK, self._grip_msg(info)
-        return res
+        self._emergency_stop_service = self.create_service(
+            Trigger,
+            "/motion/emergency_stop",
+            self._on_emergency_stop,
+            callback_group=self._command_group,
+        )
+        self._reset_stop_service = self.create_service(
+            Trigger,
+            "/motion/reset_stop",
+            self._on_reset_stop,
+            callback_group=self._command_group,
+        )
+        self._check_reach_service = self.create_service(
+            CheckReach,
+            "/motion/check_reach",
+            self._on_check_reach,
+            callback_group=self._reach_group,
+        )
+        self._get_grip_state_service = self.create_service(
+            GetGripState,
+            "/motion/get_grip_state",
+            self._on_get_grip_state,
+            callback_group=self._command_group,
+        )
+        self._go_pose_action = ActionServer(
+            self,
+            GoPose,
+            "/motion/go_pose",
+            execute_callback=self._execute_go_pose,
+            goal_callback=self._on_go_pose_goal,
+            cancel_callback=self._on_go_pose_cancel,
+            callback_group=self._action_group,
+        )
+        self._pick_action = ActionServer(
+            self,
+            Pick,
+            "/motion/pick",
+            execute_callback=self._execute_pick,
+            goal_callback=self._on_pick_goal,
+            cancel_callback=self._on_go_pose_cancel,
+            callback_group=self._action_group,
+        )
+        self._place_action = ActionServer(
+            self,
+            Place,
+            "/motion/place",
+            execute_callback=self._execute_place,
+            goal_callback=self._on_place_goal,
+            cancel_callback=self._on_go_pose_cancel,
+            callback_group=self._action_group,
+        )
 
-    def _on_check_reach(self, req, res):
-        n = len(req.targets)
-        # lo = list(self.get_parameter("joint_lo_deg").value)
-        # hi = list(self.get_parameter("joint_hi_deg").value)
-        lo = list(self.get_parameter("joint_lo_deg").value or [])
-        hi = list(self.get_parameter("joint_hi_deg").value or [])
-        snap = self.bridge.latest
-        state = None
-        if snap is not None and snap.connected and snap.joints_deg:
-            state = [float(np.radians(v)) for v in snap.joints_deg]
-        if len(lo) != 6 or len(hi) != 6:
-            res.code, res.reachable, res.reasons = M.MOTIONFAILED, [False] * n, ["NOLIMITS"] * n
-            return res
-        targets = [[p.position.x, p.position.y, p.position.z] for p in req.targets]
-        ok, why = check_targets(targets, [float(y) for y in req.yaws], state, self.ik,
-                                np.radians(lo).tolist(), np.radians(hi).tolist(), self.reach_cfg)
-        res.code, res.reachable, res.reasons = M.OK, ok, why
-        return res
+        self.get_logger().info(
+            "kitting_motion 노드 시작: 상태 브리지, TF, CheckReach, "
+            "GetGripState, GoPose, Pick, Place, E-Stop, Reset"
+        )
+        self.get_logger().info(
+            f"설정 로드 완료: {self._config_dir / 'cell.yaml'}, "
+            f"{self._config_dir / 'gripper.yaml'}"
+        )
+        if bool(self.get_parameter("dry_run").value):
+            self.get_logger().info("dry_run=true: 이동 명령은 아직 활성화하지 않음")
+        if self.motion.ready:
+            self.get_logger().info(
+                "이동 설정 준비 완료: "
+                + ", ".join(self.motion.configured_pose_names)
+            )
+        else:
+            self.get_logger().warn(
+                "상태 표시와 E-Stop만 사용 가능합니다. 이동 설정 미완료: "
+                + ", ".join(self.motion.blocked_reasons)
+            )
 
-    def _on_estop(self, req, res):
-        self.robot.softestop = True
-        self.cancel.set()
-        self.robot.stop()
-        res.success, res.message = True, "softestop"
-        return res
+    def _resolve_config_dir(self) -> Path:
+        """config_dir 파라미터 또는 설치된 kitting_bringup/config를 사용한다."""
+        configured = str(self.get_parameter("config_dir").value).strip()
+        if configured:
+            config_dir = Path(configured).expanduser()
+        else:
+            config_dir = (
+                Path(get_package_share_directory("kitting_bringup")) / "config"
+            )
 
-    def _on_reset(self, req, res):
-        self.robot.softestop = False
-        self.cancel.clear()
-        res.success, res.message = True, "reset"
-        return res
+        if not config_dir.is_dir():
+            raise ConfigError(f"설정 폴더가 없음: {config_dir}")
+        return config_dir
 
-    # ---- 액션 공통 ----
-    def _on_goal(self, goal):
-        if self.robot.softestop or self._busy.locked():
+    def _gripper_motion_done(self) -> Optional[bool]:
+        """마지막 FAIRINO 상태의 그리퍼 완료 값을 반환한다."""
+        state = self.state_bridge.latest
+        if (
+            state is None
+            or time.monotonic() - state.received_at > self._state_timeout_s
+        ):
+            return None
+        return state.grip_motion_done
+
+    def _on_emergency_stop(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        """화면 E-Stop을 잠그고 Command Server에 정지 명령을 보낸다."""
+        del request
+        with self._safety_lock:
+            # Command Server가 답하지 않아도 새 동작은 잠겼야 한다.
+            self.state_bridge.set_soft_estop(True)
+            try:
+                self.robot_io.call_ok(build_stop())
+            except CommandError as exc:
+                self.get_logger().error(f"E-Stop 정지 명령 실패: {exc}")
+                response.success = False
+                response.message = (
+                    "소프트 잠금은 설정했지만 로봇 정지 명령은 실패: "
+                    f"{exc}"
+                )
+                return response
+
+        self.get_logger().warn("화면 E-Stop: StopMotion 전송, soft_estop=true")
+        response.success = True
+        response.message = "로봇 정지 명령 전송 및 소프트 잠금 완료"
+        return response
+
+    def _on_reset_stop(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        """상태 수신·물리 E-Stop·제어기 오류를 확인한 뒤 잠금을 푼다."""
+        del request
+        with self._safety_lock:
+            state = self.state_bridge.latest
+            if state is None:
+                response.success = False
+                response.message = "로봇 상태를 아직 수신하지 못함"
+                return response
+
+            age_s = time.monotonic() - state.received_at
+            if age_s > self._state_timeout_s:
+                response.success = False
+                response.message = f"로봇 상태 수신이 끊김 ({age_s:.2f}초 경과)"
+                return response
+            if state.estop:
+                response.success = False
+                response.message = "물리 E-Stop이 눌려 있음"
+                return response
+            if state.main_error != 0 or state.sub_error != 0:
+                response.success = False
+                response.message = (
+                    "로봇 오류가 남아 있음: "
+                    f"main={state.main_error}, sub={state.sub_error}"
+                )
+                return response
+
+            self.state_bridge.set_soft_estop(False)
+
+        self.get_logger().info("정지 해제: soft_estop=false")
+        response.success = True
+        response.message = "소프트 잠금 해제"
+        return response
+
+    def _on_get_grip_state(
+        self,
+        request: GetGripState.Request,
+        response: GetGripState.Response,
+    ) -> GetGripState.Response:
+        """로봇을 움직이지 않고 현재 그리퍼 위치를 읽어 응답한다."""
+        del request
+        try:
+            reading = self.gripper.read_state()
+        except (CommandError, GripperError) as exc:
+            self.get_logger().error(f"GetGripState 조회 실패: {exc}")
+            response.code = ResultCode.NODE_TIMEOUT
+            response.grip.width_mm = 0.0
+            response.grip.state = UNKNOWN
+            response.grip.verified = False
+            self.state_bridge.set_grip(0.0, UNKNOWN, False)
+            return response
+
+        response.code = ResultCode.OK
+        response.grip.width_mm = reading.width_mm
+        response.grip.state = reading.state
+        response.grip.verified = reading.verified
+        self.state_bridge.set_grip(
+            reading.width_mm,
+            reading.state,
+            reading.verified,
+        )
+        return response
+
+    @staticmethod
+    def _reach_failure(
+        response: CheckReach.Response,
+        count: int,
+        code: int,
+        reason: str,
+    ) -> CheckReach.Response:
+        """서비스 수행 불가 시 요청 목표 수에 맞춘 실패 응답을 만든다."""
+        response.code = int(code)
+        response.reachable = [False] * count
+        response.reasons = [reason] * count
+        return response
+
+    def _on_check_reach(
+        self,
+        request: CheckReach.Request,
+        response: CheckReach.Response,
+    ) -> CheckReach.Response:
+        """로봇을 움직이지 않고 목표마다 MoveIt IK·충돌 여부를 확인한다."""
+        count = len(request.targets)
+        if len(request.yaws) != count:
+            self.get_logger().error(
+                "CheckReach 요청 거부: targets와 yaws 길이가 다름"
+            )
+            return self._reach_failure(
+                response,
+                count,
+                ResultCode.MOTION_FAILED,
+                "INVALID_REQUEST",
+            )
+        if count == 0:
+            response.code = ResultCode.OK
+            response.reachable = []
+            response.reasons = []
+            return response
+
+        if self._reach_unavailable_reason == NO_CONFIG:
+            return self._reach_failure(
+                response, count, ResultCode.MOTION_FAILED, NO_CONFIG
+            )
+        if self._reach_ik is None:
+            return self._reach_failure(
+                response, count, ResultCode.NODE_TIMEOUT, NO_MOVEIT
+            )
+
+        state = self.state_bridge.latest
+        if (
+            state is None
+            or time.monotonic() - state.received_at > self._state_timeout_s
+        ):
+            return self._reach_failure(
+                response, count, ResultCode.NODE_TIMEOUT, NO_STATE
+            )
+        if not self._reach_ik.ready():
+            return self._reach_failure(
+                response, count, ResultCode.NODE_TIMEOUT, NO_MOVEIT
+            )
+
+        targets = [
+            (target.position.x, target.position.y, target.position.z)
+            for target in request.targets
+        ]
+        yaws = [float(yaw) for yaw in request.yaws]
+        if any(
+            not math.isfinite(value)
+            for target in targets
+            for value in target
+        ) or any(not math.isfinite(yaw) for yaw in yaws):
+            return self._reach_failure(
+                response,
+                count,
+                ResultCode.MOTION_FAILED,
+                "INVALID_REQUEST",
+            )
+
+        try:
+            reachable, reasons = check_targets(
+                targets,
+                yaws,
+                [math.radians(value) for value in state.joints_deg],
+                self._reach_ik,
+                self._reach_config.lower_rad,
+                self._reach_config.upper_rad,
+                self._reach_config.check,
+            )
+        except (RuntimeError, ValueError) as exc:
+            self.get_logger().error(f"CheckReach 계산 실패: {exc}")
+            return self._reach_failure(
+                response, count, ResultCode.MOTION_FAILED, "IK_FAIL"
+            )
+
+        response.reachable = reachable
+        response.reasons = reasons
+        response.code = (
+            ResultCode.NODE_TIMEOUT
+            if NO_MOVEIT in reasons
+            else ResultCode.OK
+        )
+        return response
+
+    def _on_go_pose_goal(self, goal_request: GoPose.Goal) -> GoalResponse:
+        """빈 자세 이름과 동시에 들어온 두 번째 이동 요청을 거부한다."""
+        pose_name = str(goal_request.pose_name).strip()
+        if not pose_name:
+            self.get_logger().warn("GoPose 요청 거부: pose_name이 비어 있음")
             return GoalResponse.REJECT
+
+        with self._goal_lock:
+            if self._goal_reserved:
+                self.get_logger().warn(
+                    f"GoPose({pose_name}) 요청 거부: 다른 이동 요청 처리 중"
+                )
+                return GoalResponse.REJECT
+            self._goal_reserved = True
         return GoalResponse.ACCEPT
 
-    def _on_cancel(self, goal_handle):
-        self.cancel.set()
-        self.robot.stop()
+    def _reserve_motion_goal(self, label: str) -> GoalResponse:
+        """GoPose·Pick·Place 가운데 하나만 실행되도록 자리를 예약한다."""
+        with self._goal_lock:
+            if self._goal_reserved:
+                self.get_logger().warn(
+                    f"{label} 요청 거부: 다른 이동 요청 처리 중"
+                )
+                return GoalResponse.REJECT
+            self._goal_reserved = True
+        return GoalResponse.ACCEPT
+
+    def _on_pick_goal(self, goal_request: Pick.Goal) -> GoalResponse:
+        """Pick의 기본 요청 형식을 확인하고 단일 실행 자리를 예약한다."""
+        if goal_request.source_type not in (
+            Pick.Goal.SOURCE_SLOT,
+            Pick.Goal.SOURCE_HOLE,
+            Pick.Goal.SOURCE_POSE,
+            Pick.Goal.SOURCE_BOX,
+        ):
+            return GoalResponse.REJECT
+        return self._reserve_motion_goal("Pick")
+
+    def _on_place_goal(self, goal_request: Place.Goal) -> GoalResponse:
+        """Place의 기본 요청 형식을 확인하고 단일 실행 자리를 예약한다."""
+        if goal_request.target_type not in (
+            Place.Goal.TARGET_HOLE,
+            Place.Goal.TARGET_NG_TRAY,
+            Place.Goal.TARGET_SHELF_SLOT,
+            Place.Goal.TARGET_JIG,
+        ):
+            return GoalResponse.REJECT
+        return self._reserve_motion_goal("Place")
+
+    def _on_go_pose_cancel(self, goal_handle) -> CancelResponse:
+        """GoPose 취소 요청을 받아 실행 콜백이 정지 처리하도록 한다."""
+        del goal_handle
         return CancelResponse.ACCEPT
 
-    def _run(self, goal_handle, result_msg, feedback_cls, fn):
-        if not self._busy.acquire(blocking=False):
-            goal_handle.abort()
-            result_msg.code = M.MOTIONFAILED
-            return result_msg
+    def _go_pose_precheck(self) -> int:
+        """이동 전에 통신·E-Stop·제어기 오류를 검사한다."""
+        if self.state_bridge.soft_estop:
+            return ResultCode.SOFT_ESTOP
+
+        state = self.state_bridge.latest
+        if (
+            state is None
+            or time.monotonic() - state.received_at > self._state_timeout_s
+        ):
+            return ResultCode.ROBOT_FAULT
+        if state.estop or state.main_error != 0 or state.sub_error != 0:
+            return ResultCode.ROBOT_FAULT
+        return ResultCode.OK
+
+    def _execute_go_pose(self, goal_handle) -> GoPose.Result:
+        """교시 자세 검증 후 준비된 경우에만 Motion 계층에 실행을 맡긴다."""
+        result = GoPose.Result()
+        pose_name = str(goal_handle.request.pose_name).strip()
         try:
-            if not self.robot.softestop:
-                self.cancel.clear()
-
-            def fb(stage, p):
-                msg = feedback_cls()
-                msg.stage, msg.progress = stage, float(p)    # Pick/Place 피드백에 progress 가 없으면 [확인 필요]
-                goal_handle.publish_feedback(msg)
-
-            r = fn(fb)
-            result_msg.code = int(r.code)
-            if hasattr(result_msg, "grip"):
-                result_msg.grip = self._grip_msg(r.grip)
-            if r.code == M.OK:
-                goal_handle.succeed()
-            elif r.code == M.CANCELED and goal_handle.is_cancel_requested:
+            if goal_handle.is_cancel_requested:
                 goal_handle.canceled()
+                result.code = ResultCode.CANCELED
+                return result
+
+            # 상태 조회나 Command Server 호출 전에 설정 누락을 먼저 거부한다.
+            self.motion.point(pose_name)
+
+            precheck = self._go_pose_precheck()
+            if precheck != ResultCode.OK:
+                goal_handle.abort()
+                result.code = precheck
+                self.get_logger().warn(
+                    f"GoPose({pose_name}) 안전 검사 실패: code={precheck}"
+                )
+                return result
+
+            feedback = GoPose.Feedback()
+            feedback.stage = "moving"
+            feedback.progress = 0.0
+            goal_handle.publish_feedback(feedback)
+
+            self.motion.move_named(
+                pose_name,
+                stop_requested=lambda: (
+                    goal_handle.is_cancel_requested
+                    or self._go_pose_precheck() != ResultCode.OK
+                ),
+            )
+
+            if goal_handle.is_cancel_requested:
+                self.motion.stop()
+                goal_handle.canceled()
+                result.code = ResultCode.CANCELED
+                return result
+            if self.state_bridge.soft_estop:
+                self.motion.stop()
+                goal_handle.abort()
+                result.code = ResultCode.SOFT_ESTOP
+                return result
+
+            feedback.progress = 1.0
+            goal_handle.publish_feedback(feedback)
+            goal_handle.succeed()
+            result.code = ResultCode.OK
+            return result
+        except SafetyError as exc:
+            self.get_logger().warn(f"GoPose({pose_name}) 실행 거부: {exc}")
+            goal_handle.abort()
+            result.code = ResultCode.MOTION_FAILED
+            return result
+        except MotionInterrupted as exc:
+            self.get_logger().warn(f"GoPose({pose_name}) 이동 중단: {exc}")
+            if self.state_bridge.soft_estop:
+                goal_handle.abort()
+                result.code = ResultCode.SOFT_ESTOP
+            elif goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                result.code = ResultCode.CANCELED
             else:
                 goal_handle.abort()
-            return result_msg
+                result.code = ResultCode.ROBOT_FAULT
+            return result
+        except CommandError as exc:
+            self.get_logger().error(f"GoPose({pose_name}) 명령 실패: {exc}")
+            goal_handle.abort()
+            result.code = ResultCode.MOTION_FAILED
+            return result
+        except Exception as exc:
+            self.get_logger().error(
+                f"GoPose({pose_name}) 예상하지 못한 오류: {exc}"
+            )
+            goal_handle.abort()
+            result.code = ResultCode.MOTION_FAILED
+            return result
         finally:
-            self._busy.release()
+            with self._goal_lock:
+                self._goal_reserved = False
 
-    def _exec_go(self, gh):
-        return self._run(gh, GoPose.Result(), GoPose.Feedback, lambda fb: self.motions.go_pose(gh.request.pose_name, fb))
+    @staticmethod
+    def _unknown_grip(msg) -> None:
+        msg.width_mm = 0.0
+        msg.state = UNKNOWN
+        msg.verified = False
 
-    def _grip_depth(self, item_code: str) -> Optional[float]:
-        for size, mm in (self.gcfg.get("grip_depth_mm") or {}).items():
-            if str(item_code).startswith(str(size)):
-                return float(mm) / 1000.0
-        return None
+    def _execute_pick(self, goal_handle) -> Pick.Result:
+        """Pick 1차 안전 뼈대: 좌표 설정 전에는 어떤 명령도 보내지 않는다."""
+        result = Pick.Result()
+        self._unknown_grip(result.grip)
+        try:
+            if goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                result.code = ResultCode.CANCELED
+                return result
+            self.motion.require_ready()
+            raise SafetyError(
+                "Pick 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            )
+        except SafetyError as exc:
+            self.get_logger().warn(f"Pick 실행 거부: {exc}")
+            goal_handle.abort()
+            result.code = ResultCode.MOTION_FAILED
+            return result
+        except GripperError as exc:
+            self.get_logger().error(f"Pick 그리퍼 시간 초과/통신 실패: {exc}")
+            goal_handle.abort()
+            result.code = ResultCode.NODE_TIMEOUT
+            return result
+        finally:
+            with self._goal_lock:
+                self._goal_reserved = False
 
-    def _exec_pick(self, gh):
-        q = gh.request
-        depth = self._grip_depth(q.item_code)
-        if depth is None:
-            gh.abort()
-            r = Pick.Result()
-            r.code = M.MOTIONFAILED
-            return r
-        p = q.top_pose.position
-        return self._run(gh, Pick.Result(), Pick.Feedback, lambda fb: self.motions.pick(
-            [p.x, p.y, p.z], q.grasp_yaw, depth, q.expected_width_mm or None, fb))
-
-    def _release_above(self, target_type: int) -> Optional[float]:
-        key = {0: "release_above_plate_mm", 1: "release_above_ng_mm", 2: "release_above_slot_mm",
-               3: "release_above_plate_mm"}.get(int(target_type))      # 3(JIG) 매핑 [확인 필요]
-        v = self.heights.get(key) if key else None
-        return None if v is None else float(v) / 1000.0
-
-    def _exec_place(self, gh):
-        q = gh.request
-        rel = self._release_above(q.target_type)
-        if rel is None:
-            gh.abort()
-            r = Place.Result()
-            r.code = M.MOTIONFAILED
-            return r
-        p = q.target_pose.position
-        return self._run(gh, Place.Result(), Place.Feedback, lambda fb: self.motions.place(
-            [p.x, p.y, p.z], q.yaw, rel, q.expected_width_mm or None, fb))
+    def _execute_place(self, goal_handle) -> Place.Result:
+        """Place 1차 안전 뼈대: 좌표 설정 전에는 어떤 명령도 보내지 않는다."""
+        result = Place.Result()
+        self._unknown_grip(result.grip_above_target)
+        try:
+            if goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                result.code = ResultCode.CANCELED
+                return result
+            self.motion.require_ready()
+            raise SafetyError(
+                "Place 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            )
+        except SafetyError as exc:
+            self.get_logger().warn(f"Place 실행 거부: {exc}")
+            goal_handle.abort()
+            result.code = ResultCode.MOTION_FAILED
+            return result
+        except GripperError as exc:
+            self.get_logger().error(f"Place 그리퍼 시간 초과/통신 실패: {exc}")
+            goal_handle.abort()
+            result.code = ResultCode.NODE_TIMEOUT
+            return result
+        finally:
+            with self._goal_lock:
+                self._goal_reserved = False
 
 
-def main():
-    rclpy.init()
-    node = KittingMotionNode()
-    ex = MultiThreadedExecutor(num_threads=6)
-    ex.add_node(node)
+def main(args=None) -> int:
+    rclpy.init(args=args)
+    node = MotionNode()
+    executor = MultiThreadedExecutor(num_threads=4)
+    executor.add_node(node)
     try:
-        ex.spin()
+        executor.spin()
+    except KeyboardInterrupt:
+        pass
     finally:
-        node.bridge.stop()
+        executor.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

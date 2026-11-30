@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<!-- 고정 웹캠 영상만 발행하고 이송 블록 판별은 M3 이후 구현한다 (D06). -->
+<package format="3">
+<name>kitting_webcam</name><version>0.1.0</version>
+<description>C922 고정 웹캠 영상 발행 패키지</description>
+<maintainer email="pbh3828@mju.ac.kr">박봉현</maintainer><license>TODO</license>
+<buildtool_depend>ament_python</buildtool_depend>
+
+<exec_depend>rclpy</exec_depend><exec_depend>sensor_msgs</exec_depend>
+<exec_depend>python3-opencv</exec_depend><exec_depend>python3-numpy</exec_depend>
+<exec_depend>launch</exec_depend><exec_depend>launch_ros</exec_depend>
+<exec_depend>web_video_server</exec_depend>
+
+<export><build_type>ament_python</build_type></export>
+</package>

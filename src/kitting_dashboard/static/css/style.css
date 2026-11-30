@@ -1,0 +1,335 @@
+/* 대화에서 마지막으로 합의한 화면 배치와 반투명 배경을 복원한다. */
+:root { font-family: Arial, "Malgun Gothic", sans-serif; color: #000; background: #17283c; --panel-color: rgba(245,248,252,.55); --gap: clamp(16px,1.40625vw,27px); }
+* { box-sizing: border-box; }
+body { margin: 0; padding: clamp(20px,3vh,36px) clamp(16px,1.71875vw,33px); min-height: 100vh; background: linear-gradient(rgba(10,24,42,.28),rgba(10,24,42,.42)), url('../assets/robot-background.png') center / cover fixed no-repeat; }
+.topbar { position: sticky; top: 0; z-index: 10; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 24px; min-height: 100px; padding: 14px clamp(20px,1.979vw,38px) 14px clamp(20px,2.344vw,45px); }
+.topbar,.panel,.log-panel,.manual-drive-panel,.record-panel { background: var(--panel-color); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); box-shadow: 0 8px 24px rgba(5,18,35,.12); }
+.navigation { justify-self: start; display: flex; gap: 6px; padding: 6px; border: 1px solid rgba(255,255,255,.55); border-radius: 16px; background: rgba(255,255,255,.28); box-shadow: inset 0 1px 0 rgba(255,255,255,.4); font-size: 17px; }
+.navigation a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 18px; border-radius: 11px; color: #253348; font-weight: 600; text-decoration: none; transition: background-color 160ms ease; }
+.navigation a:hover { background: rgba(255,255,255,.55); }
+.navigation a[aria-current="page"] { background: #26394f; color: #fff; box-shadow: 0 3px 8px rgba(15,30,48,.22); }
+.navigation a:focus-visible { outline: 3px solid #125dad; outline-offset: 2px; }
+.connections { display: flex; align-items: center; gap: clamp(18px,2.083vw,40px); list-style: none; padding: 0; margin: 0; }
+.connections li { display: flex; align-items: center; gap: 20px; white-space: nowrap; font-size: 20px; }
+.status-dot { width: 30px; height: 30px; border-radius: 50%; background: #00f52b; flex-shrink: 0; }
+/* 실제 정지 기능은 미연결 상태로 유지한다. */
+.estop { justify-self: end; width: 180px; height: 68px; border: 1px solid #ff8a8a; border-bottom: 5px solid #8f111b; border-radius: 13px; background: linear-gradient(160deg,#ff4b4b,#e32232 55%,#bf1225); color: #fff; font: inherit; font-size: 30px; font-weight: 700; letter-spacing: .02em; box-shadow: inset 0 1px 0 rgba(255,255,255,.35),0 6px 16px rgba(120,10,25,.28); text-shadow: 0 1px 2px rgba(90,0,0,.25); opacity: 1; cursor: not-allowed; }
+.dashboard { margin-top: clamp(20px,3vh,36px); }
+.panels { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--gap); }
+.panel { min-width: 0; min-height: clamp(280px,37.13vh,401px); padding: 42px 16px 24px; text-align: center; }
+h1,h2 { margin: 0; font-size: clamp(28px,2.083vw,40px); font-weight: 400; line-height: 1.4; }
+.camera-panel { display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.main-page,.camera-page { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+.main-page .dashboard,.camera-page .dashboard { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0,1fr) clamp(110px,16vh,180px); gap: 24px; }
+.main-page .panels { align-self: start; }
+/* 영상 네 영역의 높이를 줄이고 로그를 하단에 유지한다. */
+.camera-page .panels { grid-template-columns: repeat(4,minmax(0,1fr)); min-height: 0; height: min(100%,clamp(280px,44vh,560px)); align-self: start; }
+.camera-page .camera-panel { min-height: 0; }
+.camera-panel h1,.camera-panel h2 { font-size: clamp(22px,1.55vw,32px); }
+.camera-lower-panels { --manual-panel-height: clamp(110px,16vh,180px); display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap: var(--gap); min-height: 0; }
+.manual-drive-stack { --manual-stack-gap: var(--gap); display: grid; grid-template-rows: repeat(2,var(--manual-panel-height)); gap: var(--manual-stack-gap); min-width: 0; min-height: 0; transform: translateY(calc(-1 * (var(--manual-panel-height) + var(--manual-stack-gap)))); }
+.log-panel,.manual-drive-panel { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; margin: 0; padding: 20px; }
+.manual-drive-panel { height: var(--manual-panel-height); }
+.log-panel { width: calc((100% - var(--gap))*2/3); }
+.camera-lower-panels .log-panel { width: 100%; }
+.record-panel { min-height: 400px; padding: clamp(24px,2.2vw,42px); }
+.record-panel p { margin: 12px 0 28px; line-height: 1.6; }
+.record-table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th,td { padding: 20px 16px; border-bottom: 1px solid rgba(0,0,0,.18); }
+th { background: rgba(255,255,255,.3); white-space: nowrap; }
+.record-empty { padding: 80px 16px; text-align: center; color: #333; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* 작은 화면에서는 정보를 세로로 배치하고 스크롤을 허용한다. */
+@media(max-width:1100px) {
+.topbar { grid-template-columns: 1fr auto; gap: 12px; }
+.connections { grid-column: 1; grid-row: 2; gap: 16px; flex-wrap: wrap; }
+.connections li { font-size: 16px; gap: 8px; }
+.status-dot { width: 20px; height: 20px; }
+.estop { grid-column: 2; grid-row: 1/3; }
+.camera-page { height: auto; min-height: 100vh; }
+.camera-page .dashboard { grid-template-rows: auto 140px; }
+.camera-page .panels { grid-template-columns: repeat(2,minmax(0,1fr)); height: auto; }
+.camera-page .camera-panel { min-height: 240px; }
+}
+@media(max-width:700px),(max-height:600px) {
+.main-page,.camera-page { height: auto; min-height: 100vh; }
+.main-page .dashboard,.camera-page .dashboard { grid-template-rows: auto 140px; }
+}
+@media(max-width:700px) {
+.panels,.camera-page .panels { grid-template-columns: 1fr; }
+.panel { min-height: 240px; }
+.camera-page .dashboard { grid-template-rows: auto auto; }
+.camera-lower-panels { grid-template-columns: 1fr; grid-auto-rows: 140px; }
+.manual-drive-stack { transform: none; }
+.topbar { padding: 14px 16px; }
+.navigation { gap: 2px; padding: 4px; font-size: 14px; }
+.navigation a { padding: 8px; }
+.estop { width: 120px; height: 60px; font-size: 25px; }
+}
+@media(prefers-reduced-motion:reduce) { .navigation a { transition: none; } }
+
+@media(min-width:701px) and (max-height:799px) {
+.manual-drive-stack { --manual-stack-gap: 8px; }
+}
+
+/* 주문 세트: 기본 미선택, 라디오 그룹으로 하나만 선택한다. */
+.order-panel { padding: 22px clamp(18px,1.6vw,30px) 26px; text-align: left; }
+.order-panel > h1 { margin: 0; padding-bottom: 14px; border-bottom: 1px solid rgba(38,57,79,.18); color: #26394f; font-size: 22px; font-weight: 700; line-height: 1.4; letter-spacing: -.03em; }
+.set-selector { min-width: 0; margin: 20px 0 0; padding: 0; border: 0; text-align: left; }
+.set-selector legend { padding: 0; margin-bottom: 12px; color: #253348; font-size: 15px; font-weight: 600; }
+.set-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.set-option { position: relative; min-width: 0; cursor: pointer; }
+.set-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.set-card { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 78px; padding: 14px 10px; border: 2px solid #a6b1bf; border-radius: 11px; background: rgba(255,255,255,.88); color: #26394f; box-shadow: 0 3px 10px rgba(15,30,48,.08); }
+.set-card strong { font-size: 18px; }
+.set-card > span:last-child { font-size: 13px; }
+.set-check { position: absolute; top: 8px; right: 10px; visibility: hidden; font-size: 17px; font-weight: 700; }
+.set-option:hover .set-card { border-color: #26394f; }
+.set-option input:checked + .set-card { border-color: #26394f; background: #26394f; color: #fff; box-shadow: 0 5px 14px rgba(15,30,48,.22); }
+.set-option input:checked + .set-card .set-check { visibility: visible; }
+.set-option input:focus-visible + .set-card { outline: 3px solid #125dad; outline-offset: 4px; }
+.set-help { margin: 14px 0 0; color: #253348; font-size: 14px; line-height: 1.5; }
+
+/* 베이직 상품 구성은 주문 패널 안에서 스크롤한다. */
+.order-panel { min-height: 280px; max-height: max(280px,calc(100dvh - 440px)); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8290a2 transparent; }
+.basic-order[hidden],.premium-notice[hidden] { display: none; }
+.basic-order { margin-top: 14px; padding: 12px; border: 1px solid rgba(255,255,255,.7); border-radius: 14px; background: rgba(255,255,255,.85); color: #26394f; }
+.order-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.order-section-heading h2 { font-size: 15px; font-weight: 700; }
+.order-section-heading > span { padding: 4px 9px; border-radius: 20px; background: #e7edf4; font-size: 12px; font-weight: 700; }
+.order-description { margin: 5px 0 12px; font-size: 12px; color: #536174; line-height: 1.5; }
+.product-group { min-width: 0; padding: 0; margin: 0 0 12px; border: 0; }
+.product-group legend { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 0; font-size: 13px; }
+.product-group legend strong { padding: 4px 8px; background: #26394f; color: white; border-radius: 6px; font-size: 12px; }
+.product-slots { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.slots-6 { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.slots-1 { grid-template-columns: 1fr; }
+.product-slot { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 7px; border: 1px solid #d5dde6; border-radius: 9px; background: #f4f7fa; }
+.product-slot > span { font-size: 12px; font-weight: 600; color: #536174; }
+.product-slot select { width: 100%; min-width: 0; min-height: 32px; padding: 3px; border: 1px solid #b9c5d2; border-radius: 6px; background: white; color: #26394f; font: inherit; font-size: 13px; cursor: pointer; }
+.product-slot select:focus-visible { outline: 3px solid #125dad; outline-offset: 2px; }
+.order-selection-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid #d5dde6; padding-top: 10px; }
+.order-selection-footer output { font-size: 13px; font-weight: 700; }
+.order-selection-footer button { min-height: 36px; padding: 7px 12px; border: 1px solid #b9c5d2; border-radius: 8px; background: white; color: #26394f; cursor: pointer; }
+.order-demo-note { margin: 8px 0 0; color: #536174; font-size: 11px; line-height: 1.5; }
+.premium-notice { padding: 18px; border-radius: 12px; background: rgba(255,255,255,.85); font-size: 14px; color: #26394f; }
+@media(max-width:700px) { .order-panel { max-height: none; } }
+
+@media(min-width:701px) and (max-width:1400px), (max-width:400px) { .slots-6 { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+/* 상품별 수량을 합산해 베이직 구성을 선택한다. */
+.quantity-group { min-width: 0; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #d5dde6; border-radius: 10px; background: #f4f7fa; }
+.quantity-group legend { padding: 0 5px; color: #26394f; font-size: 14px; font-weight: 700; }
+.quantity-group legend span { margin-left: 5px; color: #536174; font-size: 12px; font-weight: 400; }
+.quantity-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
+.quantity-row label { color: #26394f; font-size: 13px; }
+.quantity-control { display: flex; align-items: center; flex-shrink: 0; border: 1px solid #b9c5d2; border-radius: 7px; background: white; overflow: hidden; }
+.quantity-control button { width: 30px; height: 30px; padding: 0; border: 0; background: #e7edf4; color: #26394f; font-size: 18px; cursor: pointer; }
+.quantity-control button:disabled { opacity: .35; cursor: default; }
+.quantity-control input { width: 42px; height: 30px; padding: 0 2px; border: 0; border-radius: 0; background: white; color: #26394f; font: inherit; font-size: 14px; font-weight: 600; text-align: center; appearance: textfield; -moz-appearance: textfield; }
+.quantity-control input::-webkit-inner-spin-button,.quantity-control input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.quantity-control:focus-within { outline: 2px solid #125dad; outline-offset: 2px; }
+.quantity-total { margin: 7px 0 0; padding-top: 7px; border-top: 1px solid #d5dde6; color: #536174; font-size: 11px; }
+.quantity-group.is-complete { border-color: #76a898; }
+.quantity-group.is-complete .quantity-total { color: #17644c; font-weight: 600; }
+
+.confirm-selection { display: block; width: 100%; min-height: 40px; margin-top: 12px; border: 0; border-radius: 9px; background: #26394f; color: white; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.confirm-selection:hover:not(:disabled) { background: #354f6c; }
+.confirm-selection:disabled { background: #dce2e9; color: #687789; cursor: not-allowed; }
+.confirm-selection:focus-visible { outline: 3px solid #125dad; outline-offset: 3px; }
+.selection-confirmation { margin: 10px 0 0; padding: 10px; border: 1px solid #76a898; border-radius: 8px; background: #eef8f2; color: #17644c; font-size: 12px; line-height: 1.6; }
+
+/* 작업현황: 서버 연결 전에는 대기 상태로 표시한다. */
+.task-panel { padding: 22px clamp(18px,1.6vw,30px) 20px; text-align: left; min-height: 280px; max-height: max(280px,calc(100dvh - 440px)); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8290a2 transparent; color: #26394f; }
+.task-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid rgba(38,57,79,.18); }
+.task-heading h2 { font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
+.task-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #c6d1dd; border-radius: 20px; background: #eef2f6; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.task-badge > span { width: 7px; height: 7px; border-radius: 50%; background: #7a8b9e; }
+.task-content { margin-top: 16px; padding: 16px; border: 1px solid rgba(255,255,255,.7); border-radius: 14px; background: rgba(255,255,255,.87); }
+.task-order-meta { display: flex; justify-content: space-between; gap: 10px; color: #536174; font-size: 12px; }
+.task-order-meta strong { margin-left: 5px; color: #26394f; }
+.task-current { margin: 16px 0; padding: 14px; border-left: 3px solid #8299b1; border-radius: 0 9px 9px 0; background: #eef3f8; }
+.task-eyebrow { color: #536174; font-size: 11px; font-weight: 600; }
+.task-current h3 { margin: 7px 0; font-size: clamp(17px,1.2vw,21px); line-height: 1.4; letter-spacing: -.03em; }
+.task-current p { margin: 0; color: #536174; font-size: 12px; line-height: 1.6; }
+.task-progress-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+.task-progress-heading > span { font-size: 16px; font-weight: 700; }
+.task-progress-heading small { font-size: 11px; font-weight: 400; color: #536174; }
+.task-progress-track { height: 9px; margin: 9px 0 14px; border-radius: 20px; background: #dfe6ee; overflow: hidden; }
+.task-progress-track > span { display: block; width: 0; height: 100%; background: #315e89; border-radius: inherit; }
+.task-items { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.task-items > div { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid #d5dde6; border-radius: 9px; background: #f7f9fc; }
+.task-items > div > span { font-size: 12px; color: #536174; }
+.task-items strong { font-size: 17px; }
+.task-items small { font-size: 11px; font-weight: 400; color: #536174; }
+.task-stages { display: flex; align-items: start; padding: 0; margin: 18px 0; list-style: none; }
+.task-stages li { position: relative; flex: 1; display: flex; align-items: center; flex-direction: column; gap: 6px; color: #536174; font-size: 11px; }
+.task-stages li:not(:last-child)::after { content: ''; position: absolute; top: 12px; left: calc(50% + 17px); width: calc(100% - 34px); height: 1px; background: #c4cfdb; }
+.task-stages li > span { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid #c4cfdb; border-radius: 50%; background: #eef2f6; font-size: 11px; }
+.task-elapsed { display: flex; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px solid #d5dde6; font-size: 12px; }
+.task-elapsed strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.task-demo-note { margin: 10px 0 0; font-size: 11px; color: #536174; }
+@media(max-width:700px) { .task-panel { max-height: none; } }
+
+.task-metrics { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap: 10px; padding-top: 12px; border-top: 1px solid #d5dde6; }
+.task-success,.task-metrics .task-elapsed { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 7px; padding: 11px; border: 1px solid #d5dde6; border-radius: 9px; background: #f4f7fa; }
+.task-success > span { color: #536174; font-size: 12px; }
+.task-success > strong { font-size: 23px; line-height: 1.2; color: #26394f; }
+.task-success small { margin-left: 3px; font-size: 13px; font-weight: 400; }
+.task-success p { margin: 0; font-size: 10px; color: #536174; line-height: 1.5; }
+.task-metrics .task-elapsed > span { color: #536174; }
+
+/* 세트 선택 여부와 관계없이 메인 화면 세 패널 높이를 맞춘다. */
+.main-page .panels > .panel { height: max(280px,calc(100dvh - 440px)); min-height: 0; max-height: none; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #8290a2 transparent; }
+@media(max-width:700px) { .main-page .panels > .panel { height: 420px; } }
+
+/* 여섯 공정 단계를 한 줄에 균등하게 표시한다. */
+.task-stages { gap: 0; }
+.task-stages li { min-width: 0; text-align: center; font-size: 10px; line-height: 1.5; word-break: keep-all; }
+.task-stages li > span { flex-shrink: 0; }
+
+/* 선반 재고: 비전 연결 전 미확인 수량은 0 대신 대시로 표시한다. */
+.inventory-panel { padding: 22px clamp(18px,1.6vw,30px) 20px; text-align: left; color: #26394f; }
+.inventory-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid rgba(38,57,79,.18); }
+.inventory-heading h2 { font-size: 22px; font-weight: 700; letter-spacing: -.03em; }
+.inventory-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #c6d1dd; border-radius: 20px; background: #eef2f6; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.inventory-badge > span { width: 7px; height: 7px; border-radius: 50%; background: #7a8b9e; }
+.inventory-content { margin-top: 16px; padding: 16px; border: 1px solid rgba(255,255,255,.7); border-radius: 14px; background: rgba(255,255,255,.87); }
+.inventory-intro h3 { margin: 0; font-size: 16px; }
+.inventory-intro p { margin: 6px 0 16px; font-size: 12px; color: #536174; line-height: 1.5; }
+.inventory-list { display: grid; gap: 10px; margin: 0; }
+.inventory-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 14px; border: 1px solid #d5dde6; border-radius: 10px; background: #f4f7fa; }
+.inventory-item dt { display: flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 700; }
+.inventory-code { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: #e1e9f2; color: #526b87; font-size: 12px; font-weight: 600; }
+.inventory-item small { display: block; margin-top: 5px; color: #536174; font-size: 11px; font-weight: 400; }
+.inventory-item dd { margin: 0; white-space: nowrap; font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.inventory-item dd > span { margin-left: 7px; color: #536174; font-size: 13px; font-weight: 400; }
+.inventory-updated { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid #d5dde6; color: #536174; font-size: 12px; }
+.inventory-updated strong { color: #26394f; font-weight: 600; }
+.inventory-note { margin: 10px 0 0; color: #536174; font-size: 11px; line-height: 1.6; }
+
+/* 각 분류 안에서 세 상품의 재고를 따로 표시한다. */
+.inventory-categories { display: grid; gap: 10px; }
+.inventory-category { padding: 11px 12px; border: 1px solid #d5dde6; border-radius: 10px; background: #f4f7fa; }
+.inventory-category h4 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 5px; padding-bottom: 7px; border-bottom: 1px solid #dce3eb; font-size: 14px; }
+.inventory-category h4 > span { color: #536174; font-size: 11px; font-weight: 400; }
+.inventory-category dl { margin: 0; }
+.inventory-product { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
+.inventory-product dt { color: #3d5066; font-size: 13px; }
+.inventory-product dd { margin: 0; color: #26394f; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.inventory-product dd > span { margin-left: 6px; color: #536174; font-size: 12px; font-weight: 400; }
+
+/* 재고 아홉 상품은 스크롤 없이 표시하고 내용 높이에 맞춰 패널을 확보한다. */
+.main-page .panels > .inventory-panel { height: auto; min-height: max(280px,calc(100dvh - 440px)); overflow: visible; }
+.inventory-panel .inventory-content { margin-top: 12px; padding: 12px; }
+.inventory-panel .inventory-intro h3 { font-size: 14px; }
+.inventory-panel .inventory-intro p { margin: 4px 0 10px; font-size: 11px; }
+.inventory-categories { gap: 8px; }
+.inventory-category { padding: 8px 10px; }
+.inventory-category h4 { margin-bottom: 6px; padding-bottom: 6px; font-size: 13px; }
+.inventory-category dl { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+.inventory-product { flex-direction: column; align-items: flex-start; gap: 4px; padding: 2px 0; min-width: 0; }
+.inventory-product dt { font-size: 11px; line-height: 1.4; word-break: keep-all; }
+.inventory-product dd { font-size: 21px; }
+.inventory-panel .inventory-updated { margin-top: 10px; padding-top: 9px; font-size: 11px; }
+.inventory-panel .inventory-note { margin-top: 7px; font-size: 10px; }
+
+/* 3D 표시 영역은 패널 크기에 맞추고 카메라/제어 상태와 구분한다. */
+.connections li[data-state] .status-dot { background: #8492a3; }
+.connections li[data-state="RECEIVING"] .status-dot { background: #1bb778; }
+.camera-page .robot-panel { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 14px; gap: 10px; overflow: hidden; }
+.robot-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.robot-panel-heading h2,.robot-info-panel h2 { font-size: 18px; font-weight: 700; color: #26394f; }
+.robot-panel-heading button { min-height: 30px; border: 1px solid #bdc9d6; border-radius: 6px; padding: 5px 8px; background: #f4f7fb; color: #26394f; cursor: pointer; font-size: 11px; }
+.robot-panel-heading button:focus-visible { outline: 3px solid #125dad; outline-offset: 2px; }
+.robot-viewport { position: relative; flex: 1; min-height: 150px; border-radius: 10px; overflow: hidden; background: #eaf0f6; }
+.robot-viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#robot-model-status { position: absolute; left: 8px; right: 8px; bottom: 7px; margin: 0; padding: 5px; border-radius: 5px; background: rgba(255,255,255,.85); color: #536174; font-size: 10px; pointer-events: none; }
+.robot-stream-status { flex-shrink: 0; margin: 0; color: #536174; font-size: 12px; line-height: 1.4; }
+.robot-stream-status[data-state="RECEIVING"] { color: #17644c; }
+.robot-stream-status[data-state="STALE"] { color: #85460c; }
+.camera-page .robot-info-panel { display: block; padding: 12px 14px; text-align: left; overflow: hidden; color: #26394f; }
+.robot-info-panel h2 { line-height: 1.2; }
+#robot-source { margin: 6px 0 3px; font-size: 11px; overflow-wrap: anywhere; }
+.robot-info-note { margin: 0 0 7px; font-size: 10px; color: #536174; line-height: 1.35; }
+.robot-joints { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin: 0; }
+.robot-joints > div { padding: 3px 6px; background: rgba(255,255,255,.8); border: 1px solid #d5dde6; border-radius: 7px; }
+.robot-joints dt { color: #536174; font-size: 9px; line-height: 1.1; }
+.robot-joints dd { margin: 2px 0 0; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.robot-age { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; font-size: 10px; }
+
+/* TCP 좌표는 통신 연결 전에도 레이아웃을 확인할 수 있도록 읽기 전용 카드로 표시한다. */
+.tcp-pose { margin-top: 8px; padding-top: 7px; border-top: 1px solid rgba(38,57,79,.18); }
+.tcp-pose h3 { margin: 0 0 6px; color: #26394f; font-size: 12px; font-weight: 700; }
+.tcp-pose-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }
+.tcp-pose-card { overflow: hidden; border: 1px solid #d5dde6; border-radius: 10px; background: rgba(255,255,255,.82); box-shadow: 0 2px 7px rgba(25,43,64,.05); }
+.tcp-pose-card h4 { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin: 0; padding: 4px 8px; border-bottom: 1px solid #e0e6ed; background: rgba(238,243,248,.72); color: #33465c; font-size: 11px; line-height: 1.2; }
+.tcp-pose-card h4 span { color: #718095; font-size: 9px; font-weight: 500; }
+.tcp-pose-values { margin: 0; padding: 2px 8px 3px; }
+.tcp-pose-values > div { display: grid; grid-template-columns: 22px minmax(0,1fr); align-items: baseline; gap: 5px; padding: 1px 0; }
+.tcp-pose-values dt { color: #68788b; font-size: 9px; font-weight: 600; line-height: 1.2; }
+.tcp-pose-values dd { margin: 0; color: #26394f; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; text-align: right; }
+.tcp-pose-updated { display: flex; justify-content: space-between; gap: 8px; margin-top: 5px; color: #536174; font-size: 9px; }
+.tcp-pose-updated strong { color: #26394f; font-weight: 600; }
+
+@media(max-width:1100px) {
+.camera-page .robot-info-panel { overflow: visible; }
+}
+
+/* 화면 높이가 충분하면 로봇 정보가 패널을 넉넉하게 채우도록 크기를 확장한다. */
+@media(min-width:1101px) and (min-height:800px) {
+.camera-page .robot-info-panel { padding: clamp(14px,1.5vh,18px); }
+.robot-info-panel h2 { font-size: clamp(18px,1.8vh,21px); }
+#robot-source { margin: clamp(7px,1vh,11px) 0 4px; font-size: 12px; }
+.robot-info-note { margin-bottom: clamp(8px,1vh,12px); font-size: 11px; line-height: 1.45; }
+.robot-joints { gap: clamp(5px,.65vh,8px); }
+.robot-joints > div { padding: clamp(5px,.65vh,8px) 8px; }
+.robot-joints dt { font-size: 10px; line-height: 1.2; }
+.robot-joints dd { margin-top: 4px; font-size: clamp(13px,1.4vh,16px); line-height: 1.2; }
+.robot-age { margin-top: clamp(8px,1vh,12px); font-size: 11px; }
+.tcp-pose { margin-top: clamp(10px,1.3vh,15px); padding-top: clamp(9px,1.1vh,13px); }
+.tcp-pose h3 { margin-bottom: clamp(7px,.9vh,10px); font-size: 14px; }
+.tcp-pose-grid { gap: clamp(7px,.8vh,10px); }
+.tcp-pose-card h4 { padding: clamp(6px,.75vh,9px) 10px; font-size: 12px; }
+.tcp-pose-card h4 span { font-size: 10px; }
+.tcp-pose-values { padding: clamp(4px,.5vh,6px) 10px; }
+.tcp-pose-values > div { padding: clamp(3px,.4vh,5px) 0; }
+.tcp-pose-values dt { font-size: 10px; }
+.tcp-pose-values dd { font-size: clamp(14px,1.4vh,16px); }
+.tcp-pose-updated { margin-top: clamp(7px,.8vh,10px); font-size: 10px; }
+}
+
+.robot-viewport svg { display: block; width: 100%; height: 100%; touch-action: none; }
+
+/* 연결 상태를 작은 점과 두 줄 배지로 묶어 메뉴 옆에서 빠르게 읽게 한다. */
+.connections { gap: 8px; }
+.connections li { display: grid; grid-template-columns: 9px auto; align-items: center; column-gap: 8px; row-gap: 3px; min-width: 92px; padding: 9px 13px; border: 1px solid rgba(255,255,255,.65); border-radius: 12px; background: rgba(247,250,253,.78); box-shadow: inset 0 1px 0 rgba(255,255,255,.75),0 2px 7px rgba(25,43,64,.06); color: #33465c; font-size: 13px; font-weight: 600; line-height: 1.25; }
+.connections .status-dot { grid-column: 1; grid-row: 1 / 3; width: 9px; height: 9px; background: #8492a3; box-shadow: 0 0 0 4px rgba(132,146,163,.1); }
+.connections li::after { content: '대기'; grid-column: 2; color: #64758a; font-size: 10px; font-weight: 400; letter-spacing: .02em; }
+.connections li[data-state="RECEIVING"] { border-color: rgba(92,164,132,.45); background: rgba(239,250,244,.9); }
+.connections li[data-state="RECEIVING"] .status-dot { background: #20996b; box-shadow: 0 0 0 4px rgba(32,153,107,.1); }
+.connections li[data-state="RECEIVING"]::after { content: '연결됨'; color: #237456; }
+.connections #joint-connection[data-state="RECEIVING"]::after { content: '데이터 수신 중'; }
+.connections li[data-state="STALE"] { border-color: rgba(188,142,73,.5); background: rgba(255,248,235,.9); }
+.connections li[data-state="STALE"] .status-dot { background: #b78232; box-shadow: 0 0 0 4px rgba(183,130,50,.1); }
+.connections li[data-state="STALE"]::after { content: '수신 지연'; color: #8c621f; }
+.connections li[data-state="UNAVAILABLE"]::after { content: '연결 끊김'; }
+@media(max-width:1100px) { .connections { gap: 6px; } .connections li { min-width: 85px; padding: 7px 10px; font-size: 12px; } }
+@media(max-width:700px) { .connections { gap: 6px; } .connections li { min-width: 78px; padding: 7px 8px; } }
+
+/* 영상 프레임은 박스 안에서 비율을 유지한다. 끊긴 영상은 대기 안내로 대체한다. */
+.camera-page .webcam-panel { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; padding: 14px; overflow: hidden; }
+.webcam-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.webcam-panel-heading h2 { font-size: 18px; font-weight: 700; color: #26394f; }
+.webcam-panel-heading > span { padding: 4px 7px; border: 1px solid #bdc9d6; border-radius: 6px; background: #f4f7fb; color: #536174; font-size: 11px; }
+.webcam-viewport { position: relative; flex: 1; min-height: 150px; border-radius: 10px; overflow: hidden; background: #eaf0f6; }
+.webcam-viewport img { display: block; width: 100%; height: 100%; position: absolute; inset: 0; object-fit: contain; background: #152436; }
+.webcam-viewport img[hidden],#webcam-placeholder[hidden] { display: none; }
+#webcam-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; min-height: 150px; padding: 15px; color: #536174; text-align: center; }
+#webcam-placeholder strong { font-size: 16px; color: #26394f; }
+#webcam-placeholder span { font-size: 11px; line-height: 1.6; }
+.webcam-stream-status { margin: 0; min-height: 17px; font-size: 11px; color: #536174; line-height: 1.5; }
+.webcam-stream-status[data-state="RECEIVING"] { color: #17644c; }
+.webcam-stream-status[data-state="STALE"] { color: #85460c; }
+.connections #webcam-connection[data-state="RECEIVING"]::after { content: '영상 수신 중'; }

@@ -1,0 +1,384 @@
+"""
+==============================================================================
+kitting.launch.py
+작업 흐름 노드(C)를 띄운다. mode:=fake 이면 가짜 노드도 함께 띄운다.
+mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손목 카메라 드라이버와 비전 노드, A).
+
+[인자]
+  mode               fake | real   (default: fake)
+                     fake: A·B·W 자리에 가짜 노드가 뜬다. 로봇과 카메라가 필요 없다.
+                     real: 작업 흐름 노드, 손목 카메라 드라이버와 비전 노드(A)가 뜬다.
+                           다른 실물 노드는 각 파트가 이 파일에 더한다.
+  scenario           가짜 시나리오 이름 (default: basic_ok)
+                     kitting_bringup/fake_scenarios/<이름>.yaml 을 읽는다
+  inject_case        주입할 예외 사례 (default: 없음). 예: K1, P5, T3, Q1 (D02 7절)
+                     D02에 번호가 없는 상황은 임시 이름을 쓴다 (kitting_fake/injector.py):
+                       DROP_GRASP, DROP_LYING, DROP_LOST, EXTRA_LYING, Q4_ON_BOX, K3_PLACE, CAL
+                     쉼표로 여러 개를 줄 수 있고 사례 뒤 @N 으로 시점을 따로 정한다.
+                       예: inject_case:="Q3,I1@10"
+  inject_at_attempt  대상 호출이 몇 번째 불릴 때 주입할지 (default: 1). @N 이 없는 사례에 쓴다
+  config_dir         설정 폴더 (default: 설치된 kitting_bringup/config)
+  camera             mode:=real 에서 손목 카메라 드라이버를 띄울지 (default: true)
+                     카메라 없이 로봇만 볼 때 false. mode:=fake 에서는 쓰지 않는다
+                     비전 노드(kitting_vision)는 이 값과 상관없이 뜬다 (영상이 없으면 206 으로 답함)
+  recorder           기록 노드 실행 여부 (default: true)
+  recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
+  webcam             mode:=real 에서 C922 고정 웹캠을 띄울지 (default: true)
+  video_server       MJPEG web_video_server 실행 여부 (default: true)
+  dashboard          웹 대시보드 서버 실행 여부 (default: true)
+
+[실행 조합 예]
+  # 로봇 없이 주문 흐름 확인
+  ros2 launch kitting_bringup kitting.launch.py mode:=fake
+  # 빈손(P5)을 첫 집기에서 일으킨다 → 자동 재시도
+  ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=P5
+  # 이송 중 낙하(T3) → 즉시 정지, 버튼 대기
+  ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=T3
+  # 실물: 손목 카메라 드라이버(vision.yaml 노출·게인·화이트밸런스)와 비전 노드를 띄운다
+  ros2 launch kitting_bringup kitting.launch.py mode:=real
+  # 실물인데 카메라 없이
+  ros2 launch kitting_bringup kitting.launch.py mode:=real camera:=false
+
+[띄우는 노드]
+  항상         kitting_task_manager (C)
+  mode:=fake   fake_vision, fake_webcam, fake_motion (kitting_fake, C)
+  mode:=real   realsense2_camera (손목 D435 드라이버, A, camera:=true 일 때)
+               vision.yaml camera.exposure·gain·white_balance 를 드라이버에 넘긴다 (README 7.2.5)
+               kitting_vision (비전 서비스 5개와 Hand-Eye 정적 TF, A, camera 값과 상관없이)
+               kitting_webcam (C922 고정 웹캠, webcam:=true 일 때)
+  항상         web_video_server (video_server:=true 일 때)
+               kitting_dashboard (dashboard:=true 일 때)
+
+[!] 같은 역할의 진짜 노드와 가짜 노드를 함께 띄우지 않는다. 같은 이름의 서비스와
+    액션을 제공하기 때문이다 (D06 9.3, CONVENTIONS 4절).
+[주의] 이 파일에는 파트 C의 노드만 있다. 다른 파트는 자기 패키지를 올릴 때 여기에 더한다.
+    A: realsense2_camera 와 kitting_vision 은 11-27 에 더했다 (mode:=real)
+    TODO(B): kitting_motion, ros2_cmd_server, move_group   (mode:=real)
+             motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
+    D: kitting_webcam (mode:=real), kitting_dashboard,
+       web_video_server (두 모드 공통) — 11-30 등록
+    대시보드가 없는 동안 관리자 버튼은 서비스로 누른다:
+      ros2 topic echo /task/prompt --once
+      ros2 service call /operator/command kitting_interfaces/srv/OperatorCommand \
+        "{prompt_id: '<위에서 본 값>', command: 'RETRY', area_clear_confirmed: true}"
+[근거] D05 7.3, D06 9절, FR-705, 카메라 드라이버: D08 3.1, D13 6.2, 매뉴얼 3.0~3.2
+==============================================================================
+"""
+
+import os
+import tempfile
+
+import yaml  # vision.yaml 을 읽는다 (launch 가 이미 쓰는 PyYAML)
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    LogInfo,
+    OpaqueFunction,
+)
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+from launch_ros.substitutions import FindPackageShare
+
+# ---------------- A: 손목 카메라 드라이버 인자 ----------------
+# 매뉴얼 3.0 에서 실물로 확인한 rs_launch.py 인자 그대로다 (11-26, realsense2_camera 4.59.2).
+# 셀마다 바뀌는 값이 아니라 여기 둔다. 셀마다 바뀌는 노출·게인·화이트밸런스는
+# vision.yaml 에서 읽는다 (_camera_driver).
+#   rgb_camera.color_profile   색 영상 1280x720, 15 fps (vision.yaml '제안 설정')
+#   depth_module.depth_profile 깊이 848x480, 15 fps (D435 깊이 권장 해상도)
+#   align_depth.enable         깊이를 색 영상에 맞춘 토픽(aligned_depth_to_color)을 낸다.
+#                              vision.yaml depth_topic 이 이 토픽이다
+#   enable_sync                색과 깊이 프레임의 시각을 맞춘다
+#   spatial·temporal_filter    깊이 잡음을 줄인다
+# [주의] 드라이버 이름은 rs_launch.py 기본(camera_namespace camera, camera_name camera)을 쓴다.
+#        그래서 토픽이 /camera/camera/... 이고 vision.yaml 토픽 이름과 같다.
+#        이름을 바꾸면 vision.yaml 토픽도 고친다.
+# [주의] 컬러 해상도를 바꾸면 camera_info 의 K 가 바뀐다. Hand-Eye(매뉴얼 4.2) 전에 정한다
+#        (README 7.2.5 주의 5).
+CAMERA_LAUNCH_ARGS = {
+    "rgb_camera.color_profile": "1280x720x15",
+    "depth_module.depth_profile": "848x480x15",
+    "align_depth.enable": "true",
+    "enable_sync": "true",
+    "spatial_filter.enable": "true",
+    "temporal_filter.enable": "true",
+}
+
+
+def _camera_driver(context, *args, **kwargs):
+    """
+    손목 카메라 드라이버(realsense2_camera)를 vision.yaml 의 값으로 띄운다.
+
+    [호출] mode:=real, camera:=true 일 때 launch 가 노드를 띄우기 직전에 부른다 (OpaqueFunction).
+    [순서] 1) config_dir/vision.yaml 의 camera.exposure·gain·white_balance 를 읽는다
+           2) 드라이버 매개변수 이름으로 바꿔 임시 yaml 에 쓴다 (예: /tmp/kitting_camera_xxxx.yaml)
+           3) rs_launch.py 를 CAMERA_LAUNCH_ARGS 와 config_file:=<임시 yaml> 로 띄운다.
+              rs_launch.py 는 config_file 의 '매개변수 이름: 값' 을 드라이버 노드에 그대로 넘긴다
+    [주의] 값이 null 이면 그 항목은 넘기지 않고 자동으로 둔 채 경고만 낸다 (D13 6.2 를 하기 전).
+           gain 은 노출을 고정할 때만 넘긴다 (자동 노출이면 드라이버가 게인도 정한다).
+    [주의] 드라이버는 뜰 때 한 번 값을 받는다. vision.yaml 을 고쳤으면 launch 를 다시 띄운다
+           (colcon build 도 다시. --symlink-install 이면 바로 반영).
+    [!] rgb_camera.white_balance 는 실수형만 받는다. 5200 을 넘기면 expected [double] got [integer]
+        오류가 나므로 float() 로 바꿔 넘긴다.
+    [!] OpaqueFunction 안에서는 인자 값을 .perform(context) 로 문자열로 꺼낼 수 있다.
+        그래서 config_dir 을 실행할 때 정해진 폴더로 읽을 수 있다.
+    """
+    config_dir = os.path.expanduser(LaunchConfiguration("config_dir").perform(context))
+    vision_path = os.path.join(config_dir, "vision.yaml")
+    with open(vision_path, encoding="utf-8") as f:
+        camera = (yaml.safe_load(f) or {}).get("camera") or {}
+
+    # 드라이버 매개변수 이름 (README 7.2.5 의 ros2 param set 다섯 줄과 같다, 11-26 확인)
+    driver_params = {}
+    warnings = []
+    exposure = camera.get("exposure")
+    gain = camera.get("gain")
+    if exposure is None:
+        warnings.append("vision.yaml camera.exposure 가 null 이라 자동 노출로 둡니다 (D13 6.2)")
+    else:
+        driver_params["rgb_camera.enable_auto_exposure"] = False
+        driver_params["rgb_camera.exposure"] = int(exposure)
+        if gain is not None:
+            driver_params["rgb_camera.gain"] = int(gain)
+    white_balance = camera.get("white_balance")
+    if white_balance is None:
+        warnings.append(
+            "vision.yaml camera.white_balance 가 null 이라 자동 화이트밸런스로 둡니다 (D13 6.2)"
+        )
+    else:
+        driver_params["rgb_camera.enable_auto_white_balance"] = False
+        driver_params["rgb_camera.white_balance"] = float(white_balance)
+
+    # rs_launch.py 는 config_file 이 "''" 이면 파일을 읽지 않는다
+    config_file = "''"
+    if driver_params:
+        fd, config_file = tempfile.mkstemp(prefix="kitting_camera_", suffix=".yaml")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            yaml.safe_dump(driver_params, f, sort_keys=False)
+
+    summary = ", ".join(f"{k} {v}" for k, v in driver_params.items()) or "없음 (모두 자동)"
+    actions = [
+        LogInfo(
+            msg=f"[VISION] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: {summary}"
+        )
+    ]
+    actions += [LogInfo(msg=f"[VISION][경고] {w}") for w in warnings]
+    actions.append(
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                PathJoinSubstitution(
+                    [FindPackageShare("realsense2_camera"), "launch", "rs_launch.py"]
+                )
+            ),
+            launch_arguments={**CAMERA_LAUNCH_ARGS, "config_file": config_file}.items(),
+        )
+    )
+    return actions
+
+
+def generate_launch_description() -> LaunchDescription:
+    """[호출] ros2 launch 가 이 함수를 불러 띄울 것의 목록을 받는다."""
+    # LaunchConfiguration: 실행할 때 넘긴 인자 값을 나중에 꺼내 쓰는 자리 표시다.
+    mode = LaunchConfiguration("mode")
+    scenario = LaunchConfiguration("scenario")
+    inject_case = LaunchConfiguration("inject_case")
+    inject_at_attempt = LaunchConfiguration("inject_at_attempt")
+    config_dir = LaunchConfiguration("config_dir")
+    recorder = LaunchConfiguration("recorder")
+    recorder_data_dir = LaunchConfiguration("recorder_data_dir")
+    camera = LaunchConfiguration("camera")
+    webcam = LaunchConfiguration("webcam")
+    video_server = LaunchConfiguration("video_server")
+    dashboard = LaunchConfiguration("dashboard")
+
+    bringup_share = FindPackageShare("kitting_bringup")
+
+    # ---------------- 인자 선언 ----------------
+    arguments = [
+        DeclareLaunchArgument(
+            "mode",
+            default_value="fake",
+            choices=["fake", "real"],
+            description="fake: 가짜 노드로 로봇 없이 실행 / real: 실물",
+        ),
+        DeclareLaunchArgument(
+            "scenario",
+            default_value="basic_ok",
+            description="가짜 시나리오 이름 (fake_scenarios/<이름>.yaml)",
+        ),
+        DeclareLaunchArgument(
+            "inject_case",
+            default_value="",
+            description="주입할 예외 사례 (비우면 주입 없음). 예: P5, T3, Q1",
+        ),
+        DeclareLaunchArgument(
+            "inject_at_attempt",
+            default_value="1",
+            description="대상 호출이 몇 번째 불릴 때 주입할지",
+        ),
+        DeclareLaunchArgument(
+            "config_dir",
+            default_value=PathJoinSubstitution([bringup_share, "config"]),
+            description="products·boxes·cell·task·vision.yaml 등 설정 yaml 이 있는 폴더",
+        ),
+        DeclareLaunchArgument(
+            "camera",
+            default_value="true",
+            choices=["true", "false"],
+            description="mode:=real 에서 손목 카메라 드라이버(realsense2_camera)를 띄울지",
+        ),
+        DeclareLaunchArgument(
+            "recorder",
+            default_value="true",
+            choices=["true", "false"],
+            description="kitting_recorder 실행 여부",
+        ),
+        DeclareLaunchArgument(
+            "recorder_data_dir",
+            default_value="~/kitting_data",
+            description="SQLite·보고서·영상 저장 루트",
+        ),
+        DeclareLaunchArgument(
+            "webcam",
+            default_value="true",
+            choices=["true", "false"],
+            description="mode:=real 에서 C922 고정 웹캠(kitting_webcam)을 띄울지",
+        ),
+        DeclareLaunchArgument(
+            "video_server",
+            default_value="true",
+            choices=["true", "false"],
+            description="MJPEG web_video_server 실행 여부",
+        ),
+        DeclareLaunchArgument(
+            "dashboard",
+            default_value="true",
+            choices=["true", "false"],
+            description="kitting_dashboard 웹 서버 실행 여부",
+        ),
+    ]
+
+    # ---------------- 띄우는 조건 ----------------
+    # PythonExpression: 문자열을 이어 붙여 파이썬 식으로 계산한다. 예: 'fake' == 'fake' → True
+    is_fake = IfCondition(PythonExpression(["'", mode, "' == 'fake'"]))
+    is_real = IfCondition(PythonExpression(["'", mode, "' == 'real'"]))
+    # mode:=real 이고 camera:=true 일 때만 카메라 드라이버를 띄운다
+    is_real_camera = IfCondition(
+        PythonExpression(["'", mode, "' == 'real' and '", camera, "' == 'true'"])
+    )
+    # C922 고정 웹캠은 실물 모드에서 webcam:=true 일 때만 띄운다.
+    is_real_webcam = IfCondition(
+        PythonExpression(["'", mode, "' == 'real' and '", webcam, "' == 'true'"])
+    )
+
+    # ---------------- 공통 파라미터 ----------------
+    # 모든 노드가 같은 설정 폴더를 읽는다. value_type=str: 값을 항상 문자열로 넘긴다.
+    params = [{"config_dir": ParameterValue(config_dir, value_type=str)}]
+    # 가짜 노드가 똑같이 받는 파라미터 (kitting_fake/node_base.py)
+    fake_params = [
+        {
+            **params[0],  # **: 사전의 내용을 여기에 펼쳐 넣는다
+            # 리스트로 넘기면 차례로 이어 붙인다: <share>/fake_scenarios/<scenario>.yaml
+            "scenario_file": ParameterValue(
+                [bringup_share, "/fake_scenarios/", scenario, ".yaml"], value_type=str
+            ),
+            "inject_case": ParameterValue(inject_case, value_type=str),
+            "inject_at_attempt": ParameterValue(inject_at_attempt, value_type=int),
+        }
+    ]
+
+    def fake_node(executable: str) -> Node:
+        """가짜 노드 하나를 띄우는 줄을 만든다 (mode:=fake 일 때만)."""
+        return Node(
+            package="kitting_fake",
+            executable=executable,
+            output="screen",
+            parameters=fake_params,
+            condition=is_fake,
+        )
+
+    return LaunchDescription(
+        [
+            *arguments,  # *: 리스트의 내용을 여기에 펼쳐 넣는다
+            # ---------------- C: 작업 흐름 (항상 띄움) ----------------
+            Node(
+                package="kitting_task_manager",
+                executable="task_manager",
+                output="screen",
+                parameters=params,
+            ),
+            # ---------------- D: 작업 기록 (두 모드 공통) ----------------
+            Node(
+                package="kitting_recorder",
+                executable="recorder",
+                output="screen",
+                parameters=[
+                    {
+                        "data_dir": ParameterValue(
+                            recorder_data_dir, value_type=str
+                        )
+                    }
+                ],
+                condition=IfCondition(recorder),
+            ),
+            # ---------------- D·W: 화면과 고정 웹캠 ----------------
+            # 대시보드는 두 모드에서 공통으로 실행한다. dashboard.launch.py가
+            # FastAPI 서버와 ROS 관절 상태 브리지를 한 프로세스로 띄운다.
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    PathJoinSubstitution(
+                        [FindPackageShare("kitting_dashboard"), "launch", "dashboard.launch.py"]
+                    )
+                ),
+                condition=IfCondition(dashboard),
+            ),
+            # 영상 서버도 공통으로 하나만 띄운다. webcam.launch.py에서는 영상 서버를
+            # 끄므로 mode:=real에서도 포트 8080을 두 프로세스가 차지하지 않는다.
+            Node(
+                package="web_video_server",
+                executable="web_video_server",
+                name="web_video_server",
+                output="screen",
+                parameters=[PathJoinSubstitution([config_dir, "webcam.yaml"])],
+                condition=IfCondition(video_server),
+            ),
+            # ---------------- 가짜 노드 (mode:=fake) ----------------
+            fake_node("fake_vision"),  # A를 대신한다
+            fake_node("fake_webcam"),  # W를 대신한다
+            fake_node("fake_motion"),  # B를 대신한다
+            # ---------------- 실물 노드 (mode:=real) ----------------
+            # A: 손목 카메라 드라이버. vision.yaml 값을 읽어야 해서 OpaqueFunction 으로 띄운다
+            OpaqueFunction(function=_camera_driver, condition=is_real_camera),
+            # A: 비전 노드. /vision/* 서비스 5개와 Hand-Eye 정적 TF (D07 6.1, D08 2절).
+            #    fake_vision 과 서비스 이름이 같으므로 mode:=real 일 때만 띄운다 (D06 9.3)
+            Node(
+                package="kitting_vision",
+                executable="vision",
+                output="screen",
+                parameters=params,
+                condition=is_real,
+            ),
+            # W·D: C922 고정 웹캠. 자체 launch의 web_video_server는 끄고 위의 공통
+            # 서버 하나를 사용한다.
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    PathJoinSubstitution(
+                        [FindPackageShare("kitting_webcam"), "launch", "webcam.launch.py"]
+                    )
+                ),
+                launch_arguments={
+                    "config": PathJoinSubstitution([config_dir, "webcam.yaml"]),
+                    "start_video_server": "false",
+                }.items(),
+                condition=is_real_webcam,
+            ),
+            LogInfo(
+                condition=is_real,
+                msg="mode:=real — A(손목 카메라·비전), W(C922), D(대시보드·영상 서버)를 "
+                "실행합니다. B(kitting_motion)는 아직 별도 실행입니다.",
+            ),
+        ]
+    )

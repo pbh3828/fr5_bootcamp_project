@@ -18,3 +18,7 @@ __pycache__/
 .idea/
 *.log
 .DS_Store
+
+# 대시보드 로컬 런타임 및 프런트엔드 빌드 의존성을 제외한다.
+.venv-dashboard*/
+node_modules/

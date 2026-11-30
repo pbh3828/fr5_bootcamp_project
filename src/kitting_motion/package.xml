@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <!--
   kitting_motion ROS 2 Python 패키지 정보다.
-  현재 코드는 Command Server 연결, 상태 브리지, 교시점 이동 및 점검 도구를 제공한다.
+  현재 코드는 Command Server 연결, 상태 브리지와 안전한 모션 기반을 제공한다.
 -->
 <package format="3">
   <name>kitting_motion</name>
@@ -15,21 +15,21 @@
 
   <!-- ROS 2 노드와 상태 토픽 -->
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>kitting_interfaces</exec_depend>
+  <!-- wrist3_link -> flange -> tcp 정적 TF -->
+  <exec_depend>tf2_ros_py</exec_depend>
+  <!-- reach.py 의 /compute_ik 서비스 타입. move_group은 별도로 실행한다. -->
+  <exec_depend>moveit_msgs</exec_depend>
 
   <!-- FAIRINO Command Server 서비스와 상태 메시지 -->
   <exec_depend>fairino_msgs</exec_depend>
 
-  <!-- 설정·교정 계산 및 임시 관절 모니터 -->
+  <!-- 설정 파일 읽기 -->
   <exec_depend>python3-yaml</exec_depend>
-  <exec_depend>python3-numpy</exec_depend>
-  <exec_depend>python3-pyqt5</exec_depend>
-
-  <!-- 설치된 launch 파일 실행 -->
-  <exec_depend>launch</exec_depend>
-
-  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_python</build_type>

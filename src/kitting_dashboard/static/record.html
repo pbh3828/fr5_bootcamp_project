@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MakingRobot | Record</title>
+<link rel="stylesheet" href="./css/style.css">
+</head>
+<body class="record-page">
+<!-- 서버와 관절 수신 상태를 표시한다. 영상과 정지 명령은 미연결이다. -->
+<header class="topbar">
+<nav class="navigation" aria-label="화면 이동"><a href="./index.html">main</a><a href="./camera.html">camera</a><a href="./record.html" aria-current="page">record</a></nav>
+<ul class="connections" aria-label="서버 및 관절 수신 상태">
+<li id="server-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">서버</span></li><li id="joint-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">관절 대기</span></li><li data-state="WAITING"><span class="status-dot"></span>리얼센스</li><li id="webcam-connection" data-state="WAITING"><span class="status-dot"></span>cctv</li>
+</ul>
+<button class="estop" type="button" disabled title="화면 시안: 정지 명령 미연결">E-stop</button>
+</header>
+<!-- 서버 연결 전에는 배치와 페이지 이동만 제공한다. -->
+<main class="dashboard" aria-label="Record 대시보드"><section class="record-panel"><h1>기록</h1><p>주문별 작업 결과와 소요 시간을 확인합니다.</p><div class="record-table-wrap"><table><caption class="sr-only">주문 작업 기록</caption><thead><tr><th>시각</th><th>주문 번호</th><th>세트</th><th>결과</th><th>소요 시간</th></tr></thead><tbody><tr><td colspan="5" class="record-empty">아직 기록이 없습니다.</td></tr></tbody></table></div></section></main>
+<script src="./js/connection_status.js" defer></script>
+</body>
+</html>

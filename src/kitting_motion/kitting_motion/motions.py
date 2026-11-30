@@ -1,254 +1,210 @@
-"""motions.py - GoPose / Pick / Place 이동 순서 (D09 5). ROS 에 의존하지 않는다.
+"""cell.yaml의 교시 자세를 안전 검사 후 실행하는 모션 계층이다.
 
-로봇과 그리퍼는 포트(Protocol)로 주입받는다. node.py 가 실제 어댑터를 만들어 넣는다.
-각 함수는 MotionResult(code, grip, stage) 를 돌려주고, 단계마다 feedback(stage, progress) 를 부른다.
+이 파일에는 로봇 좌표를 직접 적지 않는다. 이름 붙은 관절 자세와 관절
+한계는 ``kitting_bringup/config/cell.yaml``을 읽은 ``node.py``가 전달한다.
 
-높이 규칙 (cell.yaml 기준으로 고침):
-- safe_height_m : base_link 기준 '절대 높이'(m). 이 높이 위에서만 옆으로 움직인다. None 이면 208.
-- approach_m    : 목표 바로 위 접근 높이 (목표 z 에 더한다)
-- slow_zone_m   : 이 높이부터는 느린 속도로 내려감 (Place)
-grip_depth_m, release_above_m 는 기본값을 두지 않았다. 잘못 넣으면 블록을 떨어뜨리거나 누르므로 호출하는 쪽이 정한다.
-
-이동 명령(move_j, move_l)이 False 를 돌려주면 거부된 것으로 보고 208 로 끝낸다.
-(None 을 돌려주는 가짜 로봇은 성공으로 본다.)
+``node.py``의 GoPose 액션이 ``move_named()``을 호출한다. 필수 설정이 비어 있으면
+dry-run 여부와 관계없이 이동을 거부한다.
 """
-import math
-import threading
+
+import time
 from dataclasses import dataclass
-from typing import Callable, Optional, Protocol, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-import numpy as np
-from scipy.spatial.transform import Rotation as R
-
-# 결과 코드 (설계서 D06/D07 값). kitting_interfaces 의 ResultCode 와 대조할 것.
-OK = 0
-EMPTYGRASP = 103
-GRASPWIDTHABNORMAL = 104
-PROTECTIVESTOP = 202
-DROPPEDUNKNOWN = 203
-NODETIMEOUT = 206
-ROBOTFAULT = 207
-MOTIONFAILED = 208
-CANCELED = 209
-SOFTESTOP = 210
-
-HOLDING, EMPTY, ABNORMAL, UNKNOWN = "HOLDING", "EMPTY", "ABNORMAL", "UNKNOWN"
+from .robot_io import CommandError, PointBank, build_movej_point, build_stop
 
 
-@dataclass
-class GripInfo:
-    state: str = UNKNOWN
-    width_mm: Optional[float] = None
-    verified: bool = False
+class SafetyError(CommandError):
+    """설정 또는 안전 검사 실패로 이동을 시작할 수 없는 경우다."""
 
 
-@dataclass
-class MotionResult:
-    code: int
-    grip: Optional[GripInfo] = None
-    stage: str = ""
-
-
-class RobotPort(Protocol):
-    def move_j(self, joints_deg: Sequence[float], v: float) -> Optional[bool]: ...
-    def move_l(self, pos_m: Sequence[float], quat_xyzw: Sequence[float], v: float) -> Optional[bool]: ...
-    def wait_done(self, timeout_s: float) -> bool: ...
-    def tcp(self) -> Tuple[np.ndarray, np.ndarray]: ...      # (pos_m, quat_xyzw)
-    def status(self) -> dict: ...                            # connected, estop, softestop, fault, protective
-    def stop(self) -> None: ...
-
-
-class GripPort(Protocol):
-    def open(self) -> bool: ...
-    def close(self) -> bool: ...
-    def state(self) -> GripInfo: ...
+class MotionInterrupted(CommandError):
+    """취소·E-Stop·로봇 오류 때문에 진행 중인 이동을 중단한 경우다."""
 
 
 @dataclass(frozen=True)
-class MotionConfig:
-    safe_height_m: Optional[float] = None     # base_link 절대 높이. None 이면 이동 액션은 208
-    approach_m: float = 0.060
-    slow_zone_m: float = 0.015
-    v_movej: float = 30.0
-    v_movel_fast: float = 20.0
-    v_movel_slow: float = 5.0
-    move_timeout_s: float = 30.0
-    expected_width_mm: float = 25.0
-    width_tol_mm: float = 3.0
-    empty_below_mm: float = 5.0
-    poses_deg: Optional[dict] = None
+class TaughtPoint:
+    """cell.yaml ``poses_deg``에 기록된 이름 붙은 관절 자세다."""
+
+    name: str
+    joints_deg: Tuple[float, float, float, float, float, float]
 
 
-def tcp_quat(yaw_rad: float) -> np.ndarray:
-    return (R.from_euler("z", yaw_rad) * R.from_euler("x", math.pi)).as_quat()
+@dataclass(frozen=True)
+class MotionLimits:
+    """cell.yaml에서 읽은 관절 이동 안전 한계다."""
+
+    max_speed_pct: float
+    arrive_tol_deg: float
+    joint_min: Tuple[float, ...]
+    joint_max: Tuple[float, ...]
 
 
-def classify_grip(info: GripInfo, expected_mm: float, tol_mm: float, empty_below_mm: float) -> str:
-    """verified 가 false 면 판정하지 않고 UNKNOWN (D09 6.1)."""
-    if not info.verified or info.width_mm is None:
-        return UNKNOWN
-    if info.width_mm < empty_below_mm:
-        return EMPTY
-    if abs(info.width_mm - expected_mm) <= tol_mm:
-        return HOLDING
-    return ABNORMAL
+class Motion:
+    """Command Server에 이동 명령을 보내는 유일한 모션 계층이다."""
 
+    def __init__(
+        self,
+        io,
+        *,
+        points: Mapping[str, TaughtPoint],
+        limits: Optional[MotionLimits],
+        blocked_reasons: Sequence[str] = (),
+        default_speed_pct: float,
+        bank: Optional[PointBank] = None,
+        tool: int = 0,
+        user: int = 0,
+        dry_run: bool = True,
+        sleep=time.sleep,
+        log=print,
+    ):
+        self._io = io
+        self._bank = bank or PointBank(io)
+        self._points: Dict[str, TaughtPoint] = dict(points)
+        self.limits = limits
+        self.blocked_reasons = tuple(str(reason) for reason in blocked_reasons)
+        self.default_speed_pct = float(default_speed_pct)
+        self._tool = tool
+        self._user = user
+        self.dry_run = dry_run
+        self._sleep = sleep
+        self._log = log
 
-class _Abort(Exception):
-    def __init__(self, code: int, stage: str):
-        self.code, self.stage = code, stage
+    @property
+    def ready(self) -> bool:
+        """실제 이동에 필요한 공통 설정이 모두 준비됐는지 알려준다."""
+        return self.limits is not None and not self.blocked_reasons
 
+    @property
+    def configured_pose_names(self) -> Tuple[str, ...]:
+        """cell.yaml에서 null이 아닌 교시 자세 이름을 반환한다."""
+        return tuple(sorted(self._points))
 
-class Motions:
-    def __init__(self, robot: RobotPort, grip: GripPort, cfg: MotionConfig,
-                 cancel: Optional[threading.Event] = None):
-        self.r = robot
-        self.g = grip
-        self.cfg = cfg
-        self.cancel = cancel or threading.Event()
+    def require_ready(self) -> None:
+        """필수 설정이 비어 있으면 이동 전에 명확한 오류를 낸다."""
+        reasons = list(self.blocked_reasons)
+        if self.limits is None and "robot.joint_limits_deg" not in reasons:
+            reasons.append("robot.joint_limits_deg")
+        if reasons:
+            raise SafetyError("이동 설정 미완료: " + ", ".join(reasons))
 
-    # ---- 공통 ----
-    def _check(self, stage: str) -> None:
-        if self.cancel.is_set():
-            self.r.stop()
-            raise _Abort(CANCELED, stage)
-        st = self.r.status()
-        if not st.get("connected", True):
-            raise _Abort(NODETIMEOUT, stage)
-        if st.get("softestop") or st.get("estop"):
-            raise _Abort(SOFTESTOP, stage)
-        if st.get("protective"):
-            raise _Abort(PROTECTIVESTOP, stage)
-        if st.get("fault"):
-            raise _Abort(ROBOTFAULT, stage)
-
-    def _wait(self, stage: str) -> None:
-        ok = self.r.wait_done(self.cfg.move_timeout_s)
-        self._check(stage)
-        if not ok:
-            raise _Abort(MOTIONFAILED, stage)
-
-    def _safe_z(self) -> float:
-        if self.cfg.safe_height_m is None:
-            raise _Abort(MOTIONFAILED, "no_safe_height")
-        return float(self.cfg.safe_height_m)
-
-    def _tcp(self, stage: str):
+    def point(self, name: str) -> TaughtPoint:
+        """교시 자세를 찾고 null 또는 없는 이름은 요청 단계에서 거부한다."""
+        self.require_ready()
         try:
-            return self.r.tcp()
-        except RuntimeError:
-            raise _Abort(NODETIMEOUT, stage)
+            return self._points[name]
+        except KeyError as exc:
+            raise SafetyError(
+                f"cell.yaml poses_deg.{name}이 없거나 null입니다"
+            ) from exc
 
-    def _move_l(self, stage: str, pos, quat, v: float) -> None:
-        self._check(stage)
-        if self.r.move_l([float(x) for x in pos], [float(q) for q in quat], v) is False:
-            raise _Abort(MOTIONFAILED, stage)
-        self._wait(stage)
+    def check_target(
+        self,
+        point: TaughtPoint,
+        current_deg: Sequence[float],
+        speed_pct: float,
+    ) -> float:
+        """목표와 현재 관절값을 검사하고 가장 큰 이동각을 반환한다."""
+        self.require_ready()
+        if len(current_deg) != 6:
+            raise SafetyError("현재 관절값은 6개여야 합니다")
 
-    def _line(self, stage: str, pos, yaw, v: float) -> None:
-        self._move_l(stage, pos, tcp_quat(yaw).tolist(), v)
+        limits = self.limits
+        assert limits is not None
+        if not (0.0 < speed_pct <= limits.max_speed_pct):
+            raise SafetyError(
+                f"속도 {speed_pct}%는 허용 범위 (0, {limits.max_speed_pct}] 밖입니다"
+            )
 
-    def _rise(self, stage: str, v: float) -> None:
-        """현재 x,y 에서 수직으로 safe_height_m(절대 높이)까지 올라간다. 이미 높으면 그대로."""
-        pos, quat = self._tcp(stage)
-        z = max(float(pos[2]), self._safe_z())
-        if z - float(pos[2]) > 1e-4:
-            self._move_l(stage, (pos[0], pos[1], z), list(quat), v)
+        for index in range(6):
+            lo = limits.joint_min[index]
+            hi = limits.joint_max[index]
+            current = float(current_deg[index])
+            target = point.joints_deg[index]
+            if not lo <= current <= hi:
+                raise SafetyError(
+                    f"현재 J{index + 1}={current:.2f}°가 허용 범위 밖입니다 "
+                    f"({lo:.1f}~{hi:.1f})"
+                )
+            if not lo <= target <= hi:
+                raise SafetyError(
+                    f"{point.name}의 J{index + 1}={target:.2f}°가 허용 범위 밖입니다 "
+                    f"({lo:.1f}~{hi:.1f})"
+                )
 
-    def _grip_cmd(self, stage: str, fn) -> None:
-        self._check(stage)
-        if not fn():
-            raise _Abort(NODETIMEOUT, stage)
+        return max(
+            abs(target - float(current))
+            for target, current in zip(point.joints_deg, current_deg)
+        )
 
-    @staticmethod
-    def _fb(cb, stage: str, p: float) -> None:
-        if cb:
-            cb(stage, p)
+    def move_named(
+        self,
+        name: str,
+        speed_pct: Optional[float] = None,
+        timeout_s: float = 60.0,
+        stop_requested: Optional[Callable[[], bool]] = None,
+    ) -> List[float]:
+        """cell.yaml의 이름 붙은 자세로 이동한다."""
+        point = self.point(name)
+        speed = self.default_speed_pct if speed_pct is None else float(speed_pct)
+        current = self._io.get_joints_deg()
+        step = self.check_target(point, current, speed)
+        self._log(
+            f"[계획] {point.name}: 최대 관절 이동 {step:.2f}°, 속도 {speed}%"
+        )
+        if self.dry_run:
+            self._log("[dry-run] 이동 명령을 보내지 않았습니다")
+            return list(current)
 
-    # ---- GoPose ----
-    def go_pose(self, name: str, feedback: Optional[Callable] = None) -> MotionResult:
-        stage = "moving"
-        c = self.cfg
+        reference = self._bank.store_joint(point.name, point.joints_deg)
+        self._io.call_ok(build_movej_point(reference, speed, self._tool, self._user))
         try:
-            self._fb(feedback, stage, 0.0)
-            if name == "SAFELIFT":
-                self._rise(stage, c.v_movel_slow)
-            else:
-                joints = (c.poses_deg or {}).get(name)
-                if joints is None or len(joints) != 6 or any(j is None for j in joints):
-                    return MotionResult(MOTIONFAILED, None, "unknown_pose")  # null/없음: 208 (D09 9)
-                self._rise(stage, c.v_movel_slow)                            # 먼저 올린 뒤 관절 이동
-                self._check(stage)
-                if self.r.move_j([float(j) for j in joints], c.v_movej) is False:
-                    raise _Abort(MOTIONFAILED, stage)
-                self._wait(stage)
-            self._fb(feedback, stage, 1.0)
-            return MotionResult(OK, None, stage)
-        except _Abort as a:
-            return MotionResult(a.code, None, a.stage)
+            self._wait_motion_done(timeout_s, stop_requested)
+        except BaseException:
+            self.stop()
+            raise
 
-    # ---- Pick ----
-    def pick(self, top_m: Sequence[float], yaw_rad: float, grip_depth_m: float,
-             expected_width_mm: Optional[float] = None,
-             feedback: Optional[Callable] = None) -> MotionResult:
-        c = self.cfg
-        exp = expected_width_mm or c.expected_width_mm
-        x, y, z = (float(v) for v in top_m)
-        info = GripInfo()
-        try:
-            safe = self._safe_z()
-            self._fb(feedback, "approach", 0.0)
-            self._grip_cmd("approach", self.g.open)
-            self._rise("approach", c.v_movel_fast)
-            self._line("approach", (x, y, safe), yaw_rad, c.v_movel_fast)
-            self._line("approach", (x, y, z + c.approach_m), yaw_rad, c.v_movel_fast)
-            self._fb(feedback, "descend", 0.25)
-            self._line("descend", (x, y, z - grip_depth_m), yaw_rad, c.v_movel_slow)
-            self._fb(feedback, "close", 0.5)
-            self._grip_cmd("close", self.g.close)
-            info = self.g.state()
-            info.state = classify_grip(info, exp, c.width_tol_mm, c.empty_below_mm)
-            if info.state == EMPTY:
-                return MotionResult(EMPTYGRASP, info, "close")
-            if info.state == ABNORMAL:
-                return MotionResult(GRASPWIDTHABNORMAL, info, "close")
-            self._fb(feedback, "lift", 0.75)
-            self._line("lift", (x, y, z + c.approach_m), yaw_rad, c.v_movel_slow)
-            self._line("lift", (x, y, safe), yaw_rad, c.v_movel_fast)
-            self._fb(feedback, "lift", 1.0)
-            return MotionResult(OK, info, "lift")   # verified false 면 state=UNKNOWN 으로 OK
-        except _Abort as a:
-            return MotionResult(a.code, info, a.stage)
+        final = self._io.get_joints_deg()
+        error = max(
+            abs(target - actual)
+            for target, actual in zip(point.joints_deg, final)
+        )
+        limits = self.limits
+        assert limits is not None
+        if error > limits.arrive_tol_deg:
+            self.stop()
+            raise SafetyError(
+                f"{point.name} 도착 오차 {error:.2f}°가 허용값 "
+                f"{limits.arrive_tol_deg}°를 넘습니다"
+            )
+        self._log(f"[완료] {point.name} 도착, 오차 {error:.3f}°")
+        return final
 
-    # ---- Place ----
-    def place(self, target_m: Sequence[float], yaw_rad: float, release_above_m: float,
-              expected_width_mm: Optional[float] = None,
-              feedback: Optional[Callable] = None) -> MotionResult:
-        c = self.cfg
-        exp = expected_width_mm or c.expected_width_mm
-        x, y, z = (float(v) for v in target_m)
-        info = GripInfo()
+    def _wait_motion_done(
+        self,
+        timeout_s: float,
+        stop_requested: Optional[Callable[[], bool]],
+    ) -> None:
+        """완료 신호를 기다리며 취소·E-Stop 요청을 매 주기 확인한다."""
+        started = time.monotonic()
+        self._sleep(0.3)
+        completed = 0
+        while True:
+            if stop_requested is not None and stop_requested():
+                raise MotionInterrupted("이동 중 정지 요청을 받았습니다")
+            completed = completed + 1 if self._io.motion_done() else 0
+            if completed >= 2:
+                return
+            if time.monotonic() - started > timeout_s:
+                raise CommandError(f"이동 완료 대기 시간 초과 ({timeout_s}s)")
+            self._sleep(0.1)
+
+    def stop(self) -> None:
+        """진행 중인 로봇 동작을 정지한다."""
+        if self.dry_run:
+            self._log("[dry-run] 정지 명령을 보내지 않았습니다")
+            return
         try:
-            safe = self._safe_z()
-            self._fb(feedback, "transit", 0.0)
-            self._rise("transit", c.v_movel_fast)
-            self._line("transit", (x, y, safe), yaw_rad, c.v_movel_fast)
-            self._fb(feedback, "above_target", 0.2)
-            self._line("above_target", (x, y, z + c.approach_m), yaw_rad, c.v_movel_fast)
-            info = self.g.state()
-            info.state = classify_grip(info, exp, c.width_tol_mm, c.empty_below_mm)
-            if info.verified and info.state in (EMPTY, ABNORMAL):
-                return MotionResult(DROPPEDUNKNOWN, info, "above_target")
-            self._fb(feedback, "descend", 0.4)
-            rel = z + release_above_m
-            self._line("descend", (x, y, z + c.slow_zone_m + release_above_m), yaw_rad, c.v_movel_fast)
-            self._line("descend", (x, y, rel), yaw_rad, c.v_movel_slow)
-            self._fb(feedback, "release", 0.6)
-            self._grip_cmd("release", self.g.open)
-            self._fb(feedback, "retreat", 0.8)
-            self._line("retreat", (x, y, z + c.approach_m), yaw_rad, c.v_movel_slow)
-            self._line("retreat", (x, y, safe), yaw_rad, c.v_movel_fast)
-            self._fb(feedback, "retreat", 1.0)
-            return MotionResult(OK, info, "retreat")
-        except _Abort as a:
-            return MotionResult(a.code, info, a.stage)
+            self._io.call(build_stop())
+        except Exception as exc:
+            self._log(f"[경고] 정지 명령 전송 실패: {exc}")

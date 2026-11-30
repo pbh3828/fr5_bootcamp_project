@@ -98,6 +98,11 @@ def build_get_gripper_done() -> str:
     return build("GetGripperMotionDone", 0)
 
 
+def build_get_gripper_position() -> str:
+    """현재 그리퍼 위치(0~100 %)를 읽는 명령을 만든다."""
+    return build("GetGripperCurPosition", 0)
+
+
 def split_status(raw: str) -> Tuple[str, List[str]]:
     parts = [p.strip() for p in (raw or "").split(",")]
     return parts[0], parts[1:]
@@ -135,6 +140,19 @@ def parse_motion_done(raw: str, ok_codes=("0",)) -> bool:
 def parse_gripper_done(raw: str, ok_codes=("0",)) -> Tuple[int, int]:
     fault, status = _values(raw, 2, ok_codes)
     return int(fault), int(status)
+
+
+def parse_gripper_position(raw: str, ok_codes=("0",)) -> Tuple[int, float]:
+    """GetGripperCurPosition의 ``res,fault,position`` 응답을 해석한다."""
+    fault, position = _values(raw, 2, ok_codes)
+    try:
+        fault_value = int(fault)
+        position_value = float(position)
+    except ValueError as exc:
+        raise CommandError(f"그리퍼 위치 응답을 숫자로 읽을 수 없음: {raw!r}") from exc
+    if not 0.0 <= position_value <= 100.0:
+        raise CommandError(f"그리퍼 위치가 0~100 범위를 벗어남: {position_value}")
+    return fault_value, position_value
 
 
 @dataclass(frozen=True)
