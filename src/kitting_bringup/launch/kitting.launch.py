@@ -23,6 +23,9 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
                      비전 노드(kitting_vision)는 이 값과 상관없이 뜬다 (영상이 없으면 206 으로 답함)
   recorder           기록 노드 실행 여부 (default: true)
   recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
+  webcam             mode:=real 에서 C922 고정 웹캠을 띄울지 (default: true)
+  video_server       MJPEG web_video_server 실행 여부 (default: true)
+  dashboard          웹 대시보드 서버 실행 여부 (default: true)
 
 [실행 조합 예]
   # 로봇 없이 주문 흐름 확인
@@ -42,6 +45,9 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   mode:=real   realsense2_camera (손목 D435 드라이버, A, camera:=true 일 때)
                vision.yaml camera.exposure·gain·white_balance 를 드라이버에 넘긴다 (README 7.2.5)
                kitting_vision (비전 서비스 5개와 Hand-Eye 정적 TF, A, camera 값과 상관없이)
+               kitting_webcam (C922 고정 웹캠, webcam:=true 일 때)
+  항상         web_video_server (video_server:=true 일 때)
+               kitting_dashboard (dashboard:=true 일 때)
 
 [!] 같은 역할의 진짜 노드와 가짜 노드를 함께 띄우지 않는다. 같은 이름의 서비스와
     액션을 제공하기 때문이다 (D06 9.3, CONVENTIONS 4절).
@@ -49,8 +55,8 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
     A: realsense2_camera 와 kitting_vision 은 11-27 에 더했다 (mode:=real)
     TODO(B): kitting_motion, ros2_cmd_server, move_group   (mode:=real)
              motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
-    TODO(D): kitting_webcam (mode:=real), kitting_dashboard,
-             web_video_server (두 모드 공통)
+    D: kitting_webcam (mode:=real), kitting_dashboard,
+       web_video_server (두 모드 공통) — 11-30 등록
     대시보드가 없는 동안 관리자 버튼은 서비스로 누른다:
       ros2 topic echo /task/prompt --once
       ros2 service call /operator/command kitting_interfaces/srv/OperatorCommand \
@@ -184,6 +190,9 @@ def generate_launch_description() -> LaunchDescription:
     recorder = LaunchConfiguration("recorder")
     recorder_data_dir = LaunchConfiguration("recorder_data_dir")
     camera = LaunchConfiguration("camera")
+    webcam = LaunchConfiguration("webcam")
+    video_server = LaunchConfiguration("video_server")
+    dashboard = LaunchConfiguration("dashboard")
 
     bringup_share = FindPackageShare("kitting_bringup")
 
@@ -232,6 +241,24 @@ def generate_launch_description() -> LaunchDescription:
             default_value="~/kitting_data",
             description="SQLite·보고서·영상 저장 루트",
         ),
+        DeclareLaunchArgument(
+            "webcam",
+            default_value="true",
+            choices=["true", "false"],
+            description="mode:=real 에서 C922 고정 웹캠(kitting_webcam)을 띄울지",
+        ),
+        DeclareLaunchArgument(
+            "video_server",
+            default_value="true",
+            choices=["true", "false"],
+            description="MJPEG web_video_server 실행 여부",
+        ),
+        DeclareLaunchArgument(
+            "dashboard",
+            default_value="true",
+            choices=["true", "false"],
+            description="kitting_dashboard 웹 서버 실행 여부",
+        ),
     ]
 
     # ---------------- 띄우는 조건 ----------------
@@ -241,6 +268,10 @@ def generate_launch_description() -> LaunchDescription:
     # mode:=real 이고 camera:=true 일 때만 카메라 드라이버를 띄운다
     is_real_camera = IfCondition(
         PythonExpression(["'", mode, "' == 'real' and '", camera, "' == 'true'"])
+    )
+    # C922 고정 웹캠은 실물 모드에서 webcam:=true 일 때만 띄운다.
+    is_real_webcam = IfCondition(
+        PythonExpression(["'", mode, "' == 'real' and '", webcam, "' == 'true'"])
     )
 
     # ---------------- 공통 파라미터 ----------------
@@ -293,6 +324,27 @@ def generate_launch_description() -> LaunchDescription:
                 ],
                 condition=IfCondition(recorder),
             ),
+            # ---------------- D·W: 화면과 고정 웹캠 ----------------
+            # 대시보드는 두 모드에서 공통으로 실행한다. dashboard.launch.py가
+            # FastAPI 서버와 ROS 관절 상태 브리지를 한 프로세스로 띄운다.
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    PathJoinSubstitution(
+                        [FindPackageShare("kitting_dashboard"), "launch", "dashboard.launch.py"]
+                    )
+                ),
+                condition=IfCondition(dashboard),
+            ),
+            # 영상 서버도 공통으로 하나만 띄운다. webcam.launch.py에서는 영상 서버를
+            # 끄므로 mode:=real에서도 포트 8080을 두 프로세스가 차지하지 않는다.
+            Node(
+                package="web_video_server",
+                executable="web_video_server",
+                name="web_video_server",
+                output="screen",
+                parameters=[PathJoinSubstitution([config_dir, "webcam.yaml"])],
+                condition=IfCondition(video_server),
+            ),
             # ---------------- 가짜 노드 (mode:=fake) ----------------
             fake_node("fake_vision"),  # A를 대신한다
             fake_node("fake_webcam"),  # W를 대신한다
@@ -309,10 +361,24 @@ def generate_launch_description() -> LaunchDescription:
                 parameters=params,
                 condition=is_real,
             ),
+            # W·D: C922 고정 웹캠. 자체 launch의 web_video_server는 끄고 위의 공통
+            # 서버 하나를 사용한다.
+            IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(
+                    PathJoinSubstitution(
+                        [FindPackageShare("kitting_webcam"), "launch", "webcam.launch.py"]
+                    )
+                ),
+                launch_arguments={
+                    "config": PathJoinSubstitution([config_dir, "webcam.yaml"]),
+                    "start_video_server": "false",
+                }.items(),
+                condition=is_real_webcam,
+            ),
             LogInfo(
                 condition=is_real,
-                msg="mode:=real — 실물 노드 중 A(손목 카메라 드라이버, kitting_vision)만 "
-                "이 launch 에 있습니다. B·W 는 각 파트가 자기 패키지를 올릴 때 더합니다.",
+                msg="mode:=real — A(손목 카메라·비전), W(C922), D(대시보드·영상 서버)를 "
+                "실행합니다. B(kitting_motion)는 아직 별도 실행입니다.",
             ),
         ]
     )

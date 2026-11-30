@@ -63,7 +63,8 @@ def build_status_values(state: Optional[ControllerState], now: float,
                         timeout_s: float, soft_estop: bool = False) -> Dict:
     """RobotStatus에 넣을 값을 만든다.
 
-    상태가 끊겨도 마지막 오류와 완료 값은 유지하고 connected만 false로 바꾼다.
+    상태가 끊겨도 마지막 오류와 완료 값은 유지하고 connected만 false로
+    바꾼다.
     """
     if state is None:
         return {
@@ -108,7 +109,8 @@ class StateBridge:
         if len(joint_names) != 6:
             raise ValueError("joint_names에는 관절 이름 6개가 필요합니다")
 
-        # 순수 변환 함수는 ROS 설치 없이도 시험할 수 있도록 여기서 불러온다.
+        # 순수 변환 함수는 ROS 설치 없이도 시험할 수 있도록
+        # 여기서 불러온다.
         from fairino_msgs.msg import RobotNonrtState
         from kitting_interfaces.msg import GripState, RobotStatus
         from sensor_msgs.msg import JointState
@@ -153,6 +155,12 @@ class StateBridge:
     def latest(self) -> Optional[ControllerState]:
         with self._lock:
             return self._latest
+
+    @property
+    def soft_estop(self) -> bool:
+        """화면 E-Stop으로 설정한 소프트 잠금 상태를 반환한다."""
+        with self._lock:
+            return self._soft_estop
 
     def set_soft_estop(self, enabled: bool) -> None:
         """향후 emergency_stop/reset_stop 서비스가 화면 정지 상태를 갱신한다."""

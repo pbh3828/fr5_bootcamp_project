@@ -35,15 +35,20 @@
   <!-- launch 가 띄우는 노드: 작업 흐름(C), 가짜 노드(C) -->
   <exec_depend>kitting_task_manager</exec_depend>
   <exec_depend>kitting_fake</exec_depend>
+  <exec_depend>kitting_recorder</exec_depend>
   <!-- launch 가 띄우는 실물 드라이버: 손목 카메라 D435 (A, mode:=real camera:=true 일 때만, 11-27).
        mode:=fake 에서는 찾지 않으므로 설치하지 않은 PC 에서도 fake 실행은 된다 -->
   <exec_depend>realsense2_camera</exec_depend>
   <!-- launch 가 띄우는 비전 노드 (A, mode:=real 일 때만, 11-27) -->
   <exec_depend>kitting_vision</exec_depend>
+  <!-- D·W: 웹 대시보드, C922 고정 웹캠, MJPEG 영상 서버 (11-30) -->
+  <exec_depend>kitting_dashboard</exec_depend>
+  <exec_depend>kitting_webcam</exec_depend>
+  <exec_depend>web_video_server</exec_depend>
   <!--
     TODO(B, D): 자기 패키지를 올릴 때 여기에 exec_depend 를 더하고
     launch/kitting.launch.py 에 노드를 더한다.
-      kitting_motion(B), kitting_webcam(W, D 담당), kitting_dashboard(D)
+      kitting_motion(B)
   -->
 
   <export>

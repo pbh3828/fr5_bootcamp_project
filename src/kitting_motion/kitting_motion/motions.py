@@ -1,159 +1,210 @@
-"""motions.py - 안전 검사를 거치는 팔 이동.
+"""cell.yaml의 교시 자세를 안전 검사 후 실행하는 모션 계층이다.
 
-모든 이동은 move_joint_to() 를 지난다. 이동 전에 속도, 관절 범위, 작업 영역(xyz),
-한 번에 움직이는 각도를 검사하고, 하나라도 어기면 SafetyError 로 멈춘다(자동 보정 없음).
-기본값은 dry_run=True 라서 명령을 서버로 보내지 않고 계획만 출력한다.
+이 파일에는 로봇 좌표를 직접 적지 않는다. 이름 붙은 관절 자세와 관절
+한계는 ``kitting_bringup/config/cell.yaml``을 읽은 ``node.py``가 전달한다.
 
-교시점 좌표는 FR5_project_point.xlsx 에서 옮긴 값이다(웹앱에서 직접 교시).
+``node.py``의 GoPose 액션이 ``move_named()``을 호출한다. 필수 설정이 비어 있으면
+dry-run 여부와 관계없이 이동을 거부한다.
 """
+
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .pose_conv import PoseMM
 from .robot_io import CommandError, PointBank, build_movej_point, build_stop
 
 
 class SafetyError(CommandError):
-    """안전 검사 실패. 팔은 움직이지 않았거나, 이미 정지 명령을 보낸 상태다."""
+    """설정 또는 안전 검사 실패로 이동을 시작할 수 없는 경우다."""
+
+
+class MotionInterrupted(CommandError):
+    """취소·E-Stop·로봇 오류 때문에 진행 중인 이동을 중단한 경우다."""
 
 
 @dataclass(frozen=True)
 class TaughtPoint:
+    """cell.yaml ``poses_deg``에 기록된 이름 붙은 관절 자세다."""
+
     name: str
     joints_deg: Tuple[float, float, float, float, float, float]
-    pose: PoseMM
-
-
-def _tp(name, pose, joints):
-    return TaughtPoint(name, tuple(joints), PoseMM(*pose))
-
-
-TAUGHT_POINTS: Dict[str, TaughtPoint] = {p.name: p for p in [
-    _tp("Origin", (-543.076, -126.709, 364.330, -178.149, 1.899, 85.865),
-        (2.317, -81.401, 98.007, -108.660, -88.322, 6.512)),
-    _tp("RightCenter", (-119.000, 567.438, 364.335, -178.148, 1.899, 85.866),
-        (-88.615, -77.472, 94.496, -108.052, -88.291, 5.633)),
-    _tp("LeftCenter", (86.916, -594.236, 364.328, -178.148, 1.898, 85.866),
-        (88.263, -75.719, 91.033, -107.243, -88.182, 2.459)),
-    _tp("RightApp", (-118.686, 565.268, 202.588, -176.103, 2.401, -7.280),
-        (-88.599, -68.467, 108.419, -134.169, -88.220, 8.829)),
-    _tp("Place1", (-118.685, 587.635, 169.783, -176.102, 2.401, 0.479),
-        (-88.746, -63.065, 106.082, -136.951, -87.657, 0.937)),
-    _tp("Place2", (-115.396, 510.575, 220.979, -176.103, 2.402, 0.479),
-        (-88.928, -76.371, 116.096, -133.650, -87.644, 0.756)),
-    _tp("Place3", (-172.080, 515.714, 161.984, -176.106, 2.405, 0.479),
-        (-82.691, -67.998, 115.840, -141.996, -88.080, 6.982)),
-    _tp("Place4", (-172.077, 587.492, 161.979, -176.105, 2.405, 0.478),
-        (-83.568, -60.997, 104.202, -137.331, -88.017, 6.107)),
-    _tp("Place5", (-237.083, 505.446, 172.463, -176.106, 2.405, 0.478),
-        (-75.624, -67.589, 113.053, -139.823, -88.606, 14.033)),
-    _tp("Place6", (-237.082, 585.473, 172.452, -176.106, 2.405, 0.479),
-        (-77.469, -59.917, 100.380, -134.775, -88.466, 12.192)),
-    _tp("Place7", (-280.105, 492.470, 172.469, -176.105, 2.405, 0.479),
-        (-70.899, -66.713, 111.692, -139.439, -88.969, 18.744)),
-    _tp("Place8", (-280.105, 546.810, 172.468, -176.105, 2.405, 0.479),
-        (-72.599, -61.725, 103.484, -136.185, -88.838, 17.048)),
-    _tp("Place9", (-280.103, 596.808, 172.463, -176.106, 2.405, 0.478),
-        (-73.929, -56.971, 95.313, -132.741, -88.735, 15.724)),
-]}
 
 
 @dataclass(frozen=True)
 class MotionLimits:
+    """cell.yaml에서 읽은 관절 이동 안전 한계다."""
+
     max_speed_pct: float
-    max_joint_step_deg: float
     arrive_tol_deg: float
-    xyz_min: Tuple[float, float, float]
-    xyz_max: Tuple[float, float, float]
     joint_min: Tuple[float, ...]
     joint_max: Tuple[float, ...]
 
-    @classmethod
-    def from_taught(cls, points=None, max_speed_pct: float = 10.0,
-                    xyz_margin_mm: float = 30.0, joint_margin_deg: float = 10.0,
-                    max_joint_step_deg: float = 30.0, arrive_tol_deg: float = 0.5):
-        pts = list((points or TAUGHT_POINTS).values())
-        xyz = [p.pose.as_tuple()[:3] for p in pts]
-        jt = [p.joints_deg for p in pts]
-        return cls(
-            max_speed_pct=max_speed_pct,
-            max_joint_step_deg=max_joint_step_deg,
-            arrive_tol_deg=arrive_tol_deg,
-            xyz_min=tuple(min(v[i] for v in xyz) - xyz_margin_mm for i in range(3)),
-            xyz_max=tuple(max(v[i] for v in xyz) + xyz_margin_mm for i in range(3)),
-            joint_min=tuple(min(v[i] for v in jt) - joint_margin_deg for i in range(6)),
-            joint_max=tuple(max(v[i] for v in jt) + joint_margin_deg for i in range(6)),
-        )
-
 
 class Motion:
-    def __init__(self, io, bank: Optional[PointBank] = None,
-                 limits: Optional[MotionLimits] = None,
-                 tool: int = 0, user: int = 0, dry_run: bool = True,
-                 sleep=time.sleep, log=print):
+    """Command Server에 이동 명령을 보내는 유일한 모션 계층이다."""
+
+    def __init__(
+        self,
+        io,
+        *,
+        points: Mapping[str, TaughtPoint],
+        limits: Optional[MotionLimits],
+        blocked_reasons: Sequence[str] = (),
+        default_speed_pct: float,
+        bank: Optional[PointBank] = None,
+        tool: int = 0,
+        user: int = 0,
+        dry_run: bool = True,
+        sleep=time.sleep,
+        log=print,
+    ):
         self._io = io
         self._bank = bank or PointBank(io)
-        self.limits = limits or MotionLimits.from_taught()
+        self._points: Dict[str, TaughtPoint] = dict(points)
+        self.limits = limits
+        self.blocked_reasons = tuple(str(reason) for reason in blocked_reasons)
+        self.default_speed_pct = float(default_speed_pct)
         self._tool = tool
         self._user = user
         self.dry_run = dry_run
         self._sleep = sleep
         self._log = log
 
-    def check_target(self, point: TaughtPoint, current_deg: Sequence[float],
-                     speed_pct: float) -> float:
-        """검사를 통과하면 가장 큰 관절 이동량(deg)을 돌려준다. 실패하면 SafetyError."""
-        lim = self.limits
-        if not (0.0 < speed_pct <= lim.max_speed_pct):
-            raise SafetyError(f"속도 {speed_pct}% 는 허용 범위 (0, {lim.max_speed_pct}] 밖입니다")
-        for i in range(6):
-            if not lim.joint_min[i] <= current_deg[i] <= lim.joint_max[i]:
-                raise SafetyError(
-                    f"현재 J{i+1}={current_deg[i]:.2f}° 가 허용 범위 밖입니다 "
-                    f"({lim.joint_min[i]:.1f}~{lim.joint_max[i]:.1f})")
-            if not lim.joint_min[i] <= point.joints_deg[i] <= lim.joint_max[i]:
-                raise SafetyError(
-                    f"{point.name} 의 J{i+1}={point.joints_deg[i]:.2f}° 가 허용 범위 밖입니다 "
-                    f"({lim.joint_min[i]:.1f}~{lim.joint_max[i]:.1f})")
-        for axis, v, lo, hi in zip("XYZ", point.pose.as_tuple()[:3], lim.xyz_min, lim.xyz_max):
-            if not lo <= v <= hi:
-                raise SafetyError(
-                    f"{point.name} 의 {axis}={v:.1f} mm 가 작업 영역 밖입니다 ({lo:.1f}~{hi:.1f})")
-        step = max(abs(t - c) for t, c in zip(point.joints_deg, current_deg))
-        if step > lim.max_joint_step_deg:
-            raise SafetyError(
-                f"한 번에 {step:.1f}° 움직이게 됩니다 (상한 {lim.max_joint_step_deg}°). 중간 점을 두세요")
-        return step
+    @property
+    def ready(self) -> bool:
+        """실제 이동에 필요한 공통 설정이 모두 준비됐는지 알려준다."""
+        return self.limits is not None and not self.blocked_reasons
 
-    def move_joint_to(self, point: TaughtPoint, speed_pct: float,
-                      timeout_s: float = 60.0) -> List[float]:
+    @property
+    def configured_pose_names(self) -> Tuple[str, ...]:
+        """cell.yaml에서 null이 아닌 교시 자세 이름을 반환한다."""
+        return tuple(sorted(self._points))
+
+    def require_ready(self) -> None:
+        """필수 설정이 비어 있으면 이동 전에 명확한 오류를 낸다."""
+        reasons = list(self.blocked_reasons)
+        if self.limits is None and "robot.joint_limits_deg" not in reasons:
+            reasons.append("robot.joint_limits_deg")
+        if reasons:
+            raise SafetyError("이동 설정 미완료: " + ", ".join(reasons))
+
+    def point(self, name: str) -> TaughtPoint:
+        """교시 자세를 찾고 null 또는 없는 이름은 요청 단계에서 거부한다."""
+        self.require_ready()
+        try:
+            return self._points[name]
+        except KeyError as exc:
+            raise SafetyError(
+                f"cell.yaml poses_deg.{name}이 없거나 null입니다"
+            ) from exc
+
+    def check_target(
+        self,
+        point: TaughtPoint,
+        current_deg: Sequence[float],
+        speed_pct: float,
+    ) -> float:
+        """목표와 현재 관절값을 검사하고 가장 큰 이동각을 반환한다."""
+        self.require_ready()
+        if len(current_deg) != 6:
+            raise SafetyError("현재 관절값은 6개여야 합니다")
+
+        limits = self.limits
+        assert limits is not None
+        if not (0.0 < speed_pct <= limits.max_speed_pct):
+            raise SafetyError(
+                f"속도 {speed_pct}%는 허용 범위 (0, {limits.max_speed_pct}] 밖입니다"
+            )
+
+        for index in range(6):
+            lo = limits.joint_min[index]
+            hi = limits.joint_max[index]
+            current = float(current_deg[index])
+            target = point.joints_deg[index]
+            if not lo <= current <= hi:
+                raise SafetyError(
+                    f"현재 J{index + 1}={current:.2f}°가 허용 범위 밖입니다 "
+                    f"({lo:.1f}~{hi:.1f})"
+                )
+            if not lo <= target <= hi:
+                raise SafetyError(
+                    f"{point.name}의 J{index + 1}={target:.2f}°가 허용 범위 밖입니다 "
+                    f"({lo:.1f}~{hi:.1f})"
+                )
+
+        return max(
+            abs(target - float(current))
+            for target, current in zip(point.joints_deg, current_deg)
+        )
+
+    def move_named(
+        self,
+        name: str,
+        speed_pct: Optional[float] = None,
+        timeout_s: float = 60.0,
+        stop_requested: Optional[Callable[[], bool]] = None,
+    ) -> List[float]:
+        """cell.yaml의 이름 붙은 자세로 이동한다."""
+        point = self.point(name)
+        speed = self.default_speed_pct if speed_pct is None else float(speed_pct)
         current = self._io.get_joints_deg()
-        step = self.check_target(point, current, speed_pct)
-        self._log(f"[계획] {point.name}: 최대 관절 이동 {step:.2f}°, 속도 {speed_pct}%")
+        step = self.check_target(point, current, speed)
+        self._log(
+            f"[계획] {point.name}: 최대 관절 이동 {step:.2f}°, 속도 {speed}%"
+        )
         if self.dry_run:
-            self._log("[dry-run] 명령을 보내지 않았습니다")
+            self._log("[dry-run] 이동 명령을 보내지 않았습니다")
             return list(current)
 
-        ref = self._bank.store_joint(point.name, point.joints_deg)
-        self._io.call_ok(build_movej_point(ref, speed_pct, self._tool, self._user))
+        reference = self._bank.store_joint(point.name, point.joints_deg)
+        self._io.call_ok(build_movej_point(reference, speed, self._tool, self._user))
         try:
-            self._sleep(0.3)
-            self._io.wait_motion_done(timeout_s=timeout_s)
+            self._wait_motion_done(timeout_s, stop_requested)
         except BaseException:
             self.stop()
             raise
+
         final = self._io.get_joints_deg()
-        err = max(abs(t - f) for t, f in zip(point.joints_deg, final))
-        if err > self.limits.arrive_tol_deg:
+        error = max(
+            abs(target - actual)
+            for target, actual in zip(point.joints_deg, final)
+        )
+        limits = self.limits
+        assert limits is not None
+        if error > limits.arrive_tol_deg:
             self.stop()
             raise SafetyError(
-                f"{point.name} 도착 오차 {err:.2f}° 가 허용값 {self.limits.arrive_tol_deg}° 를 넘습니다")
-        self._log(f"[완료] {point.name} 도착, 오차 {err:.3f}°")
+                f"{point.name} 도착 오차 {error:.2f}°가 허용값 "
+                f"{limits.arrive_tol_deg}°를 넘습니다"
+            )
+        self._log(f"[완료] {point.name} 도착, 오차 {error:.3f}°")
         return final
 
+    def _wait_motion_done(
+        self,
+        timeout_s: float,
+        stop_requested: Optional[Callable[[], bool]],
+    ) -> None:
+        """완료 신호를 기다리며 취소·E-Stop 요청을 매 주기 확인한다."""
+        started = time.monotonic()
+        self._sleep(0.3)
+        completed = 0
+        while True:
+            if stop_requested is not None and stop_requested():
+                raise MotionInterrupted("이동 중 정지 요청을 받았습니다")
+            completed = completed + 1 if self._io.motion_done() else 0
+            if completed >= 2:
+                return
+            if time.monotonic() - started > timeout_s:
+                raise CommandError(f"이동 완료 대기 시간 초과 ({timeout_s}s)")
+            self._sleep(0.1)
+
     def stop(self) -> None:
+        """진행 중인 로봇 동작을 정지한다."""
+        if self.dry_run:
+            self._log("[dry-run] 정지 명령을 보내지 않았습니다")
+            return
         try:
             self._io.call(build_stop())
-        except Exception as e:
-            self._log(f"[경고] 정지 명령 전송 실패: {e}")
+        except Exception as exc:
+            self._log(f"[경고] 정지 명령 전송 실패: {exc}")

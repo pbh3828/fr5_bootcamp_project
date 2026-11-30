@@ -330,8 +330,8 @@ collision_objects:
 # (묶음 전체가 D09 9.1에 없다. D09 7.3 본문의 수치를 코드에 쓰지 않으려고 더했다)
 moveit:
   # SRDF 의 팔 planning group 이름. null 이면 CheckReach 는 NO_CONFIG 다.
-  # TODO(B): [실물 확인] frcobot_ros2 의 FR5 MoveIt 설정(SRDF)에서 확인한다 (D09 7.1)
-  group_name: null
+  # [이력] 11-30 B: fairino5_v6_moveit2_config의 SRDF에서 이름을 확인했다.
+  group_name: fairino5_v6_group
   # IK 목표의 기준 좌표계. default: base_link (D07 2절)
   base_frame: base_link
   # IK 한 번의 제한 시간 (초). default: 0.1 (D09 7.3의 2번)
