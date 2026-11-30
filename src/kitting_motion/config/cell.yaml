@@ -1,0 +1,53 @@
+robot:
+  v_movej: 20
+  cmd_timeout_s: 2.0
+  state_timeout_s: 0.5
+  tool_num: 0
+  user_num: 0
+  arrive_tol:
+    joint_deg: 0.5
+    pos_mm: 1.0
+    rot_deg: 1.0
+  joint_names: [j1, j2, j3, j4, j5, j6]
+  joint_limits_deg:
+    - [-170.0, 170.0]
+    - [-120.0, 120.0]
+    - [-170.0, 170.0]
+    - [-185.0, 185.0]
+    - [-120.0, 120.0]
+    - [-360.0, 360.0]
+  joint_limit_margin_deg: 5.0
+  j6_ref_deg: 0.0
+  stop_command: "StopMotion"
+
+heights:
+  safe_height_m: 0.45
+  approach_mm: 60
+
+poses_deg:
+  HOME: [-88.615, -77.472, 94.496, -108.052, -88.291, 2.459]
+  PLACE_ABOVE: [-89.389, -65.851, 110.353, -135.090, -88.057, 0.123]
+  PLACE: [-83.106, -68.059, 112.926, -135.665, -88.133, 6.409]
+  PICK_ABOVE: [90.711, -49.39, 82.986, -123.466, -89.755, 0.348]
+  PICK: [90.711, -47.073, 83.894, -126.692, -89.755, 0.348]
+
+flange:
+  name: flange
+  parent_link: wrist3_link
+  xyz_mm: [0.0, 0.0, 100.0]
+  rpy_deg: [0.0, 0.0, 0.0]
+
+tcp:
+  name: tcp
+  parent_link: flange
+  xyz_mm: [0.0, 0.0, 155.0]
+  rpy_deg: [0.0, 0.0, 0.0]
+
+moveit:
+  group_name: fairino5_v6_group
+  base_frame: base_link
+  ik_timeout_s: 0.1
+  service_timeout_s: 1.0
+  line_points: 5
+  line_jump_max_deg: 10.0
+  j6_range_deg: 90.0

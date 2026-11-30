@@ -858,7 +858,7 @@ class MotionNode(Node):
             Pick.Goal.SOURCE_SLOT,
             Pick.Goal.SOURCE_HOLE,
             Pick.Goal.SOURCE_POSE,
-            Pick.Goal.SOURCE_BOX,
+            
         ):
             return GoalResponse.REJECT
         return self._reserve_motion_goal("Pick")
@@ -994,9 +994,28 @@ class MotionNode(Node):
                 result.code = ResultCode.CANCELED
                 return result
             self.motion.require_ready()
-            raise SafetyError(
-                "Pick 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            # raise SafetyError(
+            # "Pick 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            # )
+            stop_requested = lambda: (
+                goal_handle.is_cancel_requested
+                or self._go_pose_precheck() != ResultCode.OK
             )
+
+            self.motion.move_named("PICK_ABOVE", stop_requested=stop_requested)
+            self.motion.move_named("PICK", stop_requested=stop_requested)
+            self.gripper.grasp()
+            self.motion.move_named("PICK_ABOVE", stop_requested=stop_requested)
+
+            reading = self.gripper.read_state()
+            result.grip.width_mm = reading.width_mm
+            result.grip.state = reading.state
+            result.grip.verified = reading.verified
+
+            goal_handle.succeed()
+            result.code = ResultCode.OK
+            return result
+
         except SafetyError as exc:
             self.get_logger().warn(f"Pick 실행 거부: {exc}")
             goal_handle.abort()
@@ -1020,10 +1039,31 @@ class MotionNode(Node):
                 goal_handle.canceled()
                 result.code = ResultCode.CANCELED
                 return result
+            # self.motion.require_ready()
+            # raise SafetyError(
+            #     "Place 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            # )
             self.motion.require_ready()
-            raise SafetyError(
-                "Place 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+
+            stop_requested = lambda: (
+                goal_handle.is_cancel_requested
+                or self._go_pose_precheck() != ResultCode.OK
             )
+
+            self.motion.move_named("PLACE_ABOVE", stop_requested=stop_requested)
+            self.motion.move_named("PLACE", stop_requested=stop_requested)
+            self.gripper.open()
+            self.motion.move_named("PLACE_ABOVE", stop_requested=stop_requested)
+
+            reading = self.gripper.read_state()
+            result.grip_above_target.width_mm = reading.width_mm
+            result.grip_above_target.state = reading.state
+            result.grip_above_target.verified = reading.verified
+
+            goal_handle.succeed()
+            result.code = ResultCode.OK
+            return result
+        
         except SafetyError as exc:
             self.get_logger().warn(f"Place 실행 거부: {exc}")
             goal_handle.abort()
