@@ -210,7 +210,7 @@ heights:
 #          시야는 A와 함께 D12 3.3으로 확인한다.
 poses_deg:
   # 대기 자세. 보충과 상자 교체 때 로봇이 여기 있다 (D06 8절 7번)
-  HOME: null
+  HOME: [88.615, -77.472, 94.496, -108.052, -88.291, 5.633]
   # 보관 테이블과 작업대 사이를 지나는 중간 자세
   TRANSIT: null
   # 상자 대기 자리를 내려다보는 자세 (11/24 확정, 이름은 제안. D09 9.1)
@@ -272,8 +272,8 @@ ng_tray: {center_xy_m: [null, null], floor_z_m: null}
 #          (04 순서 계획이 box_jig 로 구멍 위치를 계산한다, D10 4.2)
 # 상자 대기 자리: 보관 테이블 위, 로봇 앞과 가까운 쪽 (11/24 확정)
 box_stage:
-  BASIC:   {xyz_m: [null, null, null], yaw_deg: null}
-  PREMIUM: {xyz_m: [null, null, null], yaw_deg: null}
+  BASIC:   {xyz_m: [-171.76, 595.794, 170.102], yaw_deg: 0.0}
+  PREMIUM: {xyz_m: [-116.19, 520.576, 167.5], yaw_deg: 0.0}
 # 작업대 지그: Place(TARGET_JIG)와 04 CheckReach의 상자 기준 자세
 box_jig: {xyz_m: [null, null, null], yaw_deg: null}
 
@@ -321,7 +321,7 @@ collision_objects:
   #   계산: 판은 축에서 16~80 mm(G3 80, 판 길이 64), 판 윗면은 손가락 끝 위 73 mm, 카메라 아랫면은 38 mm(G5). 플랜지에서 손가락 끝까지 155 mm.
   #   판이 TCP 축에 대해 닫히는 방향 가운데에 있다고 보고 x 0으로 했음. 치우쳐 있으면 그만큼 x를 옮긴다.
   - {name: wrist_camera, attach: tcp.parent_link, size_m: [0.106, 0.064, 0.035],
-     xyz_m: [null, null, null], yaw_deg: 0.0}
+     xyz_m: [0.0, 0.06, 0.115], yaw_deg: 0.0}
 
 # ---------------- MoveIt 확인 기준 (D09 7절) ----------------
 # CheckReach 와 Pick·Place 시작 때의 도달 확인이 쓰는 값이다. 수치는 모두 제안이다.
