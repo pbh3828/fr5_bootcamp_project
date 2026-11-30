@@ -869,7 +869,7 @@ class MotionNode(Node):
             Place.Goal.TARGET_HOLE,
             Place.Goal.TARGET_NG_TRAY,
             Place.Goal.TARGET_SHELF_SLOT,
-            Place.Goal.TARGET_JIG,
+            # Place.Goal.TARGET_JIG,
         ):
             return GoalResponse.REJECT
         return self._reserve_motion_goal("Place")
