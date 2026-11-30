@@ -63,14 +63,17 @@ robot:
   # null 이면 한계 여유 확인만 건너뛴다 (MoveIt IK 가 URDF 한계는 이미 지킨다).
   # 꼴: [[j1 아래, j1 위], [j2 아래, j2 위], ... ] 6쌍
   # TODO(B): [실물 확인] FR5 URDF 의 limit 값을 옮긴다. (D09 9.1에 없는 키)
-  joint_limits_deg: null
+  joint_limits_deg: [-175, 175],[-265, 85],[-160, 160],[-265,85],[-175,175],[-175,175]
+  # [이력] 11-30 임현진 null → 메뉴얼상 j1 ~ j6 최대 각도 범위
   # 관절이 한계에서 이 각도 안쪽이면 JOINT_LIMIT 로 본다 (도). default: 5.0 (제안, D09 7.3)
   joint_limit_margin_deg: 5.0
 
   # J6 기준 각도 (도). 잡는 방향 후보의 J6가 이 값 ±90° 안에 있어야 한다 (D09 4.4).
   # null 이면 Pick·Place·CheckReach 는 208로 끝난다.
   # TODO(B): [실측 필요] 케이블이 감기지 않는 중립 각도를 실물에서 보고 정한다 (D09 11절 8번 미정)
-  j6_ref_deg: null
+  j6_ref_deg: 10
+  # [이력] 11-30 임현진 null → 10 (실제 그리퍼 좌표 측정시 90도로 설정하지 않음 오차있음)
+  
 
   # 도착 판정 기준 (D09 3.4, 제안). robot_motion_done 이 연속으로 1이고 오차가 이 안이면 도착
   #   joint_deg  관절 목표: 관절마다 (도). default: 0.5
@@ -177,7 +180,7 @@ tcp:
   # null 이면 보관 자리의 Pick 과 Place(TARGET_SHELF_SLOT)는 208로 끝난다.
   # TODO(B): [실물 확인] 그리퍼를 내려다보는 자세에서 카메라가 tcp 의 +y 쪽인지 −y 쪽인지 본다
   #          (D12 5.1: 카메라는 손가락이 닫히는 방향과 직각인 쪽으로 튀어나온다). (D09 9.1에 없는 키)
-  camera_axis: null
+  camera_axis: "+y"
 
 # ---------------- 높이 (D09 5.1, D12 3.2) ----------------
 heights:
@@ -185,7 +188,7 @@ heights:
   # null 이면 모든 이동 액션이 208로 끝난다.
   # TODO(B): [실측 필요] 보관 테이블에서 가장 높은 블록 + 0.10 m (D09 9.1). 작업대의 상자가
   #          더 높으면 높은 쪽을 기준으로 한다 (D12 3.2, D13 8.2의 8번)
-  safe_height_m: null
+  safe_height_m: 24 ~ 30
   # 목표 바로 위 접근 높이 (mm). 범위 30 ~ 150 (default: 60, 제안)
   approach_mm: 60
   # 끼울 때 느리게 내려가는 구간 (mm). 범위 5 ~ 50 (default: 15, 제안)
