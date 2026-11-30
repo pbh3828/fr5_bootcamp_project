@@ -78,8 +78,8 @@ class FakeHole:
     #: 이 구멍 크기 값이다. 실측 전(null)이면 0.0
     depth_m: float
     #: 제대로 끼웠을 때 블록 윗면 높이 (m, 받침판 윗면 = 마커 면 기준).
-    #: boxes.yaml structure.seated_top_by_size_mm 의 이 구멍 크기 값이다 (2x2는 다른 크기보다
-    #: 낮게 앉는다, 11/26 실측). 실측 전(null)이면 0.0
+    #: boxes.yaml structure.seated_top_by_size_mm 의 이 구멍 크기 값이다 (11/27 BASIC 2x2 구멍에
+    #: 4 mm 판을 깐 뒤로 세 크기가 같다). 실측 전(null)이면 0.0
     seated_top_m: float
 
 

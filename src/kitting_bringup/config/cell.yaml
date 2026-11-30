@@ -281,8 +281,12 @@ ref_marker:
   # ArUco 번호 (DICT_4X4_50). default: 0 (D12 7.3)
   id: 0
   # 마커 중심 [x, y, z] (m, base_link).
-  # TODO(B): [실측 필요] 마커 네 모서리를 TCP로 짚어 평균을 낸다. 마커판을 고정한 뒤에 잰다 (D13 8.2의 3번)
-  xyz_m: [null, null, null]
+  # [근거] 11-29 문강호: 마커를 작업대에 테이프로 고정한 뒤, Tool 1(손가락 끝 [0, 0, 155] mm)로
+  #        닫은 손가락 끝을 마커 중심에 대고 읽음 (M0·M1 매뉴얼 4.5). Tool 0 값 + 155 mm 계산과 0.01 mm 안.
+  #        네 모서리 평균 대신 중심 한 점을 짚음 (D13 8.2의 3번과 다름). VT-4(4.6)에서 이 값으로 합격 1.2 mm.
+  # [주의] 마커판을 떼거나 옮기면 다시 잰다 (매뉴얼 4.5, CT-4 도 다시)
+  #! [이력] 11-29 문강호 [null, null, null] -> [-0.0934, 0.6539, -0.0354] (④ 기준 마커 위치, TCP 짚기)
+  xyz_m: [-0.0934, 0.6539, -0.0354]
 
 # ---------------- 충돌 물체 (D09 7.4, D06 8절 8번) ----------------
 # CheckReach 의 계획 장면에 넣는 상자(box) 형상이다. kitting_motion 이 시작할 때 한 번 넣는다.
@@ -305,7 +309,8 @@ collision_objects:
   # 보관 테이블: 상판(보관 판 420 × 260 mm 포함)과 낮은 가이드(25 mm 이하)까지
   - {name: shelf_table, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 상자 지그 + 상자 바깥 형상(윗면까지). 상자 250 × 150 × 50 mm (11/19 확정)에 지그 턱을 더한 크기
-  - {name: box_jig, size_m: [0.260, 0.160, 0.050], xyz_m: [null, null, null], yaw_deg: 0.0}
+  #! [이력] 11-27 문강호 높이 0.050 → 0.056 (실물 바깥 높이 평균 54 mm + 여유 2, 11-26 실측. boxes.yaml 주석)
+  - {name: box_jig, size_m: [0.260, 0.160, 0.056], xyz_m: [null, null, null], yaw_deg: 0.0}
   # 상자 대기 자리 (11/24, D09 9.1)
   - {name: box_stage, size_m: [null, null, null], xyz_m: [null, null, null], yaw_deg: 0.0}
   # NG 트레이 바깥 형상. 높이는 안쪽 벽 위를 짚은 값 (D13 8.2의 4번)

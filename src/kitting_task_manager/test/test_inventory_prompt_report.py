@@ -389,13 +389,15 @@ def test_config_requires_recovery_attempts_key(config_dir):
 
 
 def test_config_box_structure_reads_measured_values(cfg):
-    """D10 9.2: boxes.yaml structure 를 읽는다. 높이와 벽 두께는 11/26 실측값이다 (mm → m)."""
+    """D10 9.2: boxes.yaml structure 를 읽는다. 높이와 벽 두께는 실측값이다 (mm → m)."""
     structure = cfg.box_structure
     assert structure.grip_at == "long_wall_center"  # 긴 벽 가운데 (11/24 확정)
     assert set(structure.depth_by_size_m) == {"1x1", "1x2", "2x2"}
     assert set(structure.seated_top_by_size_m) == {"1x1", "1x2", "2x2"}
-    # 2x2 는 상자 바닥에 놓여 다른 크기보다 낮게 앉는다
-    assert structure.seated_top_by_size_m["2x2"] < structure.seated_top_by_size_m["1x1"]
+    # 11/27 BASIC 2x2 구멍에 4 mm 판을 깔아 세 크기의 윗면 높이가 같다
+    seated = structure.seated_top_by_size_m
+    assert all(v is not None and v > 0.0 for v in seated.values())
+    assert seated["2x2"] == pytest.approx(seated["1x1"])  # 2x2 = 1x1
     assert structure.guide_wall_m == pytest.approx(0.011)
     assert structure.wall_thickness_m == pytest.approx(0.003)
     assert [box.n_2x2 for box in (cfg.boxes["BASIC"], cfg.boxes["PREMIUM"])] == [1, 2]

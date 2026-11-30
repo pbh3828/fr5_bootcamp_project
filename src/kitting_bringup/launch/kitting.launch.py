@@ -2,12 +2,12 @@
 ==============================================================================
 kitting.launch.py
 작업 흐름 노드(C)를 띄운다. mode:=fake 이면 가짜 노드도 함께 띄운다.
-mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손목 카메라 드라이버, A).
+mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손목 카메라 드라이버와 비전 노드, A).
 
 [인자]
   mode               fake | real   (default: fake)
                      fake: A·B·W 자리에 가짜 노드가 뜬다. 로봇과 카메라가 필요 없다.
-                     real: 작업 흐름 노드와 손목 카메라 드라이버(A)가 뜬다.
+                     real: 작업 흐름 노드, 손목 카메라 드라이버와 비전 노드(A)가 뜬다.
                            다른 실물 노드는 각 파트가 이 파일에 더한다.
   scenario           가짜 시나리오 이름 (default: basic_ok)
                      kitting_bringup/fake_scenarios/<이름>.yaml 을 읽는다
@@ -20,6 +20,7 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   config_dir         설정 폴더 (default: 설치된 kitting_bringup/config)
   camera             mode:=real 에서 손목 카메라 드라이버를 띄울지 (default: true)
                      카메라 없이 로봇만 볼 때 false. mode:=fake 에서는 쓰지 않는다
+                     비전 노드(kitting_vision)는 이 값과 상관없이 뜬다 (영상이 없으면 206 으로 답함)
   recorder           기록 노드 실행 여부 (default: true)
   recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
 
@@ -30,7 +31,7 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=P5
   # 이송 중 낙하(T3) → 즉시 정지, 버튼 대기
   ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=T3
-  # 실물: 손목 카메라 드라이버를 vision.yaml 값(노출·게인·화이트밸런스)으로 띄운다
+  # 실물: 손목 카메라 드라이버(vision.yaml 노출·게인·화이트밸런스)와 비전 노드를 띄운다
   ros2 launch kitting_bringup kitting.launch.py mode:=real
   # 실물인데 카메라 없이
   ros2 launch kitting_bringup kitting.launch.py mode:=real camera:=false
@@ -40,12 +41,12 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   mode:=fake   fake_vision, fake_webcam, fake_motion (kitting_fake, C)
   mode:=real   realsense2_camera (손목 D435 드라이버, A, camera:=true 일 때)
                vision.yaml camera.exposure·gain·white_balance 를 드라이버에 넘긴다 (README 7.2.5)
+               kitting_vision (비전 서비스 5개와 Hand-Eye 정적 TF, A, camera 값과 상관없이)
 
 [!] 같은 역할의 진짜 노드와 가짜 노드를 함께 띄우지 않는다. 같은 이름의 서비스와
     액션을 제공하기 때문이다 (D06 9.3, CONVENTIONS 4절).
 [주의] 이 파일에는 파트 C의 노드만 있다. 다른 파트는 자기 패키지를 올릴 때 여기에 더한다.
-    TODO(A): kitting_vision                               (mode:=real)
-             (realsense2_camera 는 11-27 에 더함)
+    A: realsense2_camera 와 kitting_vision 은 11-27 에 더했다 (mode:=real)
     TODO(B): kitting_motion, ros2_cmd_server, move_group   (mode:=real)
              motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
     TODO(D): kitting_webcam (mode:=real), kitting_dashboard,
@@ -154,9 +155,11 @@ def _camera_driver(context, *args, **kwargs):
 
     summary = ", ".join(f"{k} {v}" for k, v in driver_params.items()) or "없음 (모두 자동)"
     actions = [
-        LogInfo(msg=f"[A] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: {summary}")
+        LogInfo(
+            msg=f"[VISION] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: {summary}"
+        )
     ]
-    actions += [LogInfo(msg=f"[A][경고] {w}") for w in warnings]
+    actions += [LogInfo(msg=f"[VISION][경고] {w}") for w in warnings]
     actions.append(
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -297,10 +300,19 @@ def generate_launch_description() -> LaunchDescription:
             # ---------------- 실물 노드 (mode:=real) ----------------
             # A: 손목 카메라 드라이버. vision.yaml 값을 읽어야 해서 OpaqueFunction 으로 띄운다
             OpaqueFunction(function=_camera_driver, condition=is_real_camera),
+            # A: 비전 노드. /vision/* 서비스 5개와 Hand-Eye 정적 TF (D07 6.1, D08 2절).
+            #    fake_vision 과 서비스 이름이 같으므로 mode:=real 일 때만 띄운다 (D06 9.3)
+            Node(
+                package="kitting_vision",
+                executable="vision",
+                output="screen",
+                parameters=params,
+                condition=is_real,
+            ),
             LogInfo(
                 condition=is_real,
-                msg="mode:=real — 실물 노드 중 손목 카메라 드라이버(A)만 이 launch 에 있습니다. "
-                "kitting_vision(A)·B·W 는 각 파트가 자기 패키지를 올릴 때 더합니다.",
+                msg="mode:=real — 실물 노드 중 A(손목 카메라 드라이버, kitting_vision)만 "
+                "이 launch 에 있습니다. B·W 는 각 파트가 자기 패키지를 올릴 때 더합니다.",
             ),
         ]
     )
