@@ -1133,7 +1133,8 @@ class KittingTaskManager(Node):
         """다음 구멍을 시작한다. 남은 구멍이 없으면 06 품질검사로 간다.
 
         [호출] 05에서 구멍 하나가 끝났을 때, 07 복구에서 구멍 하나를 고쳤을 때
-        [순서] 1) 끝나지 않은 구멍을 순서(rank = hole_index)대로 본다
+        [순서] 1) 끝나지 않은 구멍을 끼우는 차례(rank)대로 본다. rank 는 크기가 작은 것부터다
+                  (12-01 시나리오 변경, planner.plan_order)
                2) 07 복구 대상(repair_code 가 있음)이면 그 코드의 복구 방법으로 시작한다
                3) 아니면 자리 관찰부터 시작한다
         """
@@ -1360,7 +1361,7 @@ class KittingTaskManager(Node):
         [호출] 06 검사가 불합격이고 policy.plan_recovery 가 할 일을 돌려줬을 때
         [인자] plan: 치울 남는 블록(extras)과 고칠 구멍(holes)
         [순서] 1) 남는 블록(Q5)이 있으면 먼저 NG 트레이로 치운다 (STAGE_CLEAR_EXTRA)
-               2) 불합격 구멍을 hole_index 순서로 하나씩 고친다 (_repair_holes)
+               2) 불합격 구멍을 끼우는 차례(rank)대로 하나씩 고친다 (_repair_holes)
                3) 남은 구멍이 없으면 다시 검사한다 (_next_hole)
         """
         order = self.bb.order
