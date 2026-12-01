@@ -1,10 +1,55 @@
 # 단일 웹 서버를 실행한다. ROS 인자는 HTTP 실행 인자와 섞지 않는다.
+#
+# 대시보드는 FastAPI(>=0.115)가 필요하다. 시스템 Python(apt)에는 없거나 버전이 낮으므로
+# 기본으로 run_dashboard.sh를 실행해 전용 가상환경(<저장소>/.venv-dashboard)에서 띄운다.
+#   use_venv:=true  (기본) run_dashboard.sh → .venv-dashboard의 Python으로 실행
+#   use_venv:=false        설치된 dashboard 실행 파일(시스템 Python)로 실행
+from pathlib import Path
+
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess
-from launch.substitutions import PathJoinSubstitution
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, LogInfo, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
 from launch_ros.substitutions import FindPackagePrefix
 
 
+def _find_run_script():
+    """run_dashboard.sh 위치를 찾는다. 찾지 못하면 None."""
+    here = Path(__file__)
+    candidates = [
+        # --symlink-install이면 이 파일은 src/kitting_dashboard/launch/의 심볼릭 링크다.
+        here.resolve().parents[1] / 'run_dashboard.sh',
+        # 일반 설치: <저장소>/install/kitting_dashboard/share/kitting_dashboard/launch/
+        here.parents[5] / 'src' / 'kitting_dashboard' / 'run_dashboard.sh'
+        if len(here.parents) > 5 else None,
+    ]
+    for path in candidates:
+        if path is not None and path.is_file():
+            return path
+    return None
+
+
+def _launch_setup(context):
+    use_venv = LaunchConfiguration('use_venv').perform(context).lower() == 'true'
+    if use_venv:
+        script = _find_run_script()
+        if script is not None:
+            return [
+                LogInfo(msg=f'[DASHBOARD] 전용 가상환경으로 실행: {script}'),
+                ExecuteProcess(cmd=['bash', str(script)], output='screen'),
+            ]
+        message = ('[DASHBOARD][경고] run_dashboard.sh를 찾지 못해 시스템 Python으로 실행합니다. '
+                   'fastapi가 없으면 실패합니다.')
+    else:
+        message = '[DASHBOARD] use_venv:=false — 시스템 Python으로 실행합니다.'
+
+    executable = Path(FindPackagePrefix('kitting_dashboard').perform(context)) / 'lib' / 'kitting_dashboard' / 'dashboard'
+    return [LogInfo(msg=message), ExecuteProcess(cmd=[str(executable)], output='screen')]
+
+
 def generate_launch_description():
-    executable = PathJoinSubstitution([FindPackagePrefix('kitting_dashboard'), 'lib', 'kitting_dashboard', 'dashboard'])
-    return LaunchDescription([ExecuteProcess(cmd=[executable], output='screen')])
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'use_venv', default_value='true',
+            description='true면 run_dashboard.sh(.venv-dashboard)로, false면 시스템 Python으로 실행'),
+        OpaqueFunction(function=_launch_setup),
+    ])

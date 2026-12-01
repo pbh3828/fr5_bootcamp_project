@@ -51,7 +51,7 @@ robot:
   v_movel_slow: 5
 
   # 이동 명령의 tool 번호. 1 = TCP. 컨트롤러 Tool 1에 아래 tcp 와 같은 값을 넣는다 (default: 1)
-  tool_num: 1
+  tool_num: 0
   # 이동 명령의 user 번호. 0 = 베이스 = base_link (default: 0)
   user_num: 0
 
@@ -63,7 +63,7 @@ robot:
   # null 이면 한계 여유 확인만 건너뛴다 (MoveIt IK 가 URDF 한계는 이미 지킨다).
   # 꼴: [[j1 아래, j1 위], [j2 아래, j2 위], ... ] 6쌍
   # TODO(B): [실물 확인] FR5 URDF 의 limit 값을 옮긴다. (D09 9.1에 없는 키)
-  joint_limits_deg: [-175, 175],[-265, 85],[-160, 160],[-265,85],[-175,175],[-175,175]
+  joint_limits_deg: [[-175, 175],[-265, 85],[-160, 160],[-265,85],[-175,175],[-175,175]]
   # [이력] 11-30 임현진 null → 메뉴얼상 j1 ~ j6 최대 각도 범위
   # 관절이 한계에서 이 각도 안쪽이면 JOINT_LIMIT 로 본다 (도). default: 5.0 (제안, D09 7.3)
   joint_limit_margin_deg: 5.0
@@ -83,6 +83,7 @@ robot:
   arrive_consecutive: 3
 
   # 명령 응답을 기다리는 시간 (초). 넘으면 206 NODE_TIMEOUT (default: 2.0, 제안 D09 8.3)
+  # [이력] 12-01 박봉현 2.0 → 20.0 → 2.0 (시간 초과 원인은 MoveL 인자 부족으로 cmd 서버가 죽은 것이었음. robot_io.build_movel_point)
   cmd_timeout_s: 2.0
   # /nonrt_state_data 가 이 시간 넘게 안 오면 connected = false (초). default: 0.5 (제안 D09 8.1)
   state_timeout_s: 0.5
@@ -186,7 +187,8 @@ heights:
   # null 이면 모든 이동 액션이 208로 끝난다.
   # TODO(B): [실측 필요] 보관 테이블에서 가장 높은 블록 + 0.10 m (D09 9.1). 작업대의 상자가
   #          더 높으면 높은 쪽을 기준으로 한다 (D12 3.2, D13 8.2의 8번)
-  safe_height_m: 24 ~ 30
+  safe_height_m: 0.25
+  # [이력] 12-01 박봉현 "24 ~ 30" → 0.25 (위 자세 최저 264 mm 아래, 놓는 자세 최고 174 mm 위. Tool 0 기준)
   # 목표 바로 위 접근 높이 (mm). 범위 30 ~ 150 (default: 60, 제안)
   approach_mm: 60
   # 끼울 때 느리게 내려가는 구간 (mm). 범위 5 ~ 50 (default: 15, 제안)
@@ -232,6 +234,55 @@ poses_deg:
   SLOT_VIEW_S8: null
   SLOT_VIEW_S9: null
 
+    # [이력] 12-01 박봉현 팀원 측정표(pick_and_place.xlsx, Tool 0) 위 자세 추가. 고정 자세 Pick·Place 용
+  # 이름은 SLOT_VIEW_<slot_id> 규칙을 따른다 (D07 GoPose, 자세 이름 목록은 D07 9절 19번 미정)
+  # 보관 자리 위 자세. 여기서 SLOT_PICK_<slot_id> 까지 수직으로 내려가 집는다
+  SLOT_ABOVE_S1: [71.841, -81.389, 97.218, -105.626, -89.810, -18.522]
+  SLOT_ABOVE_S2: [75.491, -60.481, 69.111, -98.441, -89.797, -14.872]
+  SLOT_ABOVE_S3: [65.611, -100.841, 116.627, -105.564, -89.833, -24.753]
+  SLOT_ABOVE_S4: [91.661, -99.643, 115.607, -105.838, -89.753, 1.298]
+  SLOT_ABOVE_S5: [90.711, -59.417, 69.063, -99.515, -89.754, 0.348]
+  SLOT_ABOVE_S6: [80.181, -81.763, 97.522, -105.587, -89.782, -10.182]
+  SLOT_ABOVE_S7: [81.957, -61.680, 70.874, -99.028, -89.777, -8.406]
+  SLOT_ABOVE_S8: [77.248, -102.053, 117.964, -105.727, -89.792, -13.115]
+  SLOT_ABOVE_S9: [90.916, -80.982, 96.382, -105.271, -89.754, 0.553]
+  # 상자 구멍 위 자세. 끝 숫자는 hole_index (0부터, D07). 팀원 표의 T 번호 = hole_index + 1
+  HOLE_ABOVE_0: [-86.827, -78.024, 109.176, -121.028, -89.750, 2.111]     # T1
+  HOLE_ABOVE_1: [-87.017, -68.621, 96.366, -117.619, -89.750, 1.921]      # T2
+  HOLE_ABOVE_2: [-80.975, -76.101, 106.738, -120.574, -89.755, 6.782]     # T3
+  HOLE_ABOVE_3: [-81.992, -66.804, 93.882, -116.974, -89.741, 6.545]      # T4
+  HOLE_ABOVE_4: [-74.204, -73.261, 103.130, -119.799, -89.730, 14.246]    # T5
+  HOLE_ABOVE_5: [-76.014, -64.746, 90.719, -115.906, -89.730, 14.631]     # T6
+  HOLE_ABOVE_6: [-69.867, -72.230, 101.518, -119.249, -89.725, 20.040]    # T7
+  HOLE_ABOVE_7: [-71.713, -66.554, 93.445, -116.841, -89.726, 18.213]     # T8
+  HOLE_ABOVE_8: [-72.792, -60.920, 84.779, -113.802, -89.728, 16.543]     # T9
+
+# ---------------- 고정 좌표 시연용 집기·놓기 점 (문서에 없는 칸, 임시) ----------------
+# 팀원 측정표(pick_and_place.xlsx) 값. [x, y, z] mm, base_link, Tool 0 / User 0.
+# 같은 이름 규칙의 위 자세(SLOT_ABOVE_<slot_id>, HOLE_ABOVE_<hole_index>)에서 이 점까지
+# 수직(MoveL)으로 내려간다. 손목 방향은 위 자세 그대로.
+# [이력] 12-01 박봉현 새 칸 추가. HOLE_PLACE_3(T4) x 는 측정표 -184.741 → -187.742
+#        (관절값 순기구학과 위 자세로 확인한 오타)
+taught_points_mm:
+  SLOT_PICK_S1: [-73.013, -550.152, 95.977]
+  SLOT_PICK_S2: [-77.010, -705.125, 95.845]
+  SLOT_PICK_S3: [-73.010, -408.151, 95.829]
+  SLOT_PICK_S4: [114.044, -407.320, 117.514]
+  SLOT_PICK_S5: [110.953, -706.435, 117.824]
+  SLOT_PICK_S6: [8.044, -552.407, 95.001]
+  SLOT_PICK_S7: [4.091, -701.047, 95.292]
+  SLOT_PICK_S8: [12.873, -405.729, 95.008]
+  SLOT_PICK_S9: [110.963, -547.708, 117.850]
+  HOLE_PLACE_0: [-131.266, 521.735, 174.366]    # T1
+  HOLE_PLACE_1: [-133.614, 600.407, 173.321]    # T2
+  HOLE_PLACE_2: [-186.255, 521.273, 167.316]    # T3
+  HOLE_PLACE_3: [-187.742, 600.891, 167.212]    # T4
+  HOLE_PLACE_4: [-252.713, 517.797, 167.606]    # T5
+  HOLE_PLACE_5: [-253.525, 594.946, 167.189]    # T6
+  HOLE_PLACE_6: [-294.373, 505.963, 168.590]    # T7
+  HOLE_PLACE_7: [-292.725, 560.002, 167.331]    # T8
+  HOLE_PLACE_8: [-295.862, 609.779, 167.727]    # T9
+
 # ---------------- 보관 자리 S1~S9 (D12 3.1, 4.2, 5.5) ----------------
 # products.yaml 의 slot_id 와 같은 이름이다. 자리마다:
 #   center_xy_m  자리 바닥 중심 [x, y] (m, base_link). 두 가이드 사이 가운데
@@ -244,16 +295,17 @@ poses_deg:
 #          camera_side 는 보관 테이블을 설치한 뒤 base 축으로 적는다 (D12 5.5).
 slots:
   # 안쪽 줄 (로봇에 가까운 줄, 카메라는 로봇 쪽)
-  S1: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_yellow
-  S2: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_purple
-  S3: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_orange
-  S4: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_red
-  S5: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_blue
+  # [이력] 12-01 박봉현 center_xy_m null → 팀원 측정표 집는 점 x, y (Tool 0, 수직 자세라 TCP x, y 와 같음)
+  S1: {center_xy_m: [-0.0730, -0.5502], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_yellow
+  S2: {center_xy_m: [-0.0770, -0.7051], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_purple
+  S3: {center_xy_m: [-0.0730, -0.4082], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_orange
+  S4: {center_xy_m: [0.1140, -0.4073], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_red
+  S5: {center_xy_m: [0.1110, -0.7064], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_blue
   # 바깥 줄 (로봇에서 먼 줄, 카메라는 로봇 반대쪽)
-  S6: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_yellow
-  S7: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_purple
-  S8: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_orange
-  S9: {center_xy_m: [null, null], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_green
+  S6: {center_xy_m: [0.0080, -0.5524], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_yellow
+  S7: {center_xy_m: [0.0041, -0.7010], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_purple
+  S8: {center_xy_m: [0.0129, -0.4057], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_orange
+  S9: {center_xy_m: [0.1110, -0.5477], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_green
 
 # ---------------- NG 트레이 (D12 7.2) ----------------
 #   center_xy_m  트레이 바닥 중심 [x, y] (m, base_link). 놓는 점은 이 한 곳이다

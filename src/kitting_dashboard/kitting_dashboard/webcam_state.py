@@ -26,3 +26,17 @@ class WebcamState:
             if not ros_ready:
                 state = 'UNAVAILABLE'
             return dict(state=state, age_s=age, width=self.width, height=self.height)
+
+
+class CameraInfoState(WebcamState):
+    """D435 처럼 큰 영상은 파이썬에서 매 장면을 풀지 않고 camera_info(작은 메시지)로 수신 여부만 본다.
+
+    camera_info 는 드라이버가 컬러 영상과 같은 주기로 발행한다 (D11 3절: 2초 안에 들어왔는지로 연결 점을 정함).
+    """
+
+    def receive(self, info):
+        if info.width <= 0 or info.height <= 0:
+            return
+        with self.lock:
+            self.received_at = self.clock()
+            self.width, self.height = info.width, info.height

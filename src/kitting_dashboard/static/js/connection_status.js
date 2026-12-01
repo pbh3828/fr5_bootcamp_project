@@ -1,4 +1,4 @@
-// main에서도 camera와 같은 서버·관절 상태를 표시한다. 영상 상태는 아직 미연결이다.
+// main에서도 camera와 같은 서버·관절·웹캠·D435 상태를 표시한다.
 (() => {
   const server = document.querySelector('#server-connection');
   const joint = document.querySelector('#joint-connection');
@@ -22,9 +22,13 @@
       const status = await response.json();
       setState(status.server === 'READY' ? 'RECEIVING' : 'UNAVAILABLE', status.state);
       document.querySelector('#webcam-connection').dataset.state = status.webcam?.state || 'WAITING';
+      const realsense = document.querySelector('#realsense-connection');
+      if (realsense) realsense.dataset.state = status.realsense?.state || 'WAITING';
     } catch {
       setState('UNAVAILABLE', 'WAITING');
       document.querySelector('#webcam-connection').dataset.state = 'UNAVAILABLE';
+      const realsense = document.querySelector('#realsense-connection');
+      if (realsense) realsense.dataset.state = 'UNAVAILABLE';
     } finally {
       clearTimeout(timeout);
       if (!stopped) timer = setTimeout(update, 1000);
