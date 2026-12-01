@@ -81,8 +81,9 @@ def test_repo_config_loads(config_dir):
     assert all(color_range.h_ranges for color_range in config.colors.values())
     # 11-27 현재 Hand-Eye 는 보정 전이다 (값을 채우면 이 줄을 고친다)
     assert config.hand_eye.parent_frame == "flange"
-    assert not config.hand_eye.ready
-    assert any(HAND_EYE_FILE in reason for reason in config.not_ready())
+    # 보정을 했든 안 했든 ready 와 not_ready 는 서로 맞아야 한다 (값에 매이지 않는 시험, 12-01)
+    hand_eye_reason = any(HAND_EYE_FILE in reason for reason in config.not_ready())
+    assert config.hand_eye.ready == (not hand_eye_reason)
 
 
 def test_hand_eye_filled(config_dir, tmp_path):
@@ -192,14 +193,25 @@ def test_other_part_files(config_dir):
     assert config.box_structure.guide_wall_m == pytest.approx(0.011)
 
 
-def test_cell_not_measured(config_dir):
-    """11-28 현재 cell.yaml 실측 값이 null 이라 not_ready 에 자리·기준 마커가 나온다.
+def test_cell_not_measured(config_dir, tmp_path):
+    """cell.yaml 실측 값이 null 이면 not_ready 에 자리·기준 마커·지그가 나온다.
 
-    [주의] B 가 cell.yaml 을 채우면 이 시험의 기대가 바뀐다. 그때 이 시험을 고친다.
+    [!] 저장소 cell.yaml 은 B 가 채워 가므로, 복사본에서 값을 null 로 바꿔 시험한다 (12-01).
     """
-    config = load_vision_config(config_dir)
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def clear(data):
+        for row in data["slots"].values():
+            row["center_xy_m"] = [None, None]
+            row["floor_z_m"] = None
+        data["ref_marker"]["xyz_m"] = [None, None, None]
+        data["box_jig"] = {"xyz_m": [None, None, None], "yaw_deg": None}
+
+    _edit(config_copy / CELL_FILE, clear)
+    config = load_vision_config(str(config_copy))
     reasons = " ".join(config.not_ready())
     assert "ref_marker" in reasons
+    assert "box_jig" in reasons
     assert not any(slot.measured for slot in config.slots.values())
 
 
@@ -212,4 +224,44 @@ def test_boxes_rejects_wrong_n_2x2(config_dir, tmp_path):
 
     _edit(config_copy / BOXES_FILE, bad)
     with pytest.raises(VisionConfigError, match="n_2x2"):
+        load_vision_config(str(config_copy))
+
+
+# ---------------- markers.box_marker_yaw_deg (12-01) ----------------
+def test_box_marker_yaw_loaded(config_dir, tmp_path):
+    """{마커 번호: 도} 를 rad 로 읽고, 키가 없으면 빈 사전(모두 0°)이다."""
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def set_turn(data):
+        data["markers"]["box_marker_yaw_deg"] = {10: 0.0, 11: 180.0}
+
+    _edit(config_copy / VISION_FILE, set_turn)
+    config = load_vision_config(str(config_copy))
+    assert config.markers.box_marker_yaw_rad == {10: 0.0, 11: pytest.approx(math.pi)}
+
+    def drop_turn(data):
+        data["markers"].pop("box_marker_yaw_deg", None)
+
+    _edit(config_copy / VISION_FILE, drop_turn)
+    assert load_vision_config(str(config_copy)).markers.box_marker_yaw_rad == {}
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        ({99: 180.0}, "마커 99"),
+        ({11: "거꾸로"}, "숫자가 아닙니다"),
+        ({11: 400.0}, "−360 ~ 360"),
+        ([11, 180.0], "사전이어야"),
+    ],
+)
+def test_box_marker_yaw_rejects(config_dir, tmp_path, value, words):
+    """상자 마커가 아닌 번호, 숫자가 아닌 값, 범위 밖, 사전이 아닌 값은 노드가 시작하지 않는다."""
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def set_turn(data):
+        data["markers"]["box_marker_yaw_deg"] = value
+
+    _edit(config_copy / VISION_FILE, set_turn)
+    with pytest.raises(VisionConfigError, match=words):
         load_vision_config(str(config_copy))
