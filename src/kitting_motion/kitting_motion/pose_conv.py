@@ -1,4 +1,4 @@
-"""FAIRINO 자세와 ROS 쿼터니언 변환에 쓰는 순수 함수다."""
+"""FAIRINO 자세와 ROS 쿼터니언 변환, 아래를 보는 TCP 자세와 yaw 선택에 쓰는 순수 함수다 (D09 4절)."""
 
 import math
 from dataclasses import dataclass
@@ -85,3 +85,29 @@ def quaternion_from_rpy(roll: float, pitch: float, yaw: float) -> Quaternion:
             cr * cp * cy + sr * sp * sy,
         )
     )
+
+
+# ---------------- 아래를 보는 TCP 자세와 yaw 선택 (D09 4절) ----------------
+def wrap_deg(angle: float) -> float:
+    """각도를 (-180, 180] 로 맞춘다."""
+    value = math.fmod(float(angle) + 180.0, 360.0)
+    if value <= 0.0:
+        value += 360.0
+    return value - 180.0
+
+
+def choose_yaw(candidate_deg: float, current_rz_deg: float) -> float:
+    """180° 대칭인 두 후보(candidate, candidate+180) 중 지금 손목 각도에 가까운 쪽을 고른다.
+
+    [D09 4.4] 원래는 카메라가 자리 바깥(camera_side)을 향하는 후보가 먼저다. cell.yaml
+    tcp.camera_axis·slots.*.camera_side 가 아직 null 이라 지금은 J6 회전이 적은 쪽을 고른다.
+    """
+    first = wrap_deg(candidate_deg)
+    second = wrap_deg(candidate_deg + 180.0)
+    current = wrap_deg(current_rz_deg)
+    return min((first, second), key=lambda c: abs(wrap_deg(c - current)))
+
+
+def down_pose(x_m: float, y_m: float, z_m: float, yaw_deg: float) -> PoseMM:
+    """아래를 보는 TCP 자세 (mm, 도)."""
+    return PoseMM(x_m * 1000.0, y_m * 1000.0, z_m * 1000.0, 180.0, 0.0, wrap_deg(yaw_deg))

@@ -5,7 +5,11 @@
 - 화면 E-Stop과 정지 해제 서비스를 제공한다.
 - MoveIt `/compute_ik`를 이용한 `/motion/check_reach` 서비스를 제공한다.
 - 이름 붙은 관절 자세를 처리하는 `/motion/go_pose` 액션을 제공한다.
-- Pick·Place 액션은 등록하되 교시·안전 설정 전에는 208로 안전하게 거부한다.
+- Pick·Place 액션: motions.py 가 계산한 직선 경로를 단계마다 실행한다 (D09 5.3·5.4).
+  cell.yaml heights 등 필수값이 null 이면 명령 없이 208 로 거부한다.
+- 고정 자세 Pick·Place: Pick(SOURCE_SLOT, slot_id) 와 Place(TARGET_HOLE, hole_index) 를 좌표(pose)를
+  비워서 보내고 cell.yaml 에 SLOT_ABOVE_/SLOT_PICK_, HOLE_ABOVE_/HOLE_PLACE_ 가 있으면, 교시한 위 자세로
+  MoveJ 한 뒤 수직 MoveL 로 집고 놓는다 (카메라 없이 시연용). 좌표를 주면 위의 좌표 방식으로 간다.
 
 설정은 kitting_bringup/config의 cell.yaml과 gripper.yaml에서 읽는다.
 실행 중에는 별도의 `state_bridge` 노드를 같이 실행하지 않는다.
@@ -30,15 +34,25 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_srvs.srv import Trigger
 
-from .gripper import Gripper, GripperConfig, GripperError, UNKNOWN
+from .gripper import EMPTY, Gripper, GripperConfig, GripperError, UNKNOWN
 from .motions import (
     Motion,
     MotionInterrupted,
     MotionLimits,
+    PickPlaceConfigError,
     SafetyError,
     TaughtPoint,
+    hole_taught_names,
+    load_pick_place_config,
+    load_taught_points,
+    pick_result_code,
+    plan_pick,
+    plan_place,
+    plan_vertical,
+    require_taught_speeds,
+    slot_taught_names,
 )
-from .pose_conv import quaternion_multiply, quaternion_rotate
+from .pose_conv import PoseMM, quaternion_multiply, quaternion_rotate
 from .reach import (
     NO_CONFIG,
     NO_MOVEIT,
@@ -373,6 +387,8 @@ def _parse_motion_configuration(cell_config: Dict[str, Any]) -> MotionConfigurat
             arrive_tol_deg=arrive_tol_deg,
             joint_min=tuple(lower),
             joint_max=tuple(upper),
+            arrive_tol_mm=_number(arrive_tol, "pos_mm", "cell.yaml: robot.arrive_tol"),
+            arrive_tol_rot_deg=_number(arrive_tol, "rot_deg", "cell.yaml: robot.arrive_tol"),
         )
 
     if _optional_number(robot, "j6_ref_deg", "cell.yaml: robot") is None:
@@ -414,6 +430,12 @@ class MotionNode(Node):
         self._config_dir = self._resolve_config_dir()
         self._cell_config = _load_yaml(self._config_dir / "cell.yaml")
         self._gripper_config = _load_yaml(self._config_dir / "gripper.yaml")
+        boxes_path = self._config_dir / "boxes.yaml"
+        self._boxes_config = _load_yaml(boxes_path) if boxes_path.is_file() else None
+        self._pick_place_config = load_pick_place_config(
+            self._cell_config, self._gripper_config, self._boxes_config)
+        self._taught_points, taught_errors = load_taught_points(self._cell_config)
+        self._gripper_activated = False
         self.tcp_tf = TcpTfPublisher(self, self._cell_config)
 
         robot_config = _section(self._cell_config, "robot", "cell.yaml")
@@ -456,6 +478,13 @@ class MotionNode(Node):
             self._gripper_config, "empty_below_mm", "gripper.yaml")
         gripper_verified = _boolean(
             self._gripper_config, "verified", "gripper.yaml")
+        # 고정 자세 Place 에서 놓는 점에서 조금만 열 위치 (%). null 이면 놓는 점에서 바로 다 연다
+        release_partial = _optional_number(
+            self._gripper_config, "release_partial_percent", "gripper.yaml")
+        if release_partial is not None and not 0.0 <= release_partial <= 100.0:
+            raise ConfigError("gripper.yaml: release_partial_percent 는 0~100 이어야 함")
+        self._release_partial_pct: Optional[int] = (
+            None if release_partial is None else int(round(release_partial)))
 
         self._safety_lock = threading.Lock()
         self._goal_lock = threading.Lock()
@@ -516,6 +545,8 @@ class MotionNode(Node):
             default_speed_pct=motion_config.default_speed_pct,
             tool=tool_num,
             user=user_num,
+            speed_scale_pct=_optional_number(
+                robot_config, "speed_scale_percent", "cell.yaml: robot"),
             dry_run=bool(self.get_parameter("dry_run").value),
             log=self.get_logger().info,
         )
@@ -601,6 +632,14 @@ class MotionNode(Node):
         )
         if bool(self.get_parameter("dry_run").value):
             self.get_logger().info("dry_run=true: 이동 명령은 아직 활성화하지 않음")
+        if self._pick_place_config.missing:
+            self.get_logger().warn(
+                "Pick·Place 설정 미완료 (요청 시 208): "
+                + ", ".join(self._pick_place_config.missing)
+            )
+        for message in taught_errors:
+            self.get_logger().warn(f"taught_points_mm 에서 뺀 점: {message}")
+        self._log_taught_ready()
         if self.motion.ready:
             self.get_logger().info(
                 "이동 설정 준비 완료: "
@@ -984,55 +1023,357 @@ class MotionNode(Node):
         msg.state = UNKNOWN
         msg.verified = False
 
+    # ---------------- Pick·Place 실행 (D09 5.3·5.4) ----------------
+    def _stop_requested(self, goal_handle) -> bool:
+        """이동 중 매 주기 확인: 취소·화면 E-STOP·물리 E-STOP·제어기 오류·상태 끊김."""
+        return goal_handle.is_cancel_requested or self._go_pose_precheck() != ResultCode.OK
+
+    def _ensure_gripper_active(self) -> None:
+        """노드가 켜진 뒤 첫 그리퍼 동작 전에 ActGripper(1,1)로 활성화한다 (D09 6.1)."""
+        if self._gripper_activated or self.gripper.dry_run:
+            return
+        self.gripper.activate()
+        self._gripper_activated = True
+
+    def _run_stage(self, goal_handle, feedback, stage: str, steps, label: str) -> None:
+        """단계 이름을 피드백으로 알리고 그 단계의 직선 이동을 차례로 실행한다."""
+        feedback.stage = stage
+        goal_handle.publish_feedback(feedback)
+        for index, step in enumerate(steps, start=1):
+            if self._stop_requested(goal_handle):
+                raise MotionInterrupted(f"{label} {stage} 시작 전 정지 요청")
+            self.get_logger().info(f"{label}[{stage}] {index}/{len(steps)} {step.label}")
+            self.motion.move_linear(
+                f"{label}_{stage}_{index}",
+                step.target,
+                step.speed_pct,
+                stop_requested=lambda: self._stop_requested(goal_handle),
+            )
+
+    def _read_grip(self, msg) -> None:
+        """그리퍼 간격을 읽어 결과 메시지와 /robot/status 에 넣는다."""
+        reading = self.gripper.read_state()
+        msg.width_mm = reading.width_mm
+        msg.state = reading.state
+        msg.verified = reading.verified
+        self.state_bridge.set_grip(reading.width_mm, reading.state, reading.verified)
+
+    def _finish_failure(self, goal_handle, result, label: str, exc: Exception) -> None:
+        """예외를 D07 결과 코드로 바꾸고 goal 을 끝낸다. 움직이던 중이면 정지 명령을 보낸다."""
+        if isinstance(exc, (PickPlaceConfigError, SafetyError)):
+            self.get_logger().warn(f"{label} 실행 거부/중단: {exc}")
+            result.code = ResultCode.MOTION_FAILED
+        elif isinstance(exc, MotionInterrupted):
+            self.get_logger().warn(f"{label} 이동 중단: {exc}")
+            self.motion.stop()
+            if self.state_bridge.soft_estop:
+                result.code = ResultCode.SOFT_ESTOP
+            elif goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+                result.code = ResultCode.CANCELED
+                return
+            else:
+                result.code = ResultCode.ROBOT_FAULT
+        elif isinstance(exc, GripperError):
+            self.get_logger().error(f"{label} 그리퍼 시간 초과/통신 실패: {exc}")
+            self.motion.stop()
+            result.code = ResultCode.NODE_TIMEOUT
+        elif isinstance(exc, CommandError):
+            self.get_logger().error(f"{label} 명령 실패: {exc}")
+            self.motion.stop()
+            result.code = ResultCode.MOTION_FAILED
+        else:
+            self.get_logger().error(f"{label} 예상하지 못한 오류: {exc}")
+            self.motion.stop()
+            result.code = ResultCode.MOTION_FAILED
+        goal_handle.abort()
+
+    # ---------------- 고정 자세 Pick·Place ----------------
+    def _taught_pair(self, above: str, point: str) -> bool:
+        """위 자세(poses_deg)와 점(taught_points_mm)이 둘 다 있으면 True."""
+        return above in self.motion.configured_pose_names and point in self._taught_points
+
+    def _log_taught_ready(self) -> None:
+        """시작할 때 고정 자세로 갈 수 있는 자리와 구멍을 알려 준다."""
+        slots = sorted(
+            {name[len("SLOT_PICK_"):] for name in self._taught_points if name.startswith("SLOT_PICK_")
+             and self._taught_pair("SLOT_ABOVE_" + name[len("SLOT_PICK_"):], name)},
+            key=lambda s: (len(s), s))
+        holes = sorted(
+            int(name[len("HOLE_PLACE_"):]) for name in self._taught_points
+            if name.startswith("HOLE_PLACE_") and name[len("HOLE_PLACE_"):].isdigit()
+            and self._taught_pair("HOLE_ABOVE_" + name[len("HOLE_PLACE_"):], name))
+        if slots or holes:
+            self.get_logger().info(
+                f"고정 자세 Pick 가능 자리: {', '.join(slots) or '없음'} / "
+                f"Place 가능 hole_index: {', '.join(str(h) for h in holes) or '없음'}")
+
+    def _taught_vertical(self, above_name: str, point_name: str,
+                         stage_down: str, stage_up: str):
+        """위 자세에 도착한 뒤 부른다. 지금 TCP 에서 목표 점까지 수직 하강·상승 목록을 만든다."""
+        require_taught_speeds(self._pick_place_config)
+        point = self._taught_points[point_name]
+        if self.motion.dry_run:
+            # dry-run 은 위 자세로 실제로 가지 않으므로 지금 손목 방향과 점의 x, y 로 위 자세를 가정한다
+            now = self.motion.current_tcp()
+            above = PoseMM(point[0], point[1], point[2] + 150.0, now.rx, now.ry, now.rz)
+            self.get_logger().info(f"[dry-run] {above_name} TCP 를 점 위 150 mm 로 가정해 계획합니다")
+        else:
+            above = self.motion.current_tcp()
+        cfg = self._pick_place_config
+        return plan_vertical(
+            above, point,
+            slow_zone_mm=cfg.slow_zone_m * 1000.0, v_fast=cfg.v_fast, v_slow=cfg.v_slow,
+            stage_down=stage_down, stage_up=stage_up, check_xy=not self.motion.dry_run)
+
+    def _move_to_above(self, goal_handle, feedback, stage: str, above_name: str, label: str) -> None:
+        """단계 이름을 알리고 교시한 위 자세로 MoveJ 한다."""
+        feedback.stage = stage
+        goal_handle.publish_feedback(feedback)
+        if self._stop_requested(goal_handle):
+            raise MotionInterrupted(f"{label} {stage} 시작 전 정지 요청")
+        self.get_logger().info(f"{label}[{stage}] MoveJ {above_name}")
+        self.motion.move_named(above_name, stop_requested=lambda: self._stop_requested(goal_handle))
+
+    def _execute_taught_pick(self, goal_handle, result, slot_id: str) -> Pick.Result:
+        """고정 자세 Pick: 위 자세 MoveJ → 수직 하강 → 닫기 → 수직 상승 → 간격 확인."""
+        goal = goal_handle.request
+        label = "Pick"
+        above_name, point_name = slot_taught_names(slot_id)
+        self.get_logger().info(
+            f"Pick 시작(고정 자세): slot={slot_id} item={goal.item_code or '-'} "
+            f"{above_name} → {point_name} {self._taught_points[point_name]} mm")
+        feedback = Pick.Feedback()
+
+        self._ensure_gripper_active()
+        self.gripper.open()
+        self._move_to_above(goal_handle, feedback, "approach", above_name, label)
+        down, up = self._taught_vertical(above_name, point_name, "descend", "lift")
+        self._run_stage(goal_handle, feedback, "descend", down, label)
+
+        feedback.stage = "close"
+        goal_handle.publish_feedback(feedback)
+        if self._stop_requested(goal_handle):
+            raise MotionInterrupted("Pick close 전 정지 요청")
+        self.gripper.close()
+
+        self._run_stage(goal_handle, feedback, "lift", up, label)
+        self._read_grip(result.grip)  # 검사 지점 ① 집은 직후 위
+
+        result.code = pick_result_code(result.grip.state, result.grip.verified)
+        if result.code == ResultCode.OK:
+            goal_handle.succeed()
+        else:
+            goal_handle.abort()
+        self.get_logger().info(
+            f"Pick 끝(고정 자세): code={result.code}, 간격 {result.grip.width_mm:.1f} mm, "
+            f"state={result.grip.state}, verified={result.grip.verified}")
+        return result
+
+    def _execute_taught_place(self, goal_handle, result, hole_index: int) -> Place.Result:
+        """고정 자세 Place: 위 자세 MoveJ → 간격 확인 → 수직 하강 → 열기 → 수직 상승."""
+        label = "Place"
+        above_name, point_name = hole_taught_names(hole_index)
+        self.get_logger().info(
+            f"Place 시작(고정 자세): hole_index={hole_index} "
+            f"{above_name} → {point_name} {self._taught_points[point_name]} mm")
+        feedback = Place.Feedback()
+
+        self._move_to_above(goal_handle, feedback, "transit", above_name, label)
+
+        # 검사 지점 ③ 구멍 위: 블록이 없으면 내려가지 않는다 (D09 5.4, 203)
+        feedback.stage = "above_target"
+        goal_handle.publish_feedback(feedback)
+        self._read_grip(result.grip_above_target)
+        if result.grip_above_target.verified and result.grip_above_target.state == EMPTY:
+            self.get_logger().error("Place: 목표 위에서 그리퍼가 비어 있음 → 203 DROPPED_UNKNOWN")
+            goal_handle.abort()
+            result.code = ResultCode.DROPPED_UNKNOWN
+            return result
+
+        down, up = self._taught_vertical(above_name, point_name, "descend", "retreat")
+        self._run_stage(goal_handle, feedback, "descend", down, label)
+
+        feedback.stage = "release"
+        goal_handle.publish_feedback(feedback)
+        if self._stop_requested(goal_handle):
+            raise MotionInterrupted("Place release 전 정지 요청")
+        self._ensure_gripper_active()
+        partial = self._release_partial_pct
+        if partial is not None:
+            # 놓는 점에서는 조금만 열어 손가락이 옆 블록·구멍 벽을 덜 건드리게 한다
+            self.get_logger().info(f"Place[release] 그리퍼 {partial}% 로 조금 열기")
+            self.gripper.move_percent(partial)
+        else:
+            self.gripper.open()
+
+        self._run_stage(goal_handle, feedback, "retreat", up, label)
+        if partial is not None:
+            # 위 자세 높이로 올라온 뒤 완전히 연다
+            if self._stop_requested(goal_handle):
+                raise MotionInterrupted("Place 완전 열기 전 정지 요청")
+            self.get_logger().info("Place[retreat] 위 자세에서 그리퍼 완전히 열기")
+            self.gripper.open()
+        goal_handle.succeed()
+        result.code = ResultCode.OK
+        self.get_logger().info("Place 끝(고정 자세): code=0")
+        return result
+
+    @staticmethod
+    def _is_zero_position(position) -> bool:
+        return position.x == 0.0 and position.y == 0.0 and position.z == 0.0
+
     def _execute_pick(self, goal_handle) -> Pick.Result:
-        """Pick 1차 안전 뼈대: 좌표 설정 전에는 어떤 명령도 보내지 않는다."""
+        """approach → descend → close → lift (D09 5.3)."""
         result = Pick.Result()
         self._unknown_grip(result.grip)
+        goal = goal_handle.request
+        label = "Pick"
         try:
             if goal_handle.is_cancel_requested:
                 goal_handle.canceled()
                 result.code = ResultCode.CANCELED
                 return result
+            # 설정 누락과 요청 형식은 상태 조회·명령 전에 먼저 거부한다
             self.motion.require_ready()
-            raise SafetyError(
-                "Pick 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            precheck = self._go_pose_precheck()
+            if precheck != ResultCode.OK:
+                goal_handle.abort()
+                result.code = precheck
+                return result
+
+            # top_pose 를 비워 보내면 고정 자세로 간다. 카메라가 top_pose 를 주면 아래 좌표 방식 그대로다.
+            if (int(goal.source_type) == Pick.Goal.SOURCE_SLOT and str(goal.slot_id).strip()
+                    and self._is_zero_position(goal.top_pose.position)):
+                slot_id = str(goal.slot_id).strip().upper()
+                above_name, point_name = slot_taught_names(slot_id)
+                if self._taught_pair(above_name, point_name):
+                    return self._execute_taught_pick(goal_handle, result, slot_id)
+
+            position = goal.top_pose.position
+            if self._is_zero_position(position):
+                # 비어 있는 top_pose 로 (0, 0, 0) 에 가지 않게 막는다
+                raise PickPlaceConfigError(
+                    "top_pose 가 비어 있습니다. 고정 자세로 하려면 cell.yaml 에 "
+                    f"SLOT_ABOVE_<slot_id>·SLOT_PICK_<slot_id> 가 있어야 합니다 (slot_id={goal.slot_id!r})")
+            plan = plan_pick(
+                self._pick_place_config,
+                source_type=int(goal.source_type),
+                item_code=goal.item_code,
+                top_xyz_m=(position.x, position.y, position.z),
+                grasp_yaw_rad=float(goal.grasp_yaw),
+                current=self.motion.current_tcp(),
             )
-        except SafetyError as exc:
-            self.get_logger().warn(f"Pick 실행 거부: {exc}")
-            goal_handle.abort()
-            result.code = ResultCode.MOTION_FAILED
+            self.get_logger().info(
+                f"Pick 시작: {goal.item_code} source={goal.source_type} slot={goal.slot_id} "
+                f"hole={goal.hole_index} 윗면=({position.x:.3f}, {position.y:.3f}, {position.z:.3f}) m"
+            )
+            feedback = Pick.Feedback()
+
+            self._ensure_gripper_active()
+            self.gripper.open()  # D09 5.3: approach 단계에서 연다 (C 는 따로 열지 않는다)
+            self._run_stage(goal_handle, feedback, "approach", plan["approach"], label)
+            self._run_stage(goal_handle, feedback, "descend", plan["descend"], label)
+
+            feedback.stage = "close"
+            goal_handle.publish_feedback(feedback)
+            if self._stop_requested(goal_handle):
+                raise MotionInterrupted("Pick close 전 정지 요청")
+            self.gripper.close()
+
+            self._run_stage(goal_handle, feedback, "lift", plan["lift"], label)
+            self._read_grip(result.grip)  # 검사 지점 ① 집은 직후 위
+
+            result.code = pick_result_code(result.grip.state, result.grip.verified)
+            if result.code == ResultCode.OK:
+                goal_handle.succeed()
+            else:
+                goal_handle.abort()
+            self.get_logger().info(
+                f"Pick 끝: code={result.code}, 간격 {result.grip.width_mm:.1f} mm, "
+                f"state={result.grip.state}, verified={result.grip.verified}"
+            )
             return result
-        except GripperError as exc:
-            self.get_logger().error(f"Pick 그리퍼 시간 초과/통신 실패: {exc}")
-            goal_handle.abort()
-            result.code = ResultCode.NODE_TIMEOUT
+        except Exception as exc:  # noqa: BLE001 - 결과 코드로 바꿔 C 에 돌려준다
+            self._finish_failure(goal_handle, result, label, exc)
             return result
         finally:
             with self._goal_lock:
                 self._goal_reserved = False
 
     def _execute_place(self, goal_handle) -> Place.Result:
-        """Place 1차 안전 뼈대: 좌표 설정 전에는 어떤 명령도 보내지 않는다."""
+        """transit → above_target → descend → release → retreat (D09 5.4)."""
         result = Place.Result()
         self._unknown_grip(result.grip_above_target)
+        goal = goal_handle.request
+        label = "Place"
         try:
             if goal_handle.is_cancel_requested:
                 goal_handle.canceled()
                 result.code = ResultCode.CANCELED
                 return result
             self.motion.require_ready()
-            raise SafetyError(
-                "Place 경로 생성은 아직 비활성입니다. 교시 좌표와 안전 한계를 먼저 설정하세요"
+            precheck = self._go_pose_precheck()
+            if precheck != ResultCode.OK:
+                goal_handle.abort()
+                result.code = precheck
+                return result
+
+            # target_pose 를 비워 보내면 고정 자세로 간다. 좌표를 주면 아래 좌표 방식 그대로다.
+            if (int(goal.target_type) == Place.Goal.TARGET_HOLE and int(goal.hole_index) >= 0
+                    and self._is_zero_position(goal.target_pose.position)):
+                above_name, point_name = hole_taught_names(int(goal.hole_index))
+                if self._taught_pair(above_name, point_name):
+                    return self._execute_taught_place(goal_handle, result, int(goal.hole_index))
+
+            position = goal.target_pose.position
+            if (int(goal.target_type) != Place.Goal.TARGET_NG_TRAY
+                    and self._is_zero_position(position)):
+                # 비어 있는 target_pose 로 (0, 0, 0) 에 가지 않게 막는다
+                raise PickPlaceConfigError(
+                    "target_pose 가 비어 있습니다. 고정 자세로 하려면 cell.yaml 에 "
+                    f"HOLE_ABOVE_<n>·HOLE_PLACE_<n> 가 있어야 합니다 (hole_index={goal.hole_index})")
+            plan = plan_place(
+                self._pick_place_config,
+                target_type=int(goal.target_type),
+                target_xyz_m=(position.x, position.y, position.z),
+                hole_yaw_rad=float(goal.yaw),
+                current=self.motion.current_tcp(),
             )
-        except SafetyError as exc:
-            self.get_logger().warn(f"Place 실행 거부: {exc}")
-            goal_handle.abort()
-            result.code = ResultCode.MOTION_FAILED
+            self.get_logger().info(
+                f"Place 시작: target={goal.target_type} hole={goal.hole_index} slot={goal.slot_id} "
+                f"목표=({position.x:.3f}, {position.y:.3f}, {position.z:.3f}) m"
+            )
+            feedback = Place.Feedback()
+
+            self._run_stage(goal_handle, feedback, "transit", plan["transit"], label)
+            self._run_stage(goal_handle, feedback, "above_target", plan["above_target"], label)
+
+            # 검사 지점 ③ 구멍 위: 간격이 닫혀 있으면(블록 없음) 내려가지 않는다 (T5, 203)
+            self._read_grip(result.grip_above_target)
+            if result.grip_above_target.verified and result.grip_above_target.state == EMPTY:
+                self.get_logger().error("Place: 목표 위에서 그리퍼가 비어 있음 → 203 DROPPED_UNKNOWN")
+                self.motion.stop()
+                goal_handle.abort()
+                result.code = ResultCode.DROPPED_UNKNOWN
+                return result
+
+            self._run_stage(goal_handle, feedback, "descend", plan["descend"], label)
+
+            feedback.stage = "release"
+            goal_handle.publish_feedback(feedback)
+            if self._stop_requested(goal_handle):
+                raise MotionInterrupted("Place release 전 정지 요청")
+            self._ensure_gripper_active()
+            self.gripper.open()
+
+            self._run_stage(goal_handle, feedback, "retreat", plan["retreat"], label)
+            goal_handle.succeed()
+            result.code = ResultCode.OK
+            self.get_logger().info("Place 끝: code=0")
             return result
-        except GripperError as exc:
-            self.get_logger().error(f"Place 그리퍼 시간 초과/통신 실패: {exc}")
-            goal_handle.abort()
-            result.code = ResultCode.NODE_TIMEOUT
+        except Exception as exc:  # noqa: BLE001
+            self._finish_failure(goal_handle, result, label, exc)
             return result
         finally:
             with self._goal_lock:
