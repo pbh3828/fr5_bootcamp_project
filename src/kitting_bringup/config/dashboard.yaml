@@ -29,3 +29,11 @@ realsense_debug_topic: /vision/debug_image
 # 이 시간 넘게 camera_info 가 안 오면 끊김 (초). D11 3절: 2초
 realsense_timeout_s: 2.0
 realsense_jpeg_quality: 70
+
+# 그리퍼 손가락 표시. /robot/status 의 grip.width_mm 을 읽어 화면 모델의 손가락을 여닫는다.
+# 읽기만 하며 그리퍼 명령은 보내지 않는다. 값이 끊기는 시간은 위 stale_timeout_s 를 같이 쓴다.
+robot_status_topic: /robot/status
+# 화면용 URDF 의 손가락 관절 이름. 관절값은 열린 자리에서 한쪽 손가락이 닫힌 거리 (m)
+gripper_joints: [finger_left_joint, finger_right_joint]
+# 다 열었을 때 손가락 사이 간격 (mm). gripper.yaml open_width_mm 과 같게 둔다
+gripper_open_width_mm: 40.0

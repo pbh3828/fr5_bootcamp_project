@@ -35,6 +35,16 @@ function applyPacket(packet) {
       if (field) field.textContent = Number.isFinite(angle) ? `${THREE.MathUtils.radToDeg(angle).toFixed(1)}°` : '—';
     }
   }
+  // 그리퍼 간격(mm)을 손가락 관절값(m)으로 바꾼다. 관절값은 열린 자리에서 한쪽 손가락이 닫힌 거리다.
+  // 측정값이 없으면 손대지 않는다. 처음에는 URDF 기본인 열린 모습이고, 끊긴 뒤에는 마지막 모습이 남는다.
+  const gripper = packet.gripper;
+  if (robot && gripper && gripper.measured && Number.isFinite(gripper.width_mm)) {
+    const open = config.gripper_open_width_mm;
+    const closed = Math.min(Math.max((open - gripper.width_mm) / 2, 0), open / 2) / 1000;
+    for (const name of config.gripper_joints || []) {
+      if (robot.joints[name] && robot.setJointValue(name, closed)) dirty = true;
+    }
+  }
 }
 function connect() {
   socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/joint-states`);

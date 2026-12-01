@@ -21,6 +21,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .grip_state import GripState
 from .joint_state import JointStateStore
 from .ros_bridge import RosBridge
 from .task_link import (NO_REPLY_MESSAGE, SET_TO_BOX, OrderError, TaskStore,
@@ -34,6 +35,14 @@ REALSENSE_DEFAULTS = dict(
     realsense_debug_topic='/vision/debug_image',
     realsense_timeout_s=2.0,
     realsense_jpeg_quality=70,
+)
+
+# dashboard.yaml 에 키가 없을 때 쓰는 그리퍼 표시 기본값.
+# 손가락 관절 이름은 화면용 URDF 와, 열린 간격은 gripper.yaml open_width_mm 과 같게 둔다.
+GRIPPER_DEFAULTS = dict(
+    robot_status_topic='/robot/status',
+    gripper_joints=['finger_left_joint', 'finger_right_joint'],
+    gripper_open_width_mm=40.0,
 )
 
 
@@ -56,8 +65,10 @@ def load_config(path=None):
     if len(config['joint_names']) != len(set(config['joint_names'])):
         raise ValueError('joint_names는 중복될 수 없다.')
     config.setdefault('_config_dir', str(config_path.parent))
-    for key, value in REALSENSE_DEFAULTS.items():
+    for key, value in {**REALSENSE_DEFAULTS, **GRIPPER_DEFAULTS}.items():
         config.setdefault(key, value)
+    if config['gripper_open_width_mm'] <= 0:
+        raise ValueError('gripper_open_width_mm는 양수여야 한다.')
     return config
 
 
@@ -108,8 +119,11 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     tasks = tasks or TaskStore()
     webcam = WebcamState(config['webcam_timeout_s'])
     realsense = CameraInfoState(config['realsense_timeout_s'])
+    # 그리퍼 간격도 관절값과 같은 시간(stale_timeout_s)이 지나면 끊긴 것으로 본다.
+    grip = GripState(config['stale_timeout_s'])
     bridge = bridge or RosBridge(store, config['joint_topic'], webcam, config['webcam_topic'], tasks,
-                                 realsense, config['realsense_info_topic'])
+                                 realsense, config['realsense_info_topic'],
+                                 grip, config['robot_status_topic'])
     boxes, products = load_order_tables(config)
 
     @asynccontextmanager
@@ -125,6 +139,7 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     app = FastAPI(title='Kitting Dashboard', lifespan=lifespan)
     app.state.joint_store = store
     app.state.task_store = tasks
+    app.state.grip_state = grip
 
     @app.get('/api/health')
     async def health():
@@ -151,7 +166,9 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     async def viewer_config():
         return dict(model_url=config['model_url'], packages=config['model_packages'],
                     joint_names=config['joint_names'], joint_topic=config['joint_topic'],
-                    stale_timeout_s=config['stale_timeout_s'])
+                    stale_timeout_s=config['stale_timeout_s'],
+                    gripper_joints=config['gripper_joints'],
+                    gripper_open_width_mm=config['gripper_open_width_mm'])
 
     # ---------------- 작업 연동 ----------------
     @app.get('/api/order-config')
@@ -219,7 +236,10 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
         await socket.accept()
         try:
             while True:
-                await socket.send_json(store.snapshot())
+                # 관절값 묶음에 그리퍼 간격을 함께 실어 보낸다. 화면은 한 연결로 팔과 손가락을 같이 그린다.
+                packet = store.snapshot()
+                packet['gripper'] = grip.snapshot(packet['ros_status'] == 'SUBSCRIBED')
+                await socket.send_json(packet)
                 try:
                     await asyncio.wait_for(socket.receive_text(), timeout=1 / config['broadcast_hz'])
                 except asyncio.TimeoutError:

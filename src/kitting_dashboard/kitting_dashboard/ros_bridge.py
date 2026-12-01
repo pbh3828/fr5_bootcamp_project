@@ -3,6 +3,7 @@
 [구독]  /joint_states (화면 로봇 모델), /webcam/image_raw (영상 수신 상태),
         D435 color/camera_info (손목 카메라 수신 상태. 영상 자체는 web_video_server 가 보낸다)
         /task/state, /task/prompt, /task/event, /inventory/state (C 작업관리자, D07 5.2)
+        /robot/status (B 모션 노드, D07 5.3. 그리퍼 간격만 꺼내 화면 손가락 모형에 쓴다)
 [호출]  /order/submit, /operator/command (C 작업관리자, D07 6.4)
 [!] 로봇을 직접 움직이는 서비스·액션은 부르지 않는다. 작업은 C 를 통해서만 시킨다 (D06, D11 2절).
 kitting_interfaces 를 불러올 수 없으면 작업 연동만 끄고 관절·영상 표시는 그대로 한다.
@@ -18,11 +19,12 @@ SERVICE_TIMEOUT_S = 5.0  # D11 4.3: 5초 안에 응답이 없으면 '응답 없�
 
 class RosBridge:
     def __init__(self, store, topic, webcam=None, webcam_topic=None, tasks=None,
-                 realsense=None, realsense_info_topic=None):
+                 realsense=None, realsense_info_topic=None, grip=None, robot_status_topic=None):
         self.store, self.topic = store, topic
         self.webcam, self.webcam_topic = webcam, webcam_topic
         self.realsense, self.realsense_info_topic = realsense, realsense_info_topic
         self.tasks = tasks
+        self.grip, self.robot_status_topic = grip, robot_status_topic
         self.stop_event = threading.Event()
         self.thread = None
         self.clients = {}
@@ -68,6 +70,21 @@ class RosBridge:
         node.get_logger().info('작업관리자 연동: /task/*, /inventory/state 구독, '
                                '/order/submit, /operator/command 클라이언트')
 
+    def _setup_robot_status(self, node):
+        """B 의 /robot/status 에서 그리퍼 간격을 받는다. 실패해도 관절 표시는 계속한다."""
+        if self.grip is None or not self.robot_status_topic:
+            return
+        try:
+            from kitting_interfaces.msg import RobotStatus
+        except ImportError as exc:
+            node.get_logger().warning(
+                f'그리퍼 간격 표시 비활성: kitting_interfaces 를 불러올 수 없다 ({exc}). '
+                '프로젝트 install/setup.bash 를 source 했는지 확인한다.')
+            return
+        # /robot/status 는 기본 QoS(reliable, depth 10)로 발행된다 (D07 5.3)
+        node.create_subscription(RobotStatus, self.robot_status_topic, self.grip.receive, 10)
+        node.get_logger().info(f'그리퍼 간격을 구독한다: {self.robot_status_topic}')
+
     def _run(self):
         context = node = executor = None
         try:
@@ -95,6 +112,7 @@ class RosBridge:
                                          self.realsense.receive, qos_profile_sensor_data)
                 node.get_logger().info(f'D435 수신 상태를 구독한다: {self.realsense_info_topic}')
             self._setup_task_link(node)
+            self._setup_robot_status(node)
             self.store.set_ros_status('SUBSCRIBED')
             node.get_logger().info(f'화면 표시용 관절 토픽을 구독한다: {self.topic}')
             while not self.stop_event.is_set() and context.ok():

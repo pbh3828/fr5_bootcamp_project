@@ -458,4 +458,145 @@
       k_position="15"
       k_velocity="10" />
   </joint>
+
+  <!-- ======================================================================
+       그리퍼 (DH-Robotics PGEA-100-40, 스트로크 40 mm)
+       화면에 손끝 모양을 보여 주기 위한 링크다. 이 파일은 대시보드 표시 전용이며
+       MoveIt 이 쓰는 URDF 와는 별개다. 충돌 형상과 질량은 넣지 않는다.
+
+       좌표: gripper_base 의 원점은 플랜지 면 중심이다. wrist3_link 에서 z 로 100 mm 앞이고
+             방향은 같다 (cell.yaml flange). +z 가 손가락 방향, x 가 손가락이 닫히는 방향이다.
+       치수: 플랜지 면에서 손가락 끝까지 155 mm (cell.yaml tcp.xyz_mm),
+             다 열었을 때 손가락 사이 간격 40 mm (gripper.yaml open_width_mm) 는 실측값이다.
+             어댑터·몸통·손가락 각각의 크기는 어림값이다. 제조사 CAD 를 구하면 box 를 mesh 로 바꾼다.
+       ====================================================================== -->
+  <link
+    name="gripper_base">
+    <!-- 플랜지에 붙는 어댑터 판: 지름 75 mm, 두께 18 mm (z 0 ~ 18 mm) -->
+    <visual>
+      <origin
+        xyz="0 0 0.009"
+        rpy="0 0 0" />
+      <geometry>
+        <cylinder
+          radius="0.0375"
+          length="0.018" />
+      </geometry>
+      <material
+        name="gripper_adapter">
+        <color
+          rgba="0.55 0.57 0.60 1" />
+      </material>
+    </visual>
+    <!-- 그리퍼 몸통: 닫히는 방향 110 mm, 두께 30 mm, 높이 75 mm (z 18 ~ 93 mm) -->
+    <visual>
+      <origin
+        xyz="0 0 0.0555"
+        rpy="0 0 0" />
+      <geometry>
+        <box
+          size="0.110 0.030 0.075" />
+      </geometry>
+      <material
+        name="gripper_body">
+        <color
+          rgba="0.20 0.21 0.23 1" />
+      </material>
+    </visual>
+  </link>
+  <!-- 그리퍼는 손목 끝 링크에 고정된다. j1 ~ j6 관절값만으로 팔과 함께 움직인다. -->
+  <joint
+    name="wrist3_to_gripper"
+    type="fixed">
+    <origin
+      xyz="0 0 0.1"
+      rpy="0 0 0" />
+    <parent
+      link="wrist3_link" />
+    <child
+      link="gripper_base" />
+  </joint>
+
+  <!-- 손가락 한 개: 두께 8 mm, 폭 20 mm, 길이 62 mm (z 93 ~ 155 mm).
+       링크 원점은 손가락 안쪽 면의 몸통 쪽 끝이다. -->
+  <link
+    name="finger_left">
+    <visual>
+      <origin
+        xyz="0.004 0 0.031"
+        rpy="0 0 0" />
+      <geometry>
+        <box
+          size="0.008 0.020 0.062" />
+      </geometry>
+      <material
+        name="gripper_finger">
+        <color
+          rgba="0.75 0.77 0.80 1" />
+      </material>
+    </visual>
+  </link>
+  <!-- 손가락 관절값은 한쪽 손가락이 열린 자리에서 안쪽으로 닫힌 거리(m)다.
+       0 이면 다 열림(간격 40 mm), 0.020 이면 다 닫힘(간격 0 mm).
+       손가락 사이 간격(mm) = 40 - 2 x 관절값 x 1000.
+       /joint_states 에는 손가락 관절이 없으므로 값을 따로 넣지 않으면 열린 모습으로 보인다. -->
+  <joint
+    name="finger_left_joint"
+    type="prismatic">
+    <origin
+      xyz="0.020 0 0.093"
+      rpy="0 0 0" />
+    <parent
+      link="gripper_base" />
+    <child
+      link="finger_left" />
+    <axis
+      xyz="-1 0 0" />
+    <limit
+      lower="0"
+      upper="0.020"
+      effort="100"
+      velocity="0.1" />
+  </joint>
+
+  <link
+    name="finger_right">
+    <visual>
+      <origin
+        xyz="-0.004 0 0.031"
+        rpy="0 0 0" />
+      <geometry>
+        <box
+          size="0.008 0.020 0.062" />
+      </geometry>
+      <material
+        name="gripper_finger">
+        <color
+          rgba="0.75 0.77 0.80 1" />
+      </material>
+    </visual>
+  </link>
+  <!-- 오른쪽 손가락은 왼쪽과 같은 거리만큼 반대 방향으로 움직인다. -->
+  <joint
+    name="finger_right_joint"
+    type="prismatic">
+    <origin
+      xyz="-0.020 0 0.093"
+      rpy="0 0 0" />
+    <parent
+      link="gripper_base" />
+    <child
+      link="finger_right" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="0"
+      upper="0.020"
+      effort="100"
+      velocity="0.1" />
+    <mimic
+      joint="finger_left_joint"
+      multiplier="1"
+      offset="0" />
+  </joint>
 </robot>
