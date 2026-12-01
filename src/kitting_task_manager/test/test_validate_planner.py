@@ -109,28 +109,36 @@ def test_pt1_accept_with_shortage_warning(cfg):
 
 
 # ---------------- PT-2 순서 계획 (D10 4.1) ----------------
-def test_pt2_premium_order_follows_hole_index(cfg):
-    """PT-2: PREMIUM 주문의 순서가 hole_index 0~8이고 자리가 D10 4.1 표와 같다."""
+def test_pt2_premium_order_small_to_large(cfg):
+    """PT-2: PREMIUM 주문은 1x1(6~8) → 1x2(2~5) → 2x2(0~1) 순서이고 구멍 번호와 자리는 그대로다."""
     jobs = plan_order(_check(cfg, PREMIUM_ITEMS).holes)
-    assert [j.hole_index for j in jobs] == list(range(9))
+    assert [j.hole_index for j in jobs] == [6, 7, 8, 2, 3, 4, 5, 0, 1]
     assert [j.rank for j in jobs] == list(range(9))
-    assert [j.slot_id for j in jobs] == ["S4", "S9", "S6", "S7", "S8", "S7", "S1", "S2", "S3"]
-    assert order_text(jobs) == "순서: 구멍 0, 1, 2, 3, 4, 5, 6, 7, 8"
+    assert [j.hole_size for j in jobs] == ["1x1"] * 3 + ["1x2"] * 4 + ["2x2"] * 2
+    assert [j.slot_id for j in jobs] == ["S1", "S2", "S3", "S6", "S7", "S8", "S7", "S4", "S9"]
+    assert order_text(jobs) == "순서: 구멍 6, 7, 8, 2, 3, 4, 5, 0, 1"
 
 
-def test_pt2_basic_order_follows_hole_index(cfg):
-    """PT-2: BASIC 주문도 hole_index 순서다."""
+def test_pt2_basic_order_small_to_large(cfg):
+    """PT-2: BASIC 주문도 1x1(3~8) → 1x2(1~2) → 2x2(0) 순서다."""
     result = _check(cfg, BASIC_ITEMS, box_type="BASIC")
     assert result.code == ResultCode.OK
-    assert [j.hole_index for j in plan_order(result.holes)] == list(range(9))
+    assert [j.hole_index for j in plan_order(result.holes)] == [3, 4, 5, 6, 7, 8, 1, 2, 0]
+
+
+def test_pt2_order_ignores_input_order(cfg):
+    """PT-2: 주문 목록의 순서가 섞여 있어도 같은 순서가 나온다."""
+    shuffled = list(reversed(PREMIUM_ITEMS))
+    jobs = plan_order(_check(cfg, shuffled).holes)
+    assert [j.hole_index for j in jobs] == [6, 7, 8, 2, 3, 4, 5, 0, 1]
 
 
 def test_pt2_remaining_keeps_rank(cfg):
     """PT-2: 끝난 구멍을 빼도 남은 구멍의 순서는 바뀌지 않는다 (D10 4.3)."""
     jobs = plan_order(_check(cfg, PREMIUM_ITEMS).holes)
-    jobs[0].status = HOLE_DONE
-    jobs[3].status = HOLE_SKIPPED
-    assert [j.hole_index for j in remaining_jobs(jobs)] == [1, 2, 4, 5, 6, 7, 8]
+    jobs[0].status = HOLE_DONE  # 구멍 6
+    jobs[3].status = HOLE_SKIPPED  # 구멍 2
+    assert [j.hole_index for j in remaining_jobs(jobs)] == [7, 8, 3, 4, 5, 0, 1]
 
 
 # ---------------- 04 구멍 목표 계산 (D10 4.2의 1번) ----------------

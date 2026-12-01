@@ -3,9 +3,11 @@
 planner.py
 04 순서 계획: 구멍을 끼우는 차례(rank)를 정한다.
 
-같은 주문이면 항상 같은 순서가 나온다. 순서는 hole_index 그대로다. 모든 블록
-윗면이 바닥에서 50 mm로 같아 키 큰 블록을 마지막에 둘 필요가 없고, 끼울 때
-손가락 끝과 카메라가 먼저 끼운 블록에 닿지 않기 때문이다 (D12 6.1).
+같은 주문이면 항상 같은 순서가 나온다. 순서는 크기가 작은 것부터다
+(1x1 → 1x2 → 2x2). 같은 크기 안에서는 hole_index 순서다. 모든 블록 윗면이 바닥에서
+50 mm로 같아, 어느 순서로 넣어도 끼울 때 손가락 끝과 카메라가 먼저 끼운 블록에
+닿지 않는다 (D12 6.1).
+[이력] 12-01 박준영 시나리오 변경: hole_index 순서 → 크기가 작은 것부터 큰 것 순서
 
 [호출] tree 의 PlanOrder 행동과 CheckReach 요청 만들기 (04 순서 계획. 상자는 보지 않는다)
 [근거] D10 4절, D06 4.4, FR-307 (제안), 시험 PT-2
@@ -13,6 +15,8 @@ planner.py
     블록 윗면' 한 점만 만든다 (slot_reach_point, 제안). D10은 '자리 안 네 귀퉁이의 블록
     위치'와 '관찰 자세'를 적었지만, cell.yaml 에 자리의 크기가 없어 귀퉁이를 계산할 수 없고,
     관찰 자세는 관절 자세라 CheckReach 의 targets(위치, D09 7.2)로 넘길 방법이 문서에 없다.
+    끼우는 순서가 D10 4.1(hole_index 순서)과 다르다. 12-01 시나리오 변경으로 크기가 작은
+    것부터 넣는다 (plan_order).
 ==============================================================================
 """
 
@@ -24,18 +28,27 @@ from typing import Sequence
 from kitting_task_manager.order import HOLE_DONE, HOLE_MANUAL, HOLE_SKIPPED, HoleJob
 
 
+#: 끼우는 차례를 정할 때의 크기 순서. 숫자가 작을수록 먼저 끼운다 (12-01 시나리오 변경)
+SIZE_ORDER = {"1x1": 0, "1x2": 1, "2x2": 2}
+
+
 def plan_order(holes: Sequence[HoleJob]) -> list[HoleJob]:
     """구멍마다 rank를 매기고 끼울 차례대로 돌려준다.
 
-    [반환] rank 순서로 정렬한 새 리스트. 각 HoleJob.rank 가 채워진다
+    [반환] rank 순서로 정렬한 새 리스트. 각 HoleJob.rank 가 0부터 차례로 채워진다
+    [순서] 크기가 작은 것부터 (1x1 → 1x2 → 2x2), 같은 크기 안에서는 hole_index 순서.
+           구멍 번호(hole_index)는 바꾸지 않는다. 바뀌는 것은 끼우는 차례(rank)뿐이다
     [주의] 재시도, '다음으로 건너뛰기', '확인 후 계속', 보충 완료 뒤에도 rank는 바꾸지 않는다
            (D10 4.3).
            그래서 이 함수는 주문마다 한 번만 부른다.
+    [이력] 12-01 박준영 시나리오 변경: rank = hole_index → 크기가 작은 것부터 큰 것 순서
     """
-    for job in holes:
-        job.rank = job.hole_index  # 정렬 키는 hole_index 하나 (D10 4.1)
     # sorted(..., key=...): 원래 리스트는 그대로 두고 정렬한 새 리스트를 만든다.
-    return sorted(holes, key=lambda job: job.rank)
+    # 정렬 키는 (크기 순서, hole_index) 두 값이다.
+    ranked = sorted(holes, key=lambda job: (SIZE_ORDER[job.hole_size], job.hole_index))
+    for rank, job in enumerate(ranked):
+        job.rank = rank
+    return ranked
 
 
 def remaining_jobs(holes: Sequence[HoleJob]) -> list[HoleJob]:
@@ -48,12 +61,16 @@ def remaining_jobs(holes: Sequence[HoleJob]) -> list[HoleJob]:
 
 
 def repair_order(hole_indexes: Sequence[int]) -> list[int]:
-    """06 품질검사에서 고칠 구멍이 여럿일 때의 순서: hole_index 순서 (D10 4.3)."""
+    """06 품질검사에서 고칠 구멍이 여럿일 때 구멍 번호를 나열하는 순서: hole_index 순서 (D10 4.3).
+
+    [주의] 이벤트 문구에 적는 순서다. 실제로 고치는 차례는 끼우는 차례(rank)를 따른다
+           (node.py 의 _next_hole 이 remaining_jobs 로 고른다).
+    """
     return sorted(hole_indexes)
 
 
 def order_text(holes: Sequence[HoleJob]) -> str:
-    """정한 순서를 INFO 이벤트용 한 줄로 만든다. 예: "순서: 구멍 0, 1, 2" (D10 8.2)."""
+    """정한 순서를 INFO 이벤트용 한 줄로 만든다. 예: "순서: 구멍 6, 7, 2, 0" (D10 8.2)."""
     ranked = sorted(holes, key=lambda job: job.rank)
     return "순서: 구멍 " + ", ".join(str(job.hole_index) for job in ranked)
 
