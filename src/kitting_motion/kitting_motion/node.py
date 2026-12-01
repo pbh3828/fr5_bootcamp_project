@@ -1039,6 +1039,18 @@ class MotionNode(Node):
         msg.verified = reading.verified
         self.state_bridge.set_grip(reading.width_mm, reading.state, reading.verified)
 
+    def _refresh_grip_status(self) -> None:
+        """그리퍼를 여닫은 직후의 간격을 /robot/status 에만 반영한다.
+
+        Pick·Place 결과 메시지는 건드리지 않는다. 조회가 실패해도 동작은 계속한다.
+        """
+        try:
+            reading = self.gripper.read_state()
+        except (CommandError, GripperError) as exc:
+            self.get_logger().warn(f"그리퍼 간격 갱신 실패 (동작은 계속): {exc}")
+            return
+        self.state_bridge.set_grip(reading.width_mm, reading.state, reading.verified)
+
     def _finish_failure(self, goal_handle, result, label: str, exc: Exception) -> None:
         """예외를 D07 결과 코드로 바꾸고 goal 을 끝낸다. 움직이던 중이면 정지 명령을 보낸다."""
         if isinstance(exc, (PickPlaceConfigError, SafetyError)):
@@ -1105,6 +1117,7 @@ class MotionNode(Node):
 
             self._ensure_gripper_active()
             self.gripper.open()  # D09 5.3: approach 단계에서 연다 (C 는 따로 열지 않는다)
+            self._refresh_grip_status()  # 연 직후의 간격을 상태 토픽에 반영한다
             self._run_stage(goal_handle, feedback, "approach", plan["approach"], label)
             self._run_stage(goal_handle, feedback, "descend", plan["descend"], label)
 
@@ -1113,6 +1126,7 @@ class MotionNode(Node):
             if self._stop_requested(goal_handle):
                 raise MotionInterrupted("Pick close 전 정지 요청")
             self.gripper.close()
+            self._refresh_grip_status()  # 닫은 직후의 간격을 상태 토픽에 반영한다
 
             self._run_stage(goal_handle, feedback, "lift", plan["lift"], label)
             self._read_grip(result.grip)  # 검사 지점 ① 집은 직후 위
@@ -1186,6 +1200,7 @@ class MotionNode(Node):
                 raise MotionInterrupted("Place release 전 정지 요청")
             self._ensure_gripper_active()
             self.gripper.open()
+            self._refresh_grip_status()  # 놓은 직후의 간격을 상태 토픽에 반영한다
 
             self._run_stage(goal_handle, feedback, "retreat", plan["retreat"], label)
             goal_handle.succeed()
