@@ -12,12 +12,11 @@ import pytest
 import yaml
 
 from kitting_motion.gripper import Gripper, GripperConfig
-from kitting_motion.motions import Motion, MotionLimits, SafetyError
-from kitting_motion.pick_place import (SOURCE_BOX, SOURCE_HOLE, SOURCE_SLOT, TARGET_HOLE,
-                                       TARGET_JIG, TARGET_NG_TRAY, TARGET_SHELF_SLOT,
-                                       PickPlaceConfigError, choose_yaw, load_pick_place_config,
-                                       pick_result_code, plan_pick, plan_place)
-from kitting_motion.pose_conv import PoseMM
+from kitting_motion.motions import (SOURCE_BOX, SOURCE_HOLE, SOURCE_SLOT, TARGET_HOLE,
+                                    TARGET_JIG, TARGET_NG_TRAY, TARGET_SHELF_SLOT, Motion,
+                                    MotionLimits, PickPlaceConfigError, SafetyError,
+                                    load_pick_place_config, pick_result_code, plan_pick, plan_place)
+from kitting_motion.pose_conv import PoseMM, choose_yaw
 
 CONFIG = Path(__file__).resolve().parents[2] / "kitting_bringup" / "config"
 
