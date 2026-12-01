@@ -125,7 +125,8 @@ block:
   # 윗면 변 길이의 허용치 (mm, ±). 범위 1 ~ 10 (default: 5) (D08 4.3)
   size_tolerance_mm: 5
   # 윗면 법선이 수직에서 이보다 더 기울면 tilted 로 보고 잡지 않는다 (도). default: 5
-  tilt_max_deg: 5
+  #! [이력] 12-01 문강호 5 -> 10 (실물 25 mm 윗면이 평평해도 깊이 평면 기울기가 3~7° 로 나옴, S1·S3 detect_block)
+  tilt_max_deg: 10
   # 자리 중심에서 이보다 더 어긋나면 로그로 남긴다 (mm). 잡을 수 있는지는 틈 검사로 정한다.
   # default: 10 (D08 4.3)
   offset_warn_mm: 10
