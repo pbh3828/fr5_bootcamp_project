@@ -296,16 +296,25 @@ taught_points_mm:
 slots:
   # 안쪽 줄 (로봇에 가까운 줄, 카메라는 로봇 쪽)
   # [이력] 12-01 박봉현 center_xy_m null → 팀원 측정표 집는 점 x, y (Tool 0, 수직 자세라 TCP x, y 와 같음)
-  S1: {center_xy_m: [-0.0730, -0.5502], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_yellow
-  S2: {center_xy_m: [-0.0770, -0.7051], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_purple
-  S3: {center_xy_m: [-0.0730, -0.4082], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x1_orange
-  S4: {center_xy_m: [0.1140, -0.4073], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_red
-  S5: {center_xy_m: [0.1110, -0.7064], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_blue
+  #! [이력] 12-01 문강호 floor_z_m null -> -0.072 (임시 추정값. 비전 detect_block·estimate_stock 시험용)
+  #         근거: 1x1 자리 SLOT_PICK z 95.9 mm(Tool 0) - tcp 155 mm = 손가락 끝 약 -59 mm, 여기서 1x1 반 높이 12.5 mm 를 뺐다.
+  #         2x2 자리(SLOT_PICK z 117.7 mm)도 같은 바닥이면 손가락 끝이 바닥 위 약 34 mm 라 앞뒤가 맞다.
+  #         [!] 잡은 높이를 추측한 값이라 ±10 mm 틀릴 수 있다. 그만큼 틀리면 쌓인 개수가 틀린다.
+  #         TODO(A·B): [실측 필요] Tool 1 손가락 끝을 보관 판 윗면에 대고 z(mm)를 읽어 /1000 으로 바꾼다.
+  #                    판 양 끝 두 곳 차이가 2 mm 안이면 9자리에 같은 값을 쓴다.
+  #! [이력] 12-01 문강호 yaw_deg null -> 0.0 (9자리 SLOT_ABOVE 모두 j1 - j6 = 90.36° 로 손목 방향이 같다.
+  #         보관 판이 base 축과 나란하다고 본 값이다. 가이드 줄 방향을 확인한 뒤 0 또는 90 으로 맞춘다)
+  #   camera_side 는 비전이 쓰지 않으므로 null 그대로 둔다 (B의 Pick 이 쓴다).
+  S1: {center_xy_m: [-0.0730, -0.5502], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x1_yellow
+  S2: {center_xy_m: [-0.0770, -0.7051], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x1_purple
+  S3: {center_xy_m: [-0.0730, -0.4082], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x1_orange
+  S4: {center_xy_m: [0.1140, -0.4073], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 2x2_red
+  S5: {center_xy_m: [0.1110, -0.7064], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 2x2_blue
   # 바깥 줄 (로봇에서 먼 줄, 카메라는 로봇 반대쪽)
-  S6: {center_xy_m: [0.0080, -0.5524], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_yellow
-  S7: {center_xy_m: [0.0041, -0.7010], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_purple
-  S8: {center_xy_m: [0.0129, -0.4057], floor_z_m: null, yaw_deg: null, camera_side: null}  # 1x2_orange
-  S9: {center_xy_m: [0.1110, -0.5477], floor_z_m: null, yaw_deg: null, camera_side: null}  # 2x2_green
+  S6: {center_xy_m: [0.0080, -0.5524], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x2_yellow
+  S7: {center_xy_m: [0.0041, -0.7010], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x2_purple
+  S8: {center_xy_m: [0.0129, -0.4057], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x2_orange
+  S9: {center_xy_m: [0.1110, -0.5477], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 2x2_green
 
 # ---------------- NG 트레이 (D12 7.2) ----------------
 #   center_xy_m  트레이 바닥 중심 [x, y] (m, base_link). 놓는 점은 이 한 곳이다

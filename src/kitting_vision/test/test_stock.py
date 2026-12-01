@@ -155,11 +155,17 @@ def test_detect_2x2(config, stacked, count, top_z):
 
 
 def test_detect_slot_not_measured(vision_config):
-    """cell.yaml 자리 값이 null 이면 206 (11-28 저장소 상태)."""
+    """cell.yaml 자리 값이 null 이면 206.
+
+    [주의] 저장소 cell.yaml 의 S1 은 12-01 부터 값이 들어 있다. 그래서 S1 만 null 로 바꾼
+           사본 설정으로 본다 (저장소 값이 바뀌어도 이 시험은 그대로 맞는다).
+    """
+    unmeasured = dataclasses.replace(vision_config.slots["S1"], center_xy_m=None, floor_z_m=None)
+    config = dataclasses.replace(vision_config, slots={**vision_config.slots, "S1": unmeasured})
     scene = Scene((0.28, 0.52), (-0.12, 0.17))
     bundle = scene.render((0.40, 0.0, 0.30))
-    labels = color_segmentation.label_image(bundle.color_bgr, vision_config.colors)
-    result = stock.detect_block(bundle, labels, vision_config, "S1", "1x1_yellow")
+    labels = color_segmentation.label_image(bundle.color_bgr, config.colors)
+    result = stock.detect_block(bundle, labels, config, "S1", "1x1_yellow")
     assert result.code == codes.NODE_TIMEOUT
 
 
