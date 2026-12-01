@@ -34,6 +34,11 @@ open_percent: 100
 # 닫기 위치 (%). MoveGripper(index, 0). 힘 제한으로 블록 폭에서 멈춘다. 범위 0 ~ 100 (default: 0)
 close_percent: 0
 
+# 고정 자세 Place 에서 놓는 점에서 조금만 열 위치 (%). 위 자세(HOLE_ABOVE_*)로 올라온 뒤 open_percent 로 다 연다.
+# null 이면 놓는 점에서 바로 open_percent 로 연다. 75 % ≈ 31.6 mm (아래 대응표, 25 mm 블록과 한쪽 약 3 mm 여유)
+# [이력] 12-01 박봉현 새 키 추가 (D09 9.2에 없음, 제안. 놓을 때 옆 블록·구멍 벽을 덜 건드리려고)
+release_partial_percent: 75
+
 # 그리퍼 속도 (%). 명령 인자가 아니라 Command Server 의 파라미터 gripper_vel 이다.
 # 범위 1 ~ 100 (default: 50, D13 4.1)
 speed_percent: 50

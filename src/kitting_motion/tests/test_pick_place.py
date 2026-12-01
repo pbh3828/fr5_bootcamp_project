@@ -47,6 +47,8 @@ def z_list(steps):
 
 
 def test_real_cell_yaml_is_blocked_until_measured():
+    if (CELL.get("heights") or {}).get("safe_height_m") is not None:
+        pytest.skip("cell.yaml safe_height_m 가 이미 측정돼 있습니다 (12-01)")
     cfg = load_pick_place_config(CELL, GRIPPER, BOXES)
     assert "heights.safe_height_m" in cfg.missing
     with pytest.raises(PickPlaceConfigError, match="safe_height_m"):

@@ -225,7 +225,8 @@ class Motion:
 
         self._ensure_speed_scale()
         reference = self._bank.store_cart(name, target)
-        self._io.call_ok(build_movel_point(reference, speed_pct))
+        # tool, user 를 꼭 같이 보낸다 (robot_io.build_movel_point 주석: 빠지면 cmd 서버가 죽는다)
+        self._io.call_ok(build_movel_point(reference, speed_pct, self._tool, self._user))
         try:
             self._wait_motion_done(timeout_s, stop_requested)
         except BaseException:
@@ -545,3 +546,117 @@ def pick_result_code(grip_state: int, verified: bool) -> int:
     if not verified:
         return 0
     return {HOLDING: 0, EMPTY: 103, ABNORMAL: 104}.get(grip_state, 0)
+
+
+# =====================================================================
+# 고정 자세 Pick·Place (교시한 위 자세 + 집기·놓기 점). 로봇·ROS 없이 시험할 수 있는 순수 계산이다.
+#
+# 팀원이 WebApp(Tool 0)으로 잰 값을 쓴다. 카메라 없이 시연하기 위한 경로이며 문서 설계 밖의 추가다.
+#   cell.yaml poses_deg        SLOT_ABOVE_<slot_id>, HOLE_ABOVE_<hole_index>  (관절값, MoveJ)
+#   cell.yaml taught_points_mm SLOT_PICK_<slot_id>,  HOLE_PLACE_<hole_index>  ([x, y, z] mm, MoveL)
+# 순서: 위 자세로 MoveJ → 지금 손목 방향 그대로 목표 점까지 수직 MoveL → 그리퍼 → 위 자세 높이로 수직 MoveL.
+# 이름 규칙은 SLOT_VIEW_<slot_id> 를 따른다 (D07 GoPose). hole_index 는 0부터 (D07).
+# =====================================================================
+
+TAUGHT_MAX_XY_MM = 5.0      # 위 자세와 목표 점의 x, y 차이 허용값. 넘으면 수직 이동이 아니므로 거부
+TAUGHT_MAX_DROP_MM = 400.0  # 위 자세에서 목표 점까지 내려가는 거리 상한 (교시 실수 방지)
+
+
+def normalize_slot_id(slot_id: Any) -> str:
+    """'s1', ' S1 ', '1' → 'S1'. 형식이 아니면 PickPlaceConfigError."""
+    text = str(slot_id).strip().upper()
+    if text.isdigit():
+        text = "S" + text
+    if len(text) < 2 or text[0] != "S" or not text[1:].isdigit():
+        raise PickPlaceConfigError(f"slot_id 형식이 아닙니다: {slot_id!r} (예: S1)")
+    return "S" + str(int(text[1:]))
+
+
+def slot_taught_names(slot_id: Any) -> Tuple[str, str]:
+    """보관 자리의 (위 자세 이름, 집기 점 이름)."""
+    slot = normalize_slot_id(slot_id)
+    return f"SLOT_ABOVE_{slot}", f"SLOT_PICK_{slot}"
+
+
+def hole_taught_names(hole_index: int) -> Tuple[str, str]:
+    """상자 구멍의 (위 자세 이름, 놓기 점 이름). hole_index 는 0부터."""
+    index = int(hole_index)
+    if index < 0:
+        raise PickPlaceConfigError(f"hole_index 는 0 이상이어야 합니다: {hole_index}")
+    return f"HOLE_ABOVE_{index}", f"HOLE_PLACE_{index}"
+
+
+def load_taught_points(cell: Dict[str, Any]) -> Tuple[Dict[str, Tuple[float, float, float]], List[str]]:
+    """cell.yaml taught_points_mm 를 읽는다. (쓸 수 있는 점, 형식이 틀려 뺀 이름과 이유) 를 돌려준다.
+
+    칸이 없으면 빈 사전이다. 틀린 점 하나 때문에 노드 전체를 멈추지 않고, 그 점만 쓰지 않는다.
+    """
+    section = cell.get("taught_points_mm") if isinstance(cell, dict) else None
+    points: Dict[str, Tuple[float, float, float]] = {}
+    errors: List[str] = []
+    if section is None:
+        return points, errors
+    if not isinstance(section, dict):
+        return points, ["taught_points_mm 는 이름: [x, y, z] 매핑이어야 합니다"]
+    for name, value in section.items():
+        if value is None:
+            continue
+        if (not isinstance(value, (list, tuple)) or len(value) != 3
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)
+                or not all(math.isfinite(float(v)) for v in value)):
+            errors.append(f"{name}: [x, y, z] 숫자 세 개가 아닙니다 ({value!r})")
+            continue
+        points[str(name)] = (float(value[0]), float(value[1]), float(value[2]))
+    return points, errors
+
+
+def require_taught_speeds(cfg: PickPlaceConfig) -> None:
+    """고정 자세 경로가 쓰는 값(속도 두 개, 느린 구간)만 확인한다. 다른 null 은 상관없다."""
+    needed = ("robot.v_movel_fast", "robot.v_movel_slow", "heights.slow_zone_mm")
+    missing = [key for key in needed if key in cfg.missing]
+    if missing:
+        raise PickPlaceConfigError("고정 자세 Pick·Place 설정 미완료: " + ", ".join(missing))
+
+
+def plan_vertical(above: PoseMM, point_mm: Sequence[float], *, slow_zone_mm: float,
+                  v_fast: float, v_slow: float, stage_down: str, stage_up: str,
+                  check_xy: bool = True) -> Tuple[List[Step], List[Step]]:
+    """위 자세 TCP(above)에서 목표 점까지 수직으로 내려가고 다시 올라오는 직선 이동 목록.
+
+    내려갈 때: 목표 + slow_zone 까지 v_fast → 목표까지 v_slow.
+    올라올 때: 목표 + slow_zone 까지 v_slow → 위 자세(above)까지 v_fast.
+    손목 방향(rx, ry, rz)은 위 자세 그대로 쓴다. 위 자세와 목표가 같은 수직선 위가 아니면 거부한다.
+    """
+    x, y, z = (float(v) for v in point_mm)
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        raise PickPlaceConfigError("목표 점에 숫자가 아닌 값이 있습니다")
+    if not (float(v_fast) > 0.0 and float(v_slow) > 0.0):
+        raise PickPlaceConfigError("v_movel_fast·v_movel_slow 는 0보다 커야 합니다")
+    xy_gap = math.hypot(above.x - x, above.y - y)
+    if check_xy and xy_gap > TAUGHT_MAX_XY_MM:
+        raise PickPlaceConfigError(
+            f"위 자세와 목표 점의 x, y 가 {xy_gap:.1f} mm 다릅니다 (허용 {TAUGHT_MAX_XY_MM} mm). "
+            "같은 자리의 위 자세와 점인지 확인하세요")
+    drop = above.z - z
+    if drop <= 0.0:
+        raise PickPlaceConfigError(
+            f"목표 점 z={z:.1f} mm 가 위 자세 z={above.z:.1f} mm 보다 낮지 않습니다")
+    if drop > TAUGHT_MAX_DROP_MM:
+        raise PickPlaceConfigError(
+            f"위 자세에서 목표까지 {drop:.0f} mm 내려가야 합니다 (상한 {TAUGHT_MAX_DROP_MM:.0f} mm)")
+
+    rx, ry, rz = above.rx, above.ry, above.rz
+    slow = max(0.0, float(slow_zone_mm))
+    target = PoseMM(x, y, z, rx, ry, rz)
+    down: List[Step] = []
+    up: List[Step] = []
+    if slow > 0.0 and drop > slow:
+        near = PoseMM(x, y, z + slow, rx, ry, rz)
+        down.append(Step(stage_down, f"목표 위 {slow:.0f} mm 까지 하강", near, float(v_fast)))
+        down.append(Step(stage_down, "목표까지 천천히 하강", target, float(v_slow)))
+        up.append(Step(stage_up, f"목표 위 {slow:.0f} mm 까지 천천히 상승", near, float(v_slow)))
+        up.append(Step(stage_up, "위 자세 높이로 상승", above, float(v_fast)))
+    else:
+        down.append(Step(stage_down, "목표까지 천천히 하강", target, float(v_slow)))
+        up.append(Step(stage_up, "위 자세 높이로 천천히 상승", above, float(v_slow)))
+    return down, up
