@@ -89,6 +89,9 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .set-option input:checked + .set-card { border-color: #26394f; background: #26394f; color: #fff; box-shadow: 0 5px 14px rgba(15,30,48,.22); }
 .set-option input:checked + .set-card .set-check { visibility: visible; }
 .set-option input:focus-visible + .set-card { outline: 3px solid #125dad; outline-offset: 4px; }
+/* 막아 둔 세트 (베이직): 모양은 그대로, 눌러도 선택되지 않는다 */
+.set-option.is-locked { cursor: default; }
+.set-option.is-locked:hover .set-card { border-color: #a6b1bf; }
 .set-help { margin: 14px 0 0; color: #253348; font-size: 14px; line-height: 1.5; }
 
 /* 베이직 상품 구성은 주문 패널 안에서 스크롤한다. */

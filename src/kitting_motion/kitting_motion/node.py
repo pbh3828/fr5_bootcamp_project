@@ -5,7 +5,7 @@
 - 화면 E-Stop과 정지 해제 서비스를 제공한다.
 - MoveIt `/compute_ik`를 이용한 `/motion/check_reach` 서비스를 제공한다.
 - 이름 붙은 관절 자세를 처리하는 `/motion/go_pose` 액션을 제공한다.
-- Pick·Place 액션: pick_place.py 가 계산한 직선 경로를 단계마다 실행한다 (D09 5.3·5.4).
+- Pick·Place 액션: motions.py 가 계산한 직선 경로를 단계마다 실행한다 (D09 5.3·5.4).
   cell.yaml heights 등 필수값이 null 이면 명령 없이 208 로 거부한다.
 
 설정은 kitting_bringup/config의 cell.yaml과 gripper.yaml에서 읽는다.
@@ -36,11 +36,9 @@ from .motions import (
     Motion,
     MotionInterrupted,
     MotionLimits,
+    PickPlaceConfigError,
     SafetyError,
     TaughtPoint,
-)
-from .pick_place import (
-    PickPlaceConfigError,
     load_pick_place_config,
     pick_result_code,
     plan_pick,
