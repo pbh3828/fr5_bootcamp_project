@@ -1,3 +1,0 @@
-07e711c Merge branch 'feature/hj/motion-package' into develop
-5941a34 motion_config delet
-2ebe2b8 motion_config delete
