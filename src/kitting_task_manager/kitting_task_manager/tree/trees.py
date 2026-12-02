@@ -378,7 +378,6 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
         # 아직 재지 않은(null) 목표의 이름. 아래 보관 자리·NG 트레이와 같이 경고로 남긴다
         # [이력] 12-02 문강호 아래 보관 자리 반복문 앞에서 이곳으로 옮겼다 (상자 대기 자리도 쓰려고)
         unmeasured: list[str] = []
-        # if stage is not None:    # 12-02 전
         if stage is not None and stage.measured:
             req.targets.append(_pose_at(stage.xyz_or_zero))
             req.yaws.append(float(stage.yaw_or_zero))
@@ -400,7 +399,6 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
         # [팀원과 상의가 필요] (B) D10 4.2의 3번은 '자리 안 네 귀퉁이의 블록 위치'와 '관찰
         # 자세(SLOT_VIEW_Sn)'를 적었다. cell.yaml 에 자리의 크기가 없어 귀퉁이를 계산할 수
         # 없고, 관찰 자세는 관절 자세라 targets(위치, D09 7.2)로 넘길 방법이 없다
-        # unmeasured: list[str] = []    # 12-02 전 (위 상자 대기 자리 앞으로 옮김)
         # dict.fromkeys: 같은 자리를 여러 구멍이 써도 한 번만, 처음 나온 순서대로 남긴다
         for slot_id in dict.fromkeys(job.slot_id for job in bb.order.holes):
             slot = cfg.slots[slot_id]

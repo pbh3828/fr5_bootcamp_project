@@ -426,7 +426,6 @@ def find_blocks(
             code = f"{size}_{color}" if size and color else ""
             #! [이력] 12-02 문강호 config.products(품목 코드) -> known_kinds(크기_색).
             #         S5 1x2_yellow_2 처럼 코드에 _2 가 붙은 품목도 같은 블록 이름으로 본다
-            # if code not in config.products:    # 12-02 전 (품목 코드로 견줌)
             if code not in known_kinds:
                 code = ""
             stack_height = heights.get(size) or heights.get(expected_size) or block_rules.unit_m

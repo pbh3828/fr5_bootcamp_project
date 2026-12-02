@@ -462,9 +462,6 @@ def plan_pick(cfg: PickPlaceConfig, *, source_type: int, item_code: str,
     """Pick 단계별 이동 (approach → descend → close → lift). close 는 그리퍼만 움직이므로 빈 목록이다."""
     _require(cfg)
     if source_type == SOURCE_BOX:
-        # 12-02 전 (한 줄이었다):
-        # raise PickPlaceConfigError("SOURCE_BOX(상자 꺼내기)는 아직 구현하지 않았습니다
-        #                             (D09 5.3, V9 실측 후)")
         # [이력] 12-02 문강호 상자 꺼내기는 고정 자세(BOX_ABOVE_·BOX_PICK_)로만 간다.
         #        node.py 가 이 함수 전에 그쪽으로 보낸다
         raise PickPlaceConfigError(
@@ -522,9 +519,6 @@ def plan_place(cfg: PickPlaceConfig, *, target_type: int, target_xyz_m: Optional
     """Place 단계별 이동 (transit → above_target → descend → release → retreat)."""
     _require(cfg)
     if target_type == TARGET_JIG:
-        # 12-02 전 (한 줄이었다):
-        # raise PickPlaceConfigError("TARGET_JIG(상자를 지그에 놓기)는 아직 구현하지 않았습니다
-        #                             (D09 5.4, V9 실측 후)")
         # [이력] 12-02 문강호 지그에 놓기는 고정 자세(JIG_ABOVE·JIG_PLACE)로만 간다.
         #        node.py 가 이 함수 전에 그쪽으로 보낸다
         raise PickPlaceConfigError(
@@ -708,8 +702,8 @@ def plan_vertical(above: PoseMM, point_mm: Sequence[float], *, slow_zone_mm: flo
 #       지그에 내려놓는 점 (종류 이름이 붙은 쪽이 먼저)
 # 순서는 블록 고정 자세와 같다: 위 자세 MoveJ → 수직 MoveL → 그리퍼 → 수직 MoveL.
 # 다른 점: 상자 벽이 다 빠질 때까지(heights.box_slow_zone_mm) 느리게 움직이고, 간격 판정을
-#          상자 벽 두께(약 3 mm)로 따로 한다. 블록 기준(빈손 5 mm 이하)이면 상자를 잡아도
-#          빈손이 된다 (boxes.yaml structure.grip 주석의 TODO(B)).
+#          잡는 곳 두께(boxes.yaml structure.grip.wall_thickness_mm, 12-02 손잡이 8 mm)로 따로
+#          한다. 블록 기준(품목 폭 25·50 mm)으로는 상자를 잡았는지 가릴 수 없다.
 # =====================================================================
 
 # taught_points_mm 의 점 이름 앞부분 → 짝이 되는 poses_deg 위 자세 이름 앞부분
@@ -815,8 +809,8 @@ def box_grip_state(width_mm: float, verified: bool, wall_mm: Optional[float],
            간격 ≤ (다 닫힘 + 벽 두께) / 2      → EMPTY   (빈손, 103)
            |간격 - 벽 두께| ≤ tolerance_mm     → HOLDING (잡음)
            그 밖                               → ABNORMAL (비스듬히 잡음, 104)
-    [!] 벽 3 mm, 다 닫힘 1.09 mm 이면 빈손 기준은 약 2.0 mm 다 (boxes.yaml structure.grip 주석의
-        예와 같다).
+    [!] 손잡이 8 mm, 다 닫힘 1.09 mm 이면 빈손 기준은 약 4.5 mm, 잡음은 5 ~ 11 mm 다
+        (boxes.yaml structure.grip 주석과 같다).
     """
     if not verified or wall_mm is None or wall_mm <= 0.0:
         return GRIP_UNKNOWN

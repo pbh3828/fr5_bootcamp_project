@@ -60,15 +60,16 @@ def test_closed_width_from_table():
 
 def test_box_grip_state_uses_wall_thickness_not_block_rule():
     closed = 1.09
-    # 3 mm 벽을 잡으면 HOLDING (블록 기준 empty_below 5 mm 였다면 EMPTY 가 됐다)
-    assert box_grip_state(3.1, True, 3.0, closed, 3.0) == GRIP_HOLDING
-    assert box_grip_state(1.2, True, 3.0, closed, 3.0) == GRIP_EMPTY       # 끝까지 닫힘 = 빈손
-    assert box_grip_state(2.0, True, 3.0, closed, 3.0) == GRIP_EMPTY       # 기준 (1.09 + 3) / 2
-    assert box_grip_state(9.0, True, 3.0, closed, 3.0) == GRIP_ABNORMAL    # 벽보다 많이 벌어짐
-    # 간격을 믿을 수 없거나(V3 전) 벽 두께를 모르면 판정하지 않는다
-    assert box_grip_state(3.1, False, 3.0, closed, 3.0) == GRIP_UNKNOWN
-    assert box_grip_state(3.1, True, None, closed, 3.0) == GRIP_UNKNOWN
-    assert box_grip_state(3.1, True, 0.0, closed, 3.0) == GRIP_UNKNOWN
+    handle = 8.0  # 12-02 손잡이 두께 (바깥 벽 4 + 덧붙인 판 4, boxes.yaml grip.wall_thickness_mm)
+    assert box_grip_state(8.2, True, handle, closed, 3.0) == GRIP_HOLDING
+    assert box_grip_state(1.2, True, handle, closed, 3.0) == GRIP_EMPTY       # 끝까지 닫힘 = 빈손
+    assert box_grip_state(4.5, True, handle, closed, 3.0) == GRIP_EMPTY       # 기준 (1.09 + 8) / 2
+    assert box_grip_state(4.7, True, handle, closed, 3.0) == GRIP_ABNORMAL    # 기준과 5 mm 사이
+    assert box_grip_state(14.0, True, handle, closed, 3.0) == GRIP_ABNORMAL   # 많이 벌어짐
+    # 간격을 믿을 수 없거나(V3 전) 두께를 모르면 판정하지 않는다
+    assert box_grip_state(8.2, False, handle, closed, 3.0) == GRIP_UNKNOWN
+    assert box_grip_state(8.2, True, None, closed, 3.0) == GRIP_UNKNOWN
+    assert box_grip_state(8.2, True, 0.0, closed, 3.0) == GRIP_UNKNOWN
 
 
 def test_box_slow_zone_falls_back_to_slow_zone():

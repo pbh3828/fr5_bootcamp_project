@@ -525,7 +525,6 @@ class VisionConfig:
                 f"{CELL_FILE}: 자리 {', '.join(slots_without_yaw)} 의 yaw_deg 가 null 이라 "
                 "가이드를 판정에서 빼지 못한다 (vision.yaml guides)"
             )
-        # if self.ref_marker.xyz_m is None:    # 12-02 전
         if not self.calibration.check_enabled:
             # [이력] 12-02 문강호 기준 마커 점검을 끈 상태를 시작 로그에 남긴다
             reasons.append(

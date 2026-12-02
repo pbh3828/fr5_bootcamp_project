@@ -259,12 +259,6 @@ def stock_of_view(view: SlotView, config: VisionConfig) -> SlotStockResult:
     if view.blocks:
         result.top_height = max(block.pose.z for block in view.blocks)
     # 블록 이름(크기_색)과 자리 품목의 크기_색을 견준다 (12-02, S5 1x2_yellow_2 = 1x2_yellow)
-    # 12-02 전 (품목 코드로 견줌):
-    # wrong = [
-    #     block.item_code
-    #     for block in view.blocks
-    #     if block.item_code and block.item_code != view.item_code
-    # ]
     kind = config.block_kind_of(view.item_code)
     wrong = [
         block.item_code for block in view.blocks if block.item_code and block.item_code != kind
@@ -448,7 +442,6 @@ def detect_block(
     # 4) 다른 품목 (P2). 블록 이름(크기_색)과 기대 품목의 크기_색을 견준다.
     #! [이력] 12-02 문강호 item_code 비교 -> 크기_색 비교 (S5 1x2_yellow_2 가 201 이 되지 않게).
     #         맞으면 detected_item 은 C 가 보낸 기대 품목 코드 그대로 돌려준다 (C 가 그 값과 견줌)
-    # wrong = [block for block in known if block.item_code != expected]    # 12-02 전
     expected_kind = config.block_kind_of(expected)
     wrong = [block for block in known if block.item_code != expected_kind]
     if wrong:

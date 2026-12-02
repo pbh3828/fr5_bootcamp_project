@@ -1176,7 +1176,6 @@ class MotionNode(Node):
         else:
             above = self.motion.current_tcp()
         cfg = self._pick_place_config
-        # slow = cfg.slow_zone_m * 1000.0    # 12-02 전: 아래 plan_vertical 에 바로 넣었다
         slow = cfg.slow_zone_m * 1000.0 if slow_zone_mm is None else float(slow_zone_mm)
         return plan_vertical(
             above, point,
@@ -1288,8 +1287,8 @@ class MotionNode(Node):
     def _read_box_grip(self, msg, wall_mm: Optional[float]) -> None:
         """그리퍼 간격을 읽어 상자 벽 기준으로 판정하고 결과 메시지와 /robot/status 에 넣는다.
 
-        [!] gripper.read_state() 의 판정은 블록(25 mm) 기준이라 3 mm 벽을 잡아도 EMPTY 가 된다.
-            간격 값만 쓰고 판정은 motions.box_grip_state 로 다시 한다.
+        [!] gripper.read_state() 의 판정은 블록(25 mm) 기준이라 상자 손잡이(8 mm)를 맞게 가리지
+            못한다. 간격 값만 쓰고 판정은 motions.box_grip_state 로 다시 한다.
         """
         reading = self.gripper.read_state()
         state = box_grip_state(reading.width_mm, reading.verified, wall_mm,
