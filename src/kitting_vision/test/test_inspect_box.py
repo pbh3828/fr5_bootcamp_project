@@ -34,13 +34,17 @@ FLOOR_Z = -0.029
 JIG = (0.40, 0.0, 0.0)
 YAW = math.radians(1.5)
 #: PREMIUM 주문 하나 (구멍 0 ~ 8). 2x2 는 0·1, 1x2 는 2 ~ 5, 1x1 은 6 ~ 8
+#! [이력] 12-02 문강호 PREMIUM 9구멍 마일스톤: 2x2_blue 를 products.yaml 에서 뺐다.
+#         구멍 1 은 2x2_green, 구멍 5 는 S5 의 1x2_yellow_2 (같은 노랑 1x2 를 색으로 보는지)
 ORDER = {
     0: "2x2_red",
-    1: "2x2_blue",
+    # 1: "2x2_blue",    # 12-02 전
+    1: "2x2_green",
     2: "1x2_yellow",
     3: "1x2_purple",
     4: "1x2_orange",
-    5: "1x2_yellow",
+    # 5: "1x2_yellow",    # 12-02 전
+    5: "1x2_yellow_2",
     6: "1x1_yellow",
     7: "1x1_purple",
     8: "1x1_orange",

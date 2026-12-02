@@ -525,6 +525,37 @@ ros2 param set /camera/camera rgb_camera.white_balance 5200.0 --no-daemon
 5. **가이드가 없음 (사람, 관리자)**: 블록이 밀려도 잡아 줄 벽이 없습니다. 채울 때 칸 가운데에 맞춰 반듯하게 쌓습니다 (같은 자리 최대 4개, 높이 100 mm). 바닥 높이(`floor_z_m`)는 모든 자리가 테이블 윗면 하나이고, 안전 높이는 테이블 + 0.20 m 입니다.
 6. **색 범위 (A)**: 11/29 grab 화면 값으로는 아홉 개 모두 지금 범위 안이지만, 파랑(H 약 103, 경계 102)과 주황 1x1(일부 화소가 H 179, 빨강 쪽)이 경계에 붙어 있습니다. 매뉴얼 3.3 에서 이 배치로 여러 장 저장해 report 로 확인하고, 필요하면 `vision.yaml` `colors` 경계를 옮깁니다.
 
+#### 7.2.7 *업데이트*: 고정 자세 Pick·Place, MoveL 명령 수정 (12/01)
+
+카메라 없이 시연하려고 **팀원이 WebApp(Tool 0)으로 잰 위 자세와 집기·놓기 점으로 Pick·Place 하는 경로**를 더했습니다 (🟡 12/01, 박봉현. 문서 밖 추가). 인터페이스는 D07 그대로이고, `Pick(SOURCE_SLOT, slot_id)`·`Place(TARGET_HOLE, hole_index)` 를 **pose 를 비워** 보내면 고정 자세로, pose 를 주면 기존 좌표 방식(비전 연동용)으로 갑니다. 위 자세 GoPose 와 S → T 회전 경로는 실물로 확인했습니다.
+
+```bash
+# cmd 서버와 motion_node(dry_run:=false)를 켠 뒤
+ros2 run kitting_motion pick_place --slot S1 --hole T7   # 집어서 놓기
+ros2 run kitting_motion pick_place --slot S1             # 집기만
+ros2 run kitting_motion pick_place --hole 6              # 놓기만 (hole_index 6 = T7)
+```
+
+| 크기 | 집는 자리 | 놓는 곳 (팀원 번호 = hole_index + 1) |
+|---|---|---|
+| 2x2 | S4 · S9 · S5 | T1 · T2 |
+| 1x2 | S8 · S6 · S7 | T3 ~ T6 |
+| 1x1 | S3 · S1 · S2 | T7 ~ T9 |
+
+- **순서**: Pick 은 `SLOT_ABOVE_<id>` 로 MoveJ → 수직 MoveL 하강(끝 15 mm 느리게) → 닫기 → 상승 → 간격 판정. Place 는 `HOLE_ABOVE_<n>` 으로 MoveJ → 빈손이면 203 → 수직 하강 → **그리퍼 75 % 로 조금 열기** → 상승 → **위 자세에서 완전히 열기**.
+- **설정 (`cell.yaml`)**: `poses_deg` 에 `SLOT_ABOVE_S1~S9`, `HOLE_ABOVE_0~8`(이름은 `SLOT_VIEW_<slot_id>` 규칙, hole_index 0부터), 새 칸 `taught_points_mm` 에 `SLOT_PICK_*`, `HOLE_PLACE_*` [x, y, z] mm. `safe_height_m` 0.25, `tool_num` 0(강사님 확인), `slots.*.center_xy_m` 측정표 값.
+- **설정 (`gripper.yaml`, B)**: 새 키 `release_partial_percent: 75` (null 이면 놓는 점에서 바로 다 엶).
+- **실행 명령**: `kitting_motion/pick_place_cli.py` 는 액션 요청만 보냅니다. 움직임과 안전 검사는 motion_node 가 합니다 (D06 10.1).
+
+**주의사항**:
+
+1. **MoveL 인자 (B, 🟢 실물 확인)**: `fairino_hardware_v3_9_7` cmd 서버의 MoveL 은 speed 다음 tool, user 를 끝 검사 없이 읽습니다. `MoveL(CART1,20)` 으로 보내면 서버가 `Segmentation fault` 로 죽습니다. `robot_io.build_movel_point` 가 `MoveL(CART1,20,0,0)` 처럼 보내도록 고쳤습니다 (D09 11절 1번 인자 형식).
+2. **Tool 0 기준 (모두)**: 고정 자세 값과 `safe_height_m` 은 Tool 0(플랜지)으로 잰 값입니다. Tool 1 로 바꾸면 다시 잽니다.
+3. **이동 중 정지 (모두)**: 고정 자세 Pick·Place 를 처음 돌릴 때는 속도 10 %에서 펜던트·물리 E-Stop 을 우선 씁니다.
+4. **RT-13 (A·B)**: 회전 순서 Rz·Ry·Rx 는 맞고(0.0005°), 위치는 URDF 와 약 99 mm 고정 차이가 있습니다. 고정 자세에는 영향이 없지만 MoveIt·비전 좌표를 쓰기 전에 풀어야 합니다 (`kitting_motion/calib/rt13_result.txt`).
+
+자세한 변경 목록(대시보드 포함)은 [docs/changes/feature-bong-ui.md](docs/changes/feature-bong-ui.md) 에 있습니다.
+
 ## 8. 파트 담당에게 넘긴 것
 
 v0.8 개정(11/24 실물 결과 반영)에서 공통 문서에는 다른 파트와 닿는 것만 넣고, 파트 안의 세부는 파트 담당이 정하도록 넘겼습니다. 정해지면 해당 파트 문서에 반영하고, 공통 문서에 닿는 것만 다음 개정에서 함께 고칩니다. v0.7에서 넘긴 항목 중 그리퍼 대응표(11/24 확정), 상자 마커 대안(상자 안 15 mm 마커로 해결), 정지 명령 문자열(`StopMotion()`, 11/24 확정)은 끝났습니다.

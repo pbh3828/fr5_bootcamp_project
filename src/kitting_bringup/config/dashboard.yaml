@@ -18,3 +18,14 @@ webcam_publish_fps: 10
 webcam_jpeg_quality: 80
 webcam_request_timeout_s: 2.5
 webcam_status_interval_s: 1.0
+
+# [이력] 11-30 박봉현 신규 → D435 손목 카메라 영상 (D11 5절 'D435 영상', FR-603)
+# 영상은 web_video_server(video_port)가 MJPEG 로 보낸다. 서버는 camera_info 로 수신 여부만 본다.
+# 토픽 이름은 vision.yaml color_topic·info_topic 과 같게 둔다 (11-26 realsense2_camera 4.59.2 실물 확인).
+realsense_color_topic: /camera/camera/color/image_raw
+realsense_info_topic: /camera/camera/color/camera_info
+# [검출 표시 켜기] 를 누르면 보여 줄 A 의 판정 그림 (vision.yaml publish_debug_image: true 일 때만 나온다)
+realsense_debug_topic: /vision/debug_image
+# 이 시간 넘게 camera_info 가 안 오면 끊김 (초). D11 3절: 2초
+realsense_timeout_s: 2.0
+realsense_jpeg_quality: 70

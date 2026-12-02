@@ -118,8 +118,14 @@ def test_calibration_marker_missing(calibration_config):
 
 
 def test_calibration_not_measured(vision_config):
-    """cell.yaml ref_marker.xyz_m 이 null 이면 206 (비교할 기준이 없다, 11-28 저장소 상태)."""
-    result = marker.check_calibration(_scene_with_ref(vision_config), vision_config)
+    """cell.yaml ref_marker.xyz_m 이 null 이면 206 (비교할 기준이 없다).
+
+    [!] 저장소 cell.yaml 에는 12-01 부터 실측 값이 있으므로 시험 안에서 null 로 바꾼다.
+    """
+    unmeasured = dataclasses.replace(
+        vision_config, ref_marker=dataclasses.replace(vision_config.ref_marker, xyz_m=None)
+    )
+    result = marker.check_calibration(_scene_with_ref(unmeasured), unmeasured)
     assert result.code == codes.NODE_TIMEOUT
 
 

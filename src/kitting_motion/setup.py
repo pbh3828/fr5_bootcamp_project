@@ -23,6 +23,8 @@ setup(
     entry_points={
         "console_scripts": [
             "motion_node = kitting_motion.node:main",
+            # 고정 자세 Pick·Place 실행 명령 (motion_node 에 액션 요청만 보낸다)
+            "pick_place = kitting_motion.pick_place_cli:main",
         ],
     },
 )

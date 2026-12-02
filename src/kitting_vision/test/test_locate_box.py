@@ -54,10 +54,12 @@ def _stage_scene(config, boxes=("BASIC", "PREMIUM"), blocked=()):
     return scene.render((0.40, 0.0, 0.42))
 
 
-def _jig_scene(config, box_type="PREMIUM", contents=None):
-    """지그 장면 (BOX_VIEW, 위 0.36 m)."""
+def _jig_scene(config, box_type="PREMIUM", contents=None, marker_turn=None):
+    """지그 장면 (BOX_VIEW, 위 0.36 m). marker_turn: add_kit_box 와 같음 (None = 설정대로)."""
     scene = Scene((0.22, 0.58), (-0.14, 0.14), floor_z=FLOOR_Z)
-    add_kit_box(scene, config, box_type, JIG, math.radians(1.5), contents or {})
+    add_kit_box(
+        scene, config, box_type, JIG, math.radians(1.5), contents or {}, marker_turn=marker_turn
+    )
     return scene.render((0.40, 0.0, 0.36))
 
 
@@ -152,3 +154,54 @@ def test_debug_locate_image(vision_config, stage_bundle):
     result = marker.locate_box(stage_bundle, vision_config, "BASIC")
     image = debug_view.draw_locate(stage_bundle, vision_config, result)
     assert image.shape == stage_bundle.color_bgr.shape
+
+
+# ---------------- 마커를 붙인 방향 (vision.yaml markers.box_marker_yaw_deg, 12-01) ----------------
+def _with_marker_turn(config, turn_deg: float):
+    """PREMIUM(11)·BASIC(10) 마커 방향을 turn_deg 로 둔 설정."""
+    markers = dataclasses.replace(
+        config.markers, box_marker_yaw_rad={10: math.radians(turn_deg), 11: math.radians(turn_deg)}
+    )
+    return dataclasses.replace(config, markers=markers)
+
+
+@pytest.mark.parametrize("turn_deg", [0.0, 180.0])
+def test_jig_marker_turn_follows_setting(config_with_jig, turn_deg):
+    """마커를 거꾸로(180°) 붙인 상자도 설정에 180 을 적으면 구멍이 제자리에 나온다."""
+    config = _with_marker_turn(config_with_jig, turn_deg)
+    bundle = _jig_scene(config, contents={3: ("1x2_purple", "ok")})
+    result = marker.locate_box(bundle, config, "PREMIUM")
+    assert result.code == codes.OK, result.detail
+    # 상자 yaw 는 마커와 상관없이 1.5° (구멍 7 은 상자 +x 76 mm, 1x1 쪽)
+    # 15 mm 마커 yaw 는 합성 영상에서도 1 ~ 2° 흔들린다 (vision.yaml corner_refine 주석)
+    assert math.degrees(result.box_pose.yaw) == pytest.approx(1.5, abs=2.5)
+    hole_7 = result.holes[7]
+    cos_yaw, sin_yaw = math.cos(math.radians(1.5)), math.sin(math.radians(1.5))
+    assert (hole_7.pose.x, hole_7.pose.y) == pytest.approx(
+        (0.40 + 0.076 * cos_yaw, 0.076 * sin_yaw), abs=0.003
+    )
+    assert [hole.hole_index for hole in result.holes if hole.occupied] == [3]
+    assert "[!]" not in result.detail
+
+
+def test_jig_marker_turn_wrong_setting_hinted(config_with_jig):
+    """설정은 0 인데 실제로는 거꾸로 붙인 상자: 구멍이 뒤집히고, detail 에 방향 알림이 붙는다."""
+    config = _with_marker_turn(config_with_jig, 0.0)
+    bundle = _jig_scene(config, marker_turn=math.pi)
+    result = marker.locate_box(bundle, config, "PREMIUM")
+    assert result.code == codes.OK, result.detail
+    assert abs(math.degrees(result.box_pose.yaw)) == pytest.approx(178.5, abs=2.5)
+    assert "box_marker_yaw_deg" in result.detail
+
+
+def test_stage_marker_turn_wrong_setting_hinted(config_with_places):
+    """상자 대기 자리 K2 에서도 마커 방향이 반대로 보이면 알린다."""
+    config = _with_marker_turn(config_with_places, 0.0)
+    scene = Scene((0.25, 0.55), (-0.17, 0.17), floor_z=FLOOR_Z)
+    add_kit_box(scene, config, "PREMIUM", STAGE["PREMIUM"], math.radians(-1), marker_turn=math.pi)
+    add_kit_box(scene, config, "BASIC", STAGE["BASIC"], math.radians(2))
+    bundle = scene.render((0.40, 0.0, 0.42))
+    result = marker.locate_box(bundle, config, "PREMIUM")
+    assert result.view == "stage"
+    assert result.code == codes.BOX_PROBLEM
+    assert "K2" in result.detail and "box_marker_yaw_deg" in result.detail

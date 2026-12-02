@@ -46,6 +46,13 @@ pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"ROS·py_trees 가 필요
 #: 이 시험만 쓰는 ROS 도메인 번호 (실제 셀과 섞이지 않게 한다)
 TEST_DOMAIN_ID = "231"
 
+#: BASIC_ITEMS 주문에서 가장 먼저 끼우는 구멍. 크기가 작은 것부터 끼우므로 1x1 가운데
+#: 번호가 가장 작은 구멍 3이다 (planner.plan_order, 12-01 시나리오 변경)
+FIRST_HOLE = 3
+#: 주문을 끝까지 했을 때 그 구멍의 자리(S1)에서 정상으로 집는 횟수. 구멍 3과 구멍 6이
+#: 같은 품목(1x1_yellow)이라 다시 집지 않아도 두 번이다
+FIRST_SLOT_PICKS = 2
+
 
 # scope="module": 이 파일의 시험 전체에서 한 번만 준비한다.
 @pytest.fixture(scope="module")
@@ -139,9 +146,10 @@ def test_order_flow_is_plan_box_pick_overview_holes(rig):
     assert place.target_type == action.Place.Goal.TARGET_JIG
     assert place.target_pose.position.x == 0.0  # 놓을 곳은 비운다 (B가 box_jig 를 쓴다)
     assert place.expected_width_mm == pytest.approx(3.0)  # 벽 두께
-    # 구멍 목표는 지그에서 잰 값으로 바뀌었다 (가짜 셀은 x = 0.4 + 구멍 x 를 돌려준다)
+    # 구멍 목표는 지그에서 잰 값으로 바뀌었다 (가짜 셀은 x = 0.4 + 구멍 x 를 돌려준다).
+    # 처음 끼우는 구멍은 구멍 3 이고 boxes.yaml 의 x 는 34 mm 다
     hole_places = [g for name, g, _ in rig.cell.goals if name == "place"]
-    assert hole_places[0].target_pose.position.x == pytest.approx(0.4 - 0.095)
+    assert hole_places[0].target_pose.position.x == pytest.approx(0.4 + 0.034)
 
 
 def test_box_steps_are_published_with_phase_5_and_hole_minus_one(rig):
@@ -921,8 +929,8 @@ def test_inspect_refills_hole_whose_block_fell_onto_the_box(rig):
     (11/25 팀과 정함).
     """
     rig.submit()
-    # 구멍 2(1x2_orange, 자리 S8)를 끼우고 구멍 3으로 넘어간 뒤에 블록이 빠진다
-    assert rig.run_until(lambda: rig.node.bb.job is not None and rig.node.bb.job.hole_index == 3)
+    # 구멍 2(1x2_orange, 자리 S8)를 끼우고 다음 차례인 구멍 0으로 넘어간 뒤에 블록이 빠진다
+    assert rig.run_until(lambda: rig.node.bb.job is not None and rig.node.bb.job.hole_index == 0)
     _drop_block_onto_box(rig, 2)
     report = rig.wait_report()
 
@@ -940,7 +948,8 @@ def test_inspect_refills_hole_whose_block_fell_onto_the_box(rig):
 def test_inspect_halts_when_more_holes_are_empty_than_blocks_on_the_box(rig):
     """06 검사에서 빈 구멍이 상자 위의 남는 블록보다 많으면 203으로 멈춘다 (못 찾은 블록이 있다)."""
     rig.submit()
-    assert rig.run_until(lambda: rig.node.bb.job is not None and rig.node.bb.job.hole_index == 3)
+    # 구멍 1, 2 를 끼우고 다음 차례인 구멍 0으로 넘어간 뒤
+    assert rig.run_until(lambda: rig.node.bb.job is not None and rig.node.bb.job.hole_index == 0)
     _drop_block_onto_box(rig, 1)  # 구멍 1의 블록은 상자 위에 있다
     del rig.cell.holes[2]  # 구멍 2의 블록은 어디로 갔는지 모른다
     prompt = rig.wait_prompt()
@@ -1003,7 +1012,7 @@ def test_protective_stop_is_reported_with_the_action_code(
     report = rig.wait_report()
 
     assert report.result == msg.OrderReport.COMPLETE
-    assert _actions(report) == [(0, stage, 202, "RETRY")]
+    assert _actions(report) == [(FIRST_HOLE, stage, 202, "RETRY")]
     assert [a.case_id for a in report.attempts if a.code == 202] == [case_id]
 
 
@@ -1049,7 +1058,7 @@ def test_retry_after_reinsert_attempts_used_up_picks_the_dropped_block_again(rig
 
     RETRY 가 준 한 번을 '끼운 직후 확인 다시 하기'가 써 버려 같은 창만 다시 뜨면 안 된다.
     """
-    rig.cell.drops_after_place = 3  # 구멍 0: 끼울 때마다 세 번 연속으로 빠진다
+    rig.cell.drops_after_place = 3  # 처음 끼우는 구멍: 끼울 때마다 세 번 연속으로 빠진다
     rig.submit()
     prompt = rig.wait_prompt()
     assert (prompt.code, prompt.allowed) == (109, ("RETRY", "NEXT", "MANUAL_DONE", "ABORT"))
@@ -1063,7 +1072,8 @@ def test_retry_after_reinsert_attempts_used_up_picks_the_dropped_block_again(rig
     assert len(_pose_picks(rig)) == 3  # 블록을 한 번 더 집어 끼웠다
     report = rig.reports.messages[-1]
     assert report.result == msg.OrderReport.COMPLETE
-    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 4  # 3 + RETRY 1번
+    # 3 + RETRY 1번
+    assert max(a.attempt for a in report.attempts if a.hole_index == FIRST_HOLE) == 4
 
 
 def test_reinsert_step_is_published_while_picking_the_dropped_block(rig):
@@ -1071,13 +1081,13 @@ def test_reinsert_step_is_published_while_picking_the_dropped_block(rig):
 
     그 정지 없이 끝난 주문에서도 기록의 stage 는 pick, place, inspect 뿐이다 (D10 8.1).
     """
-    rig.cell.drops_after_place = 1  # 구멍 0: 처음 끼운 블록이 한 번 빠진다
+    rig.cell.drops_after_place = 1  # 처음 끼우는 구멍: 처음 끼운 블록이 한 번 빠진다
     rig.submit()
     report = rig.wait_report()
 
     assert report.result == msg.OrderReport.COMPLETE and len(_pose_picks(rig)) == 1
     seen = [m for m in rig.states.messages if m.step == "reinsert"]
-    assert seen and {(m.phase, m.current_hole) for m in seen} == {(5, 0)}
+    assert seen and {(m.phase, m.current_hole) for m in seen} == {(5, FIRST_HOLE)}
     assert "reinsert" not in {a.stage for a in report.attempts}
 
 
@@ -1175,7 +1185,8 @@ def test_retry_after_move_failure_at_post_insert_check_rechecks_the_hole(rig):
     report = rig.wait_report()
 
     assert report.result == msg.OrderReport.COMPLETE
-    assert len(_slot_picks(rig, slot_id)) == 1 and len(_hole_places(rig, 0)) == 1
+    assert len(_slot_picks(rig, slot_id)) == FIRST_SLOT_PICKS
+    assert len(_hole_places(rig, FIRST_HOLE)) == 1
 
 
 def test_recheck_after_retry_follows_the_rule_of_the_verdict_it_finds(rig):
@@ -1188,27 +1199,27 @@ def test_recheck_after_retry_follows_the_rule_of_the_verdict_it_finds(rig):
     slot_id = rig.node.bb.job.slot_id
     rig.cell.fail_pose["BOX_VIEW"] = [208]
     rig.wait_prompt()
-    # RETRY 뒤의 확인에서 구멍 0 이 덜 끼워진 것으로 나온다
-    rig.cell.verdicts[0] = [msg.HoleInspection.VERDICT_NOT_SEATED]
+    # RETRY 뒤의 확인에서 처음 끼운 구멍이 덜 끼워진 것으로 나온다
+    rig.cell.verdicts[FIRST_HOLE] = [msg.HoleInspection.VERDICT_NOT_SEATED]
 
     rig.press("RETRY")
     report = rig.wait_report()
 
     assert report.result == msg.OrderReport.COMPLETE
-    assert len(_hole_picks(rig, 0)) == 1  # 구멍에서 한 번 빼서
-    assert len(_hole_places(rig, 0)) == 2  # 다시 끼웠다
-    assert len(_slot_picks(rig, slot_id)) == 1  # 자리에서 새로 집지는 않았다
-    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 2
+    assert len(_hole_picks(rig, FIRST_HOLE)) == 1  # 구멍에서 한 번 빼서
+    assert len(_hole_places(rig, FIRST_HOLE)) == 2  # 다시 끼웠다
+    assert len(_slot_picks(rig, slot_id)) == FIRST_SLOT_PICKS  # 자리에서 새로 집지는 않았다
+    assert max(a.attempt for a in report.attempts if a.hole_index == FIRST_HOLE) == 2
 
 
 def test_retry_after_manual_check_could_not_finish_checks_again_without_picking(rig):
     """'확인 후 계속' 뒤 확인하러 가다 이동이 실패 → RETRY: 손으로 끼운 구멍의 확인을 다시 한다."""
-    rig.cell.fail["place"] = [203]  # 구멍 0: 구멍 위에서 블록이 손에 없다 (T5)
+    rig.cell.fail["place"] = [203]  # 처음 끼우는 구멍: 구멍 위에서 블록이 손에 없다 (T5)
     rig.submit()
     assert rig.wait_prompt().code == 203
     slot_id = rig.node.bb.job.slot_id
-    # 관리자가 구멍 0 을 손으로 끼운 뒤 '확인 후 계속'을 누른다. 확인하러 가는 이동이 실패한다
-    rig.cell.holes[0] = rig.node.bb.job.item_code
+    # 관리자가 그 구멍을 손으로 끼운 뒤 '확인 후 계속'을 누른다. 확인하러 가는 이동이 실패한다
+    rig.cell.holes[FIRST_HOLE] = rig.node.bb.job.item_code
     rig.cell.fail_pose["BOX_VIEW"] = [208]
     rig.press("MANUAL_DONE")
     prompt = rig.wait_prompt()
@@ -1217,9 +1228,9 @@ def test_retry_after_manual_check_could_not_finish_checks_again_without_picking(
     rig.press("RETRY")
     report = rig.wait_report()
 
-    assert report.result == msg.OrderReport.COMPLETE and list(report.manual_holes) == [0]
-    assert len(_slot_picks(rig, slot_id)) == 1  # 처음 한 번뿐이다. 다시 집지 않았다
-    assert len(_hole_places(rig, 0)) == 1
+    assert report.result == msg.OrderReport.COMPLETE and list(report.manual_holes) == [FIRST_HOLE]
+    assert len(_slot_picks(rig, slot_id)) == FIRST_SLOT_PICKS  # 이 구멍 몫은 처음 한 번뿐이다
+    assert len(_hole_places(rig, FIRST_HOLE)) == 1
 
 
 # ---------------- 구멍 작업 중 204(상자가 어긋남) 뒤의 RETRY (D10 6.4의 2번) ----------------
@@ -1236,7 +1247,7 @@ def _halt_with_box_shifted_after_first_place(rig):
 def test_retry_after_box_problem_locates_the_box_again_then_rechecks(rig):
     """204 뒤 RETRY: SAFE_LIFT → BOX_VIEW 에서 LocateBox 로 구멍 위치를 다시 구한 뒤 확인을 잇는다.
 
-    이때 구멍 0 은 이미 차 있다. 채우던 중에 다시 잴 때는 찬 구멍을 204로 보지 않는다.
+    이때 처음 끼운 구멍은 이미 차 있다. 채우던 중에 다시 잴 때는 찬 구멍을 204로 보지 않는다.
     """
     slot_id = _halt_with_box_shifted_after_first_place(rig)
     located = len(rig.node.cl_locate_box.requests)
@@ -1253,7 +1264,8 @@ def test_retry_after_box_problem_locates_the_box_again_then_rechecks(rig):
         "go_pose:BOX_VIEW",
         "go_pose:BOX_VIEW",
     ]
-    assert len(_slot_picks(rig, slot_id)) == 1 and len(_hole_places(rig, 0)) == 1
+    assert len(_slot_picks(rig, slot_id)) == FIRST_SLOT_PICKS
+    assert len(_hole_places(rig, FIRST_HOLE)) == 1
 
 
 def test_retry_after_box_problem_stops_again_if_the_box_is_still_wrong(rig):
@@ -1282,7 +1294,7 @@ def test_next_after_box_problem_locates_the_box_again(rig):
     rig.press("NEXT")
     report = rig.wait_report()
 
-    assert report.result == msg.OrderReport.PARTIAL and list(report.skipped_holes) == [0]
+    assert report.result == msg.OrderReport.PARTIAL and list(report.skipped_holes) == [FIRST_HOLE]
     assert len(rig.node.cl_locate_box.requests) == located + 1
     assert rig.cell.goal_names()[before : before + 2] == ["go_pose:SAFE_LIFT", "go_pose:BOX_VIEW"]
 
@@ -1295,7 +1307,7 @@ def test_manual_done_after_box_problem_locates_the_box_again(rig):
     rig.press("MANUAL_DONE")
     report = rig.wait_report()
 
-    assert report.result == msg.OrderReport.COMPLETE and list(report.manual_holes) == [0]
+    assert report.result == msg.OrderReport.COMPLETE and list(report.manual_holes) == [FIRST_HOLE]
     assert len(rig.node.cl_locate_box.requests) == located + 1
 
 
@@ -1373,11 +1385,11 @@ def test_retry_after_other_halt_does_not_locate_the_box_again(rig):
 def test_operator_retry_gives_one_attempt_even_when_attempts_remain(rig):
     """시도가 남은 채 2xx 로 멈춘 구멍도 RETRY 뒤에는 한 번만 더 한다. 실패하면 바로 버튼 창이다.
 
-    구멍 0 이 시도 1에서 이동 실패(208)로 멈춘다. RETRY 뒤의 시도 2가 덜 끼워짐(107)으로
+    처음 끼우는 구멍이 시도 1에서 이동 실패(208)로 멈춘다. RETRY 뒤의 시도 2가 덜 끼워짐(107)으로
     실패하면, 남은 자동 재시도(시도 3)를 하지 않고 창을 다시 연다.
     """
     rig.cell.fail_pose["TRANSIT"] = [208]
-    rig.cell.verdicts[0] = [msg.HoleInspection.VERDICT_NOT_SEATED]
+    rig.cell.verdicts[FIRST_HOLE] = [msg.HoleInspection.VERDICT_NOT_SEATED]
     rig.submit()
     assert rig.wait_prompt().code == 208 and rig.node.bb.job.attempt == 1
 
@@ -1386,15 +1398,15 @@ def test_operator_retry_gives_one_attempt_even_when_attempts_remain(rig):
 
     assert prompt.code == 107
     assert rig.node.bb.job.attempt == 2  # 시도 3을 자동으로 하지 않았다
-    assert len(_hole_picks(rig, 0)) == 0  # 구멍에서 빼서 다시 끼우는 재시도도 하지 않았다
+    assert len(_hole_picks(rig, FIRST_HOLE)) == 0  # 구멍에서 빼서 다시 끼우는 재시도도 하지 않았다
 
     # 한 번 더 누르면 다시 한 번을 받는다: 구멍에서 빼서 다시 끼운다 (시도 3)
     rig.press("RETRY")
     report = rig.wait_report()
 
     assert report.result == msg.OrderReport.COMPLETE
-    assert len(_hole_picks(rig, 0)) == 1
-    assert max(a.attempt for a in report.attempts if a.hole_index == 0) == 3
+    assert len(_hole_picks(rig, FIRST_HOLE)) == 1
+    assert max(a.attempt for a in report.attempts if a.hole_index == FIRST_HOLE) == 3
 
 
 # ---------------- 재개의 첫 동작(SAFE_LIFT)에서 다시 멈췄을 때 ----------------
@@ -1643,7 +1655,7 @@ def test_verified_empty_grip_retry_after_estop_before_grasp_observes_the_slot(ri
 def test_pick_ended_with_motion_failure_is_treated_as_maybe_holding(rig):
     """Pick 이 208(이동 실패)로 끝나도 집었는지는 알 수 없다. 들고 있다고 보고 재관찰로 가린다."""
     rig.cell.grip_verified = False
-    rig.cell.fail["pick"] = [208]  # 구멍 0 의 집기
+    rig.cell.fail["pick"] = [208]  # 처음 끼우는 구멍의 집기
     rig.submit()
     prompt = rig.wait_prompt()
     assert prompt.code == 208 and rig.node.bb.step == "pick"
@@ -1654,7 +1666,7 @@ def test_pick_ended_with_motion_failure_is_treated_as_maybe_holding(rig):
     report = rig.wait_report()
 
     assert report.result == msg.OrderReport.COMPLETE
-    assert len(_slot_picks(rig, slot_id)) == 2  # 블록은 자리에 그대로였다. 다시 집었다
+    assert len(_slot_picks(rig, slot_id)) == FIRST_SLOT_PICKS + 1  # 블록은 자리에 그대로였다. 다시 집었다
     assert _ng_tray_places(rig) == 0
 
 
@@ -1954,7 +1966,7 @@ def test_reset_after_estop_in_halt_window_shows_first_cause_again(rig):
     rig.press("RETRY")
     report = rig.wait_report()
     assert report.result == msg.OrderReport.COMPLETE
-    assert _actions(report) == [(0, "pick", 208, "RETRY")]
+    assert _actions(report) == [(FIRST_HOLE, "pick", 208, "RETRY")]
 
 
 def test_abort_after_estop_in_halt_window_finishes_the_order(rig):

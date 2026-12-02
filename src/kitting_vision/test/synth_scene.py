@@ -201,12 +201,16 @@ def add_kit_box(
     yaw: float,
     contents: dict | None = None,
     blocked_2x2: tuple[int, ...] = (),
+    marker_turn: float | None = None,
 ) -> None:
     """키트 상자 하나를 그린다. origin = 상자 안 마커 중심 (받침판 윗면 높이), yaw = 상자 x 방향.
 
     [인자] contents: {구멍 번호: (품목 코드, 상태)}. 상태 "ok" | "high"(8 mm 덜 끼움) |
                      "small"(1x2 구멍에 1x1 을 한쪽에) | "bottom"(2x2 구멍 바닥에 1x2)
            blocked_2x2: 받침판 높이까지 막은 2x2 구멍 번호 (K2 시험)
+           marker_turn: 마커 +x 에서 상자 +x 까지의 각 (rad). None 이면 설정
+                        (vision.yaml markers.box_marker_yaw_deg) 대로 붙인 상자를 그린다.
+                        값을 주면 설정과 다르게 붙인 상자를 그릴 수 있다 (12-01 마커 방향 시험)
     [!] 구멍 xy 는 boxes.yaml 값, 높이는 structure 값을 쓴다 (설계와 같은 모양).
     """
     from kitting_vision.marker import hole_footprint
@@ -266,8 +270,15 @@ def add_kit_box(
         if hole.hole_index in blocked_2x2:
             seat = origin_z
         scene.fill(hole_x, hole_y, hole_yaw, 2 * half_u + clear, 2 * half_v + clear, seat, BOX_BGR)
+    if marker_turn is None:
+        marker_turn = config.markers.box_marker_yaw_rad.get(box.marker_id, 0.0)
+    # 상자 yaw = 마커 yaw + marker_turn 이므로 마커는 yaw − marker_turn 으로 붙인다
     scene.add_marker(
-        *to_base(0.0, 0.0), yaw, config.markers.box_marker_size_m, box.marker_id, origin_z
+        *to_base(0.0, 0.0),
+        yaw - marker_turn,
+        config.markers.box_marker_size_m,
+        box.marker_id,
+        origin_z,
     )
     for index, (item, state) in (contents or {}).items():
         hole = box.hole(index)

@@ -31,6 +31,8 @@ stock.py (kitting_vision)
   - slot_ids 가 비면 화면에 조금이라도 보이는 자리만 돌려준다 (EstimateStock.srv '그 자세에서 보이는
     모든 자리'). 일부만 보이는 자리는 LEVEL_UNKNOWN 이다.
   - 색을 모르는 블록("")은 다른 품목으로 보지 않는다 (D08 5.2, 재시도로 보냄).
+  - 다른 품목 판정은 item_code 가 아니라 '<크기>_<색>'으로 한다 (config.block_kind_of, 12-02).
+    S5 1x2_yellow_2 와 S6 1x2_yellow 는 같은 노랑 1x2 블록이다 (PREMIUM 9구멍 마일스톤).
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np.ndarray: NumPy 의 n차원 배열(n-dimensional array). 같은 자료형 숫자를 표처럼 칸마다 담는다
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
@@ -256,10 +258,16 @@ def stock_of_view(view: SlotView, config: VisionConfig) -> SlotStockResult:
     result.tilted = any(block.tilted for block in view.blocks)
     if view.blocks:
         result.top_height = max(block.pose.z for block in view.blocks)
+    # 블록 이름(크기_색)과 자리 품목의 크기_색을 견준다 (12-02, S5 1x2_yellow_2 = 1x2_yellow)
+    # 12-02 전 (품목 코드로 견줌):
+    # wrong = [
+    #     block.item_code
+    #     for block in view.blocks
+    #     if block.item_code and block.item_code != view.item_code
+    # ]
+    kind = config.block_kind_of(view.item_code)
     wrong = [
-        block.item_code
-        for block in view.blocks
-        if block.item_code and block.item_code != view.item_code
+        block.item_code for block in view.blocks if block.item_code and block.item_code != kind
     ]
     result.item_matches = not wrong
     result.detected_item = wrong[0] if wrong else ""
@@ -437,8 +445,12 @@ def detect_block(
         result.detail = f"품목을 알 수 있는 윗면 없음: {describe(view.blocks)}"
         return result
     result.found = True
-    # 4) 다른 품목 (P2)
-    wrong = [block for block in known if block.item_code != expected]
+    # 4) 다른 품목 (P2). 블록 이름(크기_색)과 기대 품목의 크기_색을 견준다.
+    #! [이력] 12-02 문강호 item_code 비교 -> 크기_색 비교 (S5 1x2_yellow_2 가 201 이 되지 않게).
+    #         맞으면 detected_item 은 C 가 보낸 기대 품목 코드 그대로 돌려준다 (C 가 그 값과 견줌)
+    # wrong = [block for block in known if block.item_code != expected]    # 12-02 전
+    expected_kind = config.block_kind_of(expected)
+    wrong = [block for block in known if block.item_code != expected_kind]
     if wrong:
         result.code = codes.SLOT_STOCK_MISMATCH
         result.detected_item = wrong[0].item_code

@@ -74,8 +74,10 @@ def build_movej_point(point_name: str, vel: float, tool: int, user: int) -> str:
     return build("MoveJ", point_name, vel, int(tool), int(user))
 
 
-def build_movel_point(point_name: str, vel: float) -> str:
-    return build("MoveL", point_name, vel)
+def build_movel_point(point_name: str, vel: float, tool: int, user: int) -> str:
+    # [12-01 실기] fairino_hardware_v3_9_7 command_server.cpp 의 MoveL 은 speed 다음 tool, user 를
+    # 끝 검사 없이 읽는다. MoveL(CART1,20) 처럼 두 개만 보내면 서버가 Segmentation fault 로 죽는다.
+    return build("MoveL", point_name, vel, int(tool), int(user))
 
 
 def build_stop() -> str:

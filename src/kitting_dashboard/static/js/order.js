@@ -36,6 +36,7 @@ function changeQuantity(input, value) {
     .filter(other => other !== input).reduce((sum, other) => sum + quantity(other), 0);
   const safeValue = Number.isFinite(value) ? Math.trunc(value) : 0;
   input.value = String(Math.max(0, Math.min(Number(group.dataset.limit) - others, safeValue)));
+  document.querySelector('#order-status').hidden = true;  // 선택을 바꾸면 이전 주문 응답을 지운다
   refreshQuantities();
 }
 const setConfigurations = {
@@ -79,14 +80,51 @@ basicOrder.addEventListener('input', event => {
   }
 });
 basicOrder.addEventListener('reset', () => setTimeout(refreshQuantities, 0));
-basicOrder.addEventListener('submit', event => {
+// 선택 완료 → 작업관리자(C)에 주문을 넣는다 (/api/orders → /order/submit, D11 4절).
+// 화면은 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 모션 노드(B)에 시킨다.
+const orderStatus = document.querySelector('#order-status');
+let submitting = false;
+function showOrderStatus(text, tone) {
+  orderStatus.textContent = text;
+  orderStatus.dataset.tone = tone;
+  orderStatus.hidden = false;
+}
+basicOrder.addEventListener('submit', async event => {
   event.preventDefault();
-  if (document.querySelector('#confirm-selection').disabled) return;
-  const summary = groups.flatMap(group => [...group.querySelectorAll('input')]
-    .filter(field => quantity(field) > 0)
-    .map(field => `${document.querySelector(`label[for="${field.id}"]`).textContent} ${quantity(field)}개`));
-  const confirmation = document.querySelector('#selection-confirmation');
-  confirmation.textContent = `${setConfigurations[activeSet].title} 선택 완료: ${summary.join(', ')}. 실제 주문은 전송되지 않았습니다.`;
-  confirmation.hidden = false;
+  const button = document.querySelector('#confirm-selection');
+  if (button.disabled || submitting || !activeSet) return;
+  const task = window.kittingTask || {};
+  if (!task.alive) {
+    showOrderStatus('작업관리자(kitting_task_manager)가 실행 중이 아닙니다. bringup 상태를 확인해 주세요.', 'error');
+    return;
+  }
+  if (task.state && task.state !== 'IDLE') {
+    showOrderStatus('지금은 주문을 받을 수 없습니다. 진행 중인 작업이 끝난 뒤 다시 넣으세요.', 'error');
+    return;
+  }
+  const fields = groups.flatMap(group => [...group.querySelectorAll('input')]);
+  const quantities = Object.fromEntries(fields.map(field => [field.dataset.item, quantity(field)]));
+  const summary = fields.filter(field => quantity(field) > 0)
+    .map(field => `${document.querySelector(`label[for="${field.id}"]`).textContent} ${quantity(field)}개`);
+  const title = setConfigurations[activeSet].title;
+  if (!window.confirm(`${title} (${summary.join(', ')})\n\n이 구성으로 주문을 넣을까요? 로봇이 보관대에서 블록을 집어 상자에 넣기 시작합니다.`)) return;
+
+  submitting = true;
+  button.disabled = true;
+  showOrderStatus('주문을 보내는 중입니다…', 'pending');
+  try {
+    const response = await fetch('/api/orders', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({set: activeSet, quantities}),
+    });
+    const reply = await response.json();
+    showOrderStatus(reply.message || '응답을 해석할 수 없습니다.', reply.ok ? 'ok' : 'error');
+    if (reply.ok) document.querySelector('#task-title')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+  } catch {
+    showOrderStatus('서버가 응답하지 않습니다. 잠시 뒤 다시 누르세요.', 'error');
+  } finally {
+    submitting = false;
+    refreshQuantities();
+  }
 });
 refreshQuantities();
