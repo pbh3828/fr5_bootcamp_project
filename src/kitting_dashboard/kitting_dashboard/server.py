@@ -5,7 +5,9 @@
   POST /api/operator-command  관리자 버튼 → /operator/command
   GET  /api/task              /task/state, /task/prompt, /task/event, /inventory/state 마지막 값
   GET  /api/order-config      상자 구멍 크기와 품목 표 (boxes.yaml, products.yaml)
-  GET  /api/realsense-config  D435 컬러·검출 영상 토픽 (web_video_server 로 보는 영상, D11 5절)
+  GET  /api/realsense-config  D435 컬러·실시간 검출·판정 그림 토픽 (web_video_server 로 보는 영상,
+                              D11 5절. 실시간 검출 live_topic 은 12-02 추가. 화면은 12-02 부터
+                              color_topic, live_topic 만 쓴다)
   GET  /api/robot-model.urdf  화면 모델: 순정 URDF + 그리퍼·카메라·셀 물건
                               (cell_model.py, 12-02 추가)
 [!] 대시보드는 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 B 에 시킨다.
@@ -35,6 +37,7 @@ REALSENSE_DEFAULTS = dict(
     realsense_color_topic='/camera/camera/color/image_raw',
     realsense_info_topic='/camera/camera/color/camera_info',
     realsense_debug_topic='/vision/debug_image',
+    realsense_live_topic='/vision/live_image',
     realsense_timeout_s=2.0,
     realsense_jpeg_quality=70,
 )
@@ -171,6 +174,7 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     async def realsense_config():
         return dict(color_topic=config['realsense_color_topic'],
                     debug_topic=config['realsense_debug_topic'],
+                    live_topic=config['realsense_live_topic'],
                     video_port=config['video_port'], jpeg_quality=config['realsense_jpeg_quality'],
                     request_timeout_s=config['webcam_request_timeout_s'],
                     status_interval_s=config['webcam_status_interval_s'])

@@ -88,6 +88,9 @@ EXTRA_BUFFER_FRAMES = 15
 QOS_DEPTH = 5
 #: ApproximateTimeSynchronizer 의 큐 길이 (제안)
 SYNCHRONIZER_QUEUE_SIZE = 10
+#: 실시간 검출 그림(latest)이 TF 를 기다리는 최대 시간 (s, 12-02 추가).
+#: 짧게 두고, 못 찾으면 TF 없이 그린다
+LIVE_TF_TIMEOUT_S = 0.05
 
 
 class FrameError(Exception):
@@ -223,6 +226,8 @@ class FrameSource:
         self.tf_buffer = Buffer()
         # spin_thread=False: 노드의 실행기(executor)가 TF 구독도 돌린다
         self._tf_listener = TransformListener(self.tf_buffer, node, spin_thread=False)
+        #: 마지막 latest() 가 TF 를 찾았는지 (실시간 검출 그림 머리글용)
+        self._live_tf_ok = False
 
     # ---------------- 콜백 ----------------
 
@@ -280,10 +285,48 @@ class FrameSource:
             camera_info = self._camera_info
         return self._build(chosen, camera_info)
 
+    def latest(self) -> tuple[FrameBundle, bool] | None:
+        """가장 새 컬러·깊이 한 장으로 묶음을 바로 만든다 (기다리지 않음, 12-02 추가).
+
+        [호출] node.py 의 실시간 검출 타이머 (/vision/live_image)
+        [반환] (FrameBundle, TF 를 찾았는지). 영상이나 camera_info 가 아직 없으면 None
+        [주의] 깊이는 한 장이라 서비스(grab, n_frames 장 중앙값)보다 거칠다. 보기용이다.
+               TF 는 가장 최근 값을 LIVE_TF_TIMEOUT_S 까지만 기다리고, 못 찾으면 base = 카메라
+               좌표(단위 변환)로 둔다. 마커와 구멍은 같은 좌표에서 재고 다시 투영하므로 그림은 맞다.
+        [예외] FrameError: 크기나 camera_info 가 틀릴 때 (grab 과 같은 검사)
+        """
+        with self._condition:
+            if not self._pairs or self._camera_info is None:
+                return None
+            chosen = [self._pairs[-1]]
+            camera_info = self._camera_info
+        bundle = self._build(chosen, camera_info, live=True)
+        return bundle, self._live_tf_ok
+
+    def latest_color(self) -> tuple[float, np.ndarray, str] | None:
+        """가장 새 컬러 한 장만 바로 돌려준다 (깊이·TF 없이, 12-02 추가).
+
+        [호출] node.py 의 실시간 영상 타이머 (/vision/live_image, live_view_fps)
+        [반환] (시각 s, BGR (H, W, 3) uint8, 카메라 좌표계 이름). 아직 한 장도 없으면 None
+        [예외] FrameError: 지원하지 않는 인코딩 (image_to_array)
+        """
+        with self._condition:
+            if not self._pairs:
+                return None
+            stamp, color_msg, _ = self._pairs[-1]
+        return stamp, image_to_array(color_msg), color_msg.header.frame_id
+
     def _build(
-        self, chosen: list[tuple[float, Image, Image]], camera_info: CameraInfo
+        self,
+        chosen: list[tuple[float, Image, Image]],
+        camera_info: CameraInfo,
+        live: bool = False,
     ) -> FrameBundle:
-        """고른 묶음들을 FrameBundle 하나로 합친다. [호출] grab()"""
+        """고른 묶음들을 FrameBundle 하나로 합친다. [호출] grab(), latest() (live=True)
+
+        [인자] live: True 면 TF 를 짧게 기다리고, 못 찾으면 예외 대신 단위 변환을 쓴다
+                     (결과는 self._live_tf_ok)
+        """
         config = self._config
         last_stamp, last_color, _ = chosen[-1]
         color = image_to_array(last_color)
@@ -310,6 +353,8 @@ class FrameSource:
             raise FrameError(f"camera_info 오류: {error}") from None
 
         frame_id = last_color.header.frame_id
+        if live:
+            return self._live_bundle(color, depth, intrinsics, last_stamp, frame_id)
         try:
             transform_stamped = self.tf_buffer.lookup_transform(
                 config.base_frame,
@@ -334,5 +379,40 @@ class FrameSource:
             intrinsics=intrinsics,
             base_from_camera=base_from_camera,
             stamp_s=last_stamp,
+            camera_frame=frame_id,
+        )
+
+    def _live_bundle(
+        self,
+        color: np.ndarray,
+        depth: np.ndarray,
+        intrinsics: Intrinsics,
+        stamp_s: float,
+        frame_id: str,
+    ) -> FrameBundle:
+        """latest() 의 묶음: 가장 최근 TF, 못 찾으면 단위 변환 (self._live_tf_ok 에 적음)."""
+        try:
+            transform_stamped = self.tf_buffer.lookup_transform(
+                self._config.base_frame,
+                frame_id,
+                Time(),  # 0 = 가장 최근 값
+                timeout=Duration(seconds=LIVE_TF_TIMEOUT_S),
+            )
+            translation = transform_stamped.transform.translation
+            rotation = transform_stamped.transform.rotation
+            base_from_camera = RigidTransform.from_quaternion(
+                (translation.x, translation.y, translation.z),
+                (rotation.x, rotation.y, rotation.z, rotation.w),
+            )
+            self._live_tf_ok = True
+        except TransformException:
+            base_from_camera = RigidTransform.identity()
+            self._live_tf_ok = False
+        return FrameBundle(
+            color_bgr=color,
+            depth_m=depth,
+            intrinsics=intrinsics,
+            base_from_camera=base_from_camera,
+            stamp_s=stamp_s,
             camera_frame=frame_id,
         )

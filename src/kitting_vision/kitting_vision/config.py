@@ -96,6 +96,16 @@ CORNER_REFINES = ("NONE", "SUBPIX", "CONTOUR", "APRILTAG")
 #: camera_side 로 쓸 수 있는 값과 base XY 방향 (cell.yaml slots, D09 4.4)
 CAMERA_SIDES = {"+x": (1.0, 0.0), "-x": (-1.0, 0.0), "+y": (0.0, 1.0), "-y": (0.0, -1.0)}
 
+#: processing.live_view_hz 가 없을 때의 실시간 검출 주기 (Hz, 12-02 추가, 제안)
+DEFAULT_LIVE_VIEW_HZ = 2.0
+#: processing.live_view_hz 상한 (Hz). 판정 한 번이 약 0.2초라 이보다 빠르면 서비스가 느려진다 (제안)
+MAX_LIVE_VIEW_HZ = 5.0
+#: processing.live_view_fps 가 없을 때의 실시간 영상 발행 주기 (장/s, 12-02 추가).
+#: 컬러 카메라 15 fps 와 같게 둔다 (제안)
+DEFAULT_LIVE_VIEW_FPS = 15.0
+#: processing.live_view_fps 상한 (장/s). D435 컬러 최대 30 fps (제안)
+MAX_LIVE_VIEW_FPS = 30.0
+
 
 class VisionConfigError(Exception):
     """설정 파일이 없거나 값이 맞지 않을 때 낸다. 노드는 이 예외로 시작을 멈춘다."""
@@ -153,6 +163,10 @@ class Processing:
     max_invalid_depth_ratio: float
     #: 색을 볼 때 윗면을 가장자리에서 줄이는 픽셀 수
     edge_erode_px: int
+    #: /vision/live_image (대시보드 실시간 검출 표시) 의 검출 주기 (Hz). 0 이면 끈다 (12-02 추가)
+    live_view_hz: float = DEFAULT_LIVE_VIEW_HZ
+    #: /vision/live_image 영상 발행 주기 (장/s). 마지막 검출 표시를 새 컬러 장마다 덧그린다
+    live_view_fps: float = DEFAULT_LIVE_VIEW_FPS
 
 
 @dataclass(frozen=True)
@@ -795,7 +809,47 @@ def _parse_processing(processing: Mapping[str, Any]) -> Processing:
             f"{where}.max_invalid_depth_ratio",
         ),
         edge_erode_px=int(_required(processing, "edge_erode_px", where)),
+        live_view_hz=_live_view_hz(processing.get("live_view_hz", DEFAULT_LIVE_VIEW_HZ), where),
+        live_view_fps=_live_view_fps(
+            processing.get("live_view_fps", DEFAULT_LIVE_VIEW_FPS), where
+        ),
     )
+
+
+def _live_view_hz(value: Any, where: str) -> float:
+    """vision.yaml processing.live_view_hz (Hz). 키가 없으면 DEFAULT_LIVE_VIEW_HZ, 0 이면 끔.
+
+    [예외] 숫자가 아니거나 0 ~ MAX_LIVE_VIEW_HZ 밖이면 VisionConfigError
+    """
+    try:
+        hz = float(value)
+    except (TypeError, ValueError):
+        raise VisionConfigError(f"{where}.live_view_hz: 숫자여야 합니다 (지금 {value!r})") from None
+    if not 0.0 <= hz <= MAX_LIVE_VIEW_HZ:
+        raise VisionConfigError(
+            f"{where}.live_view_hz: 0 ~ {MAX_LIVE_VIEW_HZ:g} 이어야 합니다 (지금 {hz:g})"
+        )
+    return hz
+
+
+def _live_view_fps(value: Any, where: str) -> float:
+    """vision.yaml processing.live_view_fps (장/s). 키가 없으면 DEFAULT_LIVE_VIEW_FPS.
+
+    [예외] 숫자가 아니거나 0 이하이거나 MAX_LIVE_VIEW_FPS 보다 크면 VisionConfigError
+    [주의] 실시간 표시를 끄는 것은 live_view_hz 0 이다. 이 키는 0 을 받지 않는다
+    """
+    try:
+        fps = float(value)
+    except (TypeError, ValueError):
+        raise VisionConfigError(
+            f"{where}.live_view_fps: 숫자여야 합니다 (지금 {value!r})"
+        ) from None
+    if not 0.0 < fps <= MAX_LIVE_VIEW_FPS:
+        raise VisionConfigError(
+            f"{where}.live_view_fps: 0 보다 크고 {MAX_LIVE_VIEW_FPS:g} 이하여야 합니다 "
+            f"(지금 {fps:g})"
+        )
+    return fps
 
 
 def _parse_block(data: Mapping[str, Any]) -> BlockRules:
