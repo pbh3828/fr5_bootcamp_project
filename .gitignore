@@ -22,3 +22,14 @@ __pycache__/
 # 대시보드 로컬 런타임 및 프런트엔드 빌드 의존성을 제외한다.
 .venv-dashboard*/
 node_modules/
+
+# A 파트 보정 도구(docs/tools/vision_calib)를 그 폴더에서 돌리면 생기는 사진·결과 폴더 (12-02 문강호).
+# 사진은 --out 으로 저장소 밖에 두기를 권한다. 훅은 10 MB 넘는 단일 파일만 막는다
+docs/tools/vision_calib/frames/
+docs/tools/vision_calib/calib/
+docs/tools/vision_calib/hsv/
+docs/tools/vision_calib/cmp/
+docs/tools/vision_calib/markers/
+# YOLO 학습 결과(ultralytics 기본 runs/)와 가중치 파일
+runs/
+*.pt
