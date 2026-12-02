@@ -26,6 +26,14 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   webcam             mode:=real 에서 C922 고정 웹캠을 띄울지 (default: true)
   video_server       MJPEG web_video_server 실행 여부 (default: true)
   dashboard          웹 대시보드 서버 실행 여부 (default: true)
+  motion             mode:=real 에서 kitting_motion motion_node 를 띄울지 (default: true)
+                     cmd 서버(fairino_hardware_v3_9_7 ros2_cmd_server)는 다른 워크스페이스라 따로 켠다
+  dry_run            motion_node 의 dry_run (default: true = 로봇에 이동 명령을 보내지 않음)
+                     실제로 움직일 때만 dry_run:=false
+  task_manager       kitting_task_manager 실행 여부 (default: true)
+                     false: 고정 자세 시연(pick_place)처럼 작업 흐름 없이 로봇·화면만 쓸 때.
+                     로봇이 연결되면 자가 점검(GoPose BOX_VIEW 등)이 자동으로 시작되는데,
+                     관찰 자세가 비어 있는 동안 208 로 멈춰 대시보드에 정지 창이 뜨기 때문이다
 
 [실행 조합 예]
   # 로봇 없이 주문 흐름 확인
@@ -38,14 +46,19 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   ros2 launch kitting_bringup kitting.launch.py mode:=real
   # 실물인데 카메라 없이
   ros2 launch kitting_bringup kitting.launch.py mode:=real camera:=false
+  # 실물 로봇까지 (cmd 서버를 먼저 따로 켠다. 터미널에 fairino_course install 도 source)
+  ros2 launch kitting_bringup kitting.launch.py mode:=real dry_run:=false
+  # 고정 자세 시연: 작업 흐름(자가 점검·주문) 없이 로봇·카메라·화면만
+  ros2 launch kitting_bringup kitting.launch.py mode:=real dry_run:=false task_manager:=false
 
 [띄우는 노드]
-  항상         kitting_task_manager (C)
+  항상         kitting_task_manager (C, task_manager:=true 일 때)
   mode:=fake   fake_vision, fake_webcam, fake_motion (kitting_fake, C)
   mode:=real   realsense2_camera (손목 D435 드라이버, A, camera:=true 일 때)
                vision.yaml camera.exposure·gain·white_balance 를 드라이버에 넘긴다 (README 7.2.5)
                kitting_vision (비전 서비스 5개와 Hand-Eye 정적 TF, A, camera 값과 상관없이)
                kitting_webcam (C922 고정 웹캠, webcam:=true 일 때)
+               kitting_motion motion_node (B, motion:=true 일 때. dry_run 기본 true)
   항상         web_video_server (video_server:=true 일 때)
                kitting_dashboard (dashboard:=true 일 때)
 
@@ -53,7 +66,8 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
     액션을 제공하기 때문이다 (D06 9.3, CONVENTIONS 4절).
 [주의] 이 파일에는 파트 C의 노드만 있다. 다른 파트는 자기 패키지를 올릴 때 여기에 더한다.
     A: realsense2_camera 와 kitting_vision 은 11-27 에 더했다 (mode:=real)
-    TODO(B): kitting_motion, ros2_cmd_server, move_group   (mode:=real)
+    B: kitting_motion motion_node (mode:=real) — 12-02 등록 (박봉현). cmd 서버는 따로 켠다
+    TODO(B): ros2_cmd_server, move_group   (mode:=real)
              motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
     D: kitting_webcam (mode:=real), kitting_dashboard,
        web_video_server (두 모드 공통) — 11-30 등록
@@ -193,6 +207,9 @@ def generate_launch_description() -> LaunchDescription:
     webcam = LaunchConfiguration("webcam")
     video_server = LaunchConfiguration("video_server")
     dashboard = LaunchConfiguration("dashboard")
+    motion = LaunchConfiguration("motion")
+    dry_run = LaunchConfiguration("dry_run")
+    task_manager = LaunchConfiguration("task_manager")
 
     bringup_share = FindPackageShare("kitting_bringup")
 
@@ -259,6 +276,24 @@ def generate_launch_description() -> LaunchDescription:
             choices=["true", "false"],
             description="kitting_dashboard 웹 서버 실행 여부",
         ),
+        DeclareLaunchArgument(
+            "motion",
+            default_value="true",
+            choices=["true", "false"],
+            description="mode:=real 에서 kitting_motion motion_node 를 띄울지 (cmd 서버는 따로 켠다)",
+        ),
+        DeclareLaunchArgument(
+            "dry_run",
+            default_value="true",
+            choices=["true", "false"],
+            description="motion_node dry_run. true 면 로봇에 이동 명령을 보내지 않는다 (실제로 움직일 때 false)",
+        ),
+        DeclareLaunchArgument(
+            "task_manager",
+            default_value="true",
+            choices=["true", "false"],
+            description="kitting_task_manager 실행 여부 (false: 고정 자세 시연처럼 작업 흐름 없이 쓸 때)",
+        ),
     ]
 
     # ---------------- 띄우는 조건 ----------------
@@ -272,6 +307,10 @@ def generate_launch_description() -> LaunchDescription:
     # C922 고정 웹캠은 실물 모드에서 webcam:=true 일 때만 띄운다.
     is_real_webcam = IfCondition(
         PythonExpression(["'", mode, "' == 'real' and '", webcam, "' == 'true'"])
+    )
+    # 실물 모드에서 motion:=true 일 때만 motion_node 를 띄운다 (fake 모드에는 fake_motion 이 뜬다)
+    is_real_motion = IfCondition(
+        PythonExpression(["'", mode, "' == 'real' and '", motion, "' == 'true'"])
     )
 
     # ---------------- 공통 파라미터 ----------------
@@ -309,6 +348,22 @@ def generate_launch_description() -> LaunchDescription:
                 executable="task_manager",
                 output="screen",
                 parameters=params,
+                condition=IfCondition(task_manager),
+            ),
+            # ---------------- B: 로봇 동작 (mode:=real) ----------------
+            # cmd 서버(fairino_hardware_v3_9_7 ros2_cmd_server)는 다른 워크스페이스라 따로 켠다.
+            # dry_run 기본값은 true 다. 실제로 움직일 때만 dry_run:=false 를 준다.
+            Node(
+                package="kitting_motion",
+                executable="motion_node",
+                output="screen",
+                parameters=[
+                    {
+                        **params[0],
+                        "dry_run": ParameterValue(dry_run, value_type=bool),
+                    }
+                ],
+                condition=is_real_motion,
             ),
             # ---------------- D: 작업 기록 (두 모드 공통) ----------------
             Node(
@@ -377,8 +432,8 @@ def generate_launch_description() -> LaunchDescription:
             ),
             LogInfo(
                 condition=is_real,
-                msg="mode:=real — A(손목 카메라·비전), W(C922), D(대시보드·영상 서버)를 "
-                "실행합니다. B(kitting_motion)는 아직 별도 실행입니다.",
+                msg="mode:=real — A(손목 카메라·비전), W(C922), D(대시보드·영상 서버), "
+                "B(kitting_motion, motion:=true 일 때)를 실행합니다. cmd 서버는 따로 켭니다.",
             ),
         ]
     )
