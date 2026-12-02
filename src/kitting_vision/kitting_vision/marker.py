@@ -585,6 +585,43 @@ class LocateResult:
     marker: MarkerPose | None = None
 
 
+def measure_holes(
+    bundle: FrameBundle, config: VisionConfig, box: BoxSpecification, box_pose: PlanarPose
+) -> list[HoleResult]:
+    """상자 자세로 구멍마다 중심(base)과 찼는지를 잰다.
+
+    [호출] locate_box (지그), live_view.draw_live (대시보드 실시간 검출 표시, 12-02 추가)
+    [반환] 상자의 구멍 순서대로 HoleResult. 높이는 가이드 벽 윗면 (HoleTarget.msg)
+    [!] 12-02 문강호 locate_box 지그 부분을 함수로 뺐다 (동작은 같다)
+    """
+    height_map = box_height_map(bundle, config, box, box_pose, config.inspect.hole_clearance_m)
+    structure = config.box_structure
+    holes = []
+    for hole in box.holes:
+        x, y = from_local(
+            np.array(hole.x_m), np.array(hole.y_m), (box_pose.x, box_pose.y), box_pose.yaw
+        )
+        mask = hole_interior(height_map, config, box_pose, hole)
+        seat_z = box_pose.z + structure.seat_z(hole.hole_size)
+        holes.append(
+            HoleResult(
+                hole_index=hole.hole_index,
+                hole_size=hole.hole_size,
+                pose=PlanarPose(
+                    float(x),
+                    float(y),
+                    box_pose.z + structure.guide_wall_m,
+                    wrap_pi(box_pose.yaw + hole.yaw_rad),
+                ),
+                yaw=wrap_pi(box_pose.yaw + hole.yaw_rad),
+                occupied=hole_occupied(
+                    height_map, mask, seat_z, config.inspect.occupied_min_height_m
+                ),
+            )
+        )
+    return holes
+
+
 def locate_box(bundle: FrameBundle, config: VisionConfig, expected_box_type: str) -> LocateResult:
     """상자 안 마커로 상자 종류·위치를 확인한다 (D08 5.4).
 
@@ -655,31 +692,7 @@ def locate_box(bundle: FrameBundle, config: VisionConfig, expected_box_type: str
         return LocateResult(codes.BOX_PROBLEM, box_type=other, view=view, detail=detail)
     pose = found[target.marker_id]
     box_pose = box_planar_pose(pose, config)
-    height_map = box_height_map(bundle, config, target, box_pose, config.inspect.hole_clearance_m)
-    structure = config.box_structure
-    holes = []
-    for hole in target.holes:
-        x, y = from_local(
-            np.array(hole.x_m), np.array(hole.y_m), (box_pose.x, box_pose.y), box_pose.yaw
-        )
-        mask = hole_interior(height_map, config, box_pose, hole)
-        seat_z = box_pose.z + structure.seat_z(hole.hole_size)
-        holes.append(
-            HoleResult(
-                hole_index=hole.hole_index,
-                hole_size=hole.hole_size,
-                pose=PlanarPose(
-                    float(x),
-                    float(y),
-                    box_pose.z + structure.guide_wall_m,
-                    wrap_pi(box_pose.yaw + hole.yaw_rad),
-                ),
-                yaw=wrap_pi(box_pose.yaw + hole.yaw_rad),
-                occupied=hole_occupied(
-                    height_map, mask, seat_z, config.inspect.occupied_min_height_m
-                ),
-            )
-        )
+    holes = measure_holes(bundle, config, target, box_pose)
     busy = [hole.hole_index for hole in holes if hole.occupied]
     detail = f"지그 상자 {target.box_type}, 찬 구멍 {busy if busy else '없음'}, 마커 {pose.method}"
     detail += orientation_hint(bundle, config, target, box_pose)

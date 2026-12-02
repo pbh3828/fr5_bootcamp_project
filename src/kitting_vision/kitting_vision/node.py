@@ -20,6 +20,8 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   srv /vision/locate_box         kitting_interfaces/srv/LocateBox          (4단계)
   srv /vision/inspect_box        kitting_interfaces/srv/InspectBox         (5단계)
   pub /vision/debug_image        sensor_msgs/Image (bgr8, 개발용. C·D 는 쓰지 않음)
+  pub /vision/live_image         sensor_msgs/Image (bgr8, 대시보드 [실시간 검출] 보기용, 12-02 추가.
+                                 영상 live_view_fps 장/s, 검출 live_view_hz. live_view.py)
   tf_static  <parent_frame> → <child_frame>   hand_eye.yaml 값이 있을 때만 (flange → camera_link)
   구독 (vision.yaml camera.*_topic) 컬러, 정렬된 깊이, camera_info, /tf, /tf_static
 [설정] 파라미터 config_dir: kitting_bringup/config 폴더
@@ -29,6 +31,7 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
        하나씩 확인:  ros2 service call /vision/check_calibration \
                          kitting_interfaces/srv/CheckCalibration
        결과 그림:    ros2 run rqt_image_view rqt_image_view /vision/debug_image
+       실시간 검출:  ros2 run rqt_image_view rqt_image_view /vision/live_image
 [근거] D08 2절, D08 5절, D07 6.1, D06 2.2·9.3, hand_eye.yaml [실측 필요]
 [!] fake_vision 과 함께 띄우지 않는다. 서비스 이름이 같다 (D06 9.3).
     launch 는 mode:=real 에서만 이 노드를 띄운다.
@@ -37,6 +40,8 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
       서비스 그룹 (MutuallyExclusive): 서비스는 한 번에 하나만 (카메라가 하나라서)
       영상 그룹   (Reentrant):         컬러·깊이·camera_info 구독
       노드 기본 그룹:                  /tf, /tf_static 구독 (TransformListener)
+      실시간 검출 그룹 (MutuallyExclusive, 12-02 추가): live_image 검출 타이머
+      실시간 영상 그룹 (MutuallyExclusive, 12-02 추가): live_image 영상 타이머
 [주의] 판정 모듈(marker·stock·inspector)이 rclpy 를 모르므로, 결과 코드 숫자는 codes.py 에 있다.
        이 파일이 시작할 때 메시지 상수와 맞춰 본다 (2번).
 [단계별 콜백]
@@ -57,6 +62,13 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
   - InspectBox 를 LocateBox(지그) 없이 부르면 상자 움직임 비교 없이 검사하고 경고 로그를 남긴다.
   - vision.yaml calibration.check_enabled 가 false 면 CheckCalibration 에 영상을 받지 않고 바로
     OK 로 답한다 ("건너뜀" 로그). [이력] 12-02 문강호 기준 마커가 떨어져 다시 재기 전까지
+  - /vision/live_image (12-02 문강호 추가, D08 에 없음): 서비스 요청과 따로 도는 보기용 영상.
+    검출 타이머(live_view_hz)가 최신 한 장에서 색 블록 상자·상자 구멍 경계·기준 마커를 찾아
+    표시판을 만들고, 영상 타이머(live_view_fps)가 새 컬러 장마다 그 표시판을 얹어 발행한다.
+    그래서 대시보드에는 끊김 없는 영상 위에 표시가 live_view_hz 로 새로 고쳐진다.
+    보는 화면이 없으면(구독자 0) 둘 다 쉬고, 서비스를 처리하는 동안은 검출만 쉰다.
+    서비스가 끝나면 그 판정 그림을 LIVE_HOLD_S 동안 같은 토픽으로 보여 준다
+    (대시보드 한 화면에서 실시간 검출과 판정 그림을 모두 본다).
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
   (H, W), (N, 3): 배열 모양. H 세로 픽셀 수, W 가로 픽셀 수, N·M 개수, 3 은 x·y·z 세 성분
@@ -106,7 +118,15 @@ from kitting_interfaces.srv import (
     InspectBox,
     LocateBox,
 )
-from kitting_vision import codes, color_segmentation, debug_view, inspector, marker, stock
+from kitting_vision import (
+    codes,
+    color_segmentation,
+    debug_view,
+    inspector,
+    live_view,
+    marker,
+    stock,
+)
 from kitting_vision.config import VisionConfig, VisionConfigError, load_vision_config
 from kitting_vision.frame_source import FrameError, FrameSource
 from kitting_vision.geometry import FrameBundle, PlanarPose, wrap_half_pi
@@ -123,6 +143,15 @@ STOCK_SOURCE = "scan"
 DEBUG_QUEUE = 1
 #: 응답 시간이 이보다 길면 경고 로그 (s). C 의 시간 제한 5초보다 넉넉히 작게 (제안)
 SLOW_RESPONSE_WARNING_S = 3.0
+#: 실시간 검출 그림 토픽 (12-02 추가, 대시보드 dashboard.yaml realsense_live_topic 과 같게)
+LIVE_TOPIC = "/vision/live_image"
+#: 서비스 판정 그림을 실시간 토픽에 붙잡아 두는 시간 (s, 제안)
+LIVE_HOLD_S = 2.0
+#: 서비스 처리 중 표시가 이 시간 넘게 남아 있으면 무시한다 (s). 예외로 표시가 안 지워져도
+#: 실시간 그림이 멈춰 있지 않게 한다 (제안)
+LIVE_BUSY_STALE_S = 10.0
+#: 실시간 그림 실패 경고를 다시 남기는 간격 (s). 매 주기 같은 경고로 로그가 덮이지 않게 한다
+LIVE_WARN_INTERVAL_S = 10.0
 
 
 def to_pose_msg(pose: PlanarPose) -> Pose:
@@ -209,6 +238,36 @@ class KittingVision(Node):
         if self.config.processing.publish_debug_image:
             self._debug_publisher = self.create_publisher(Image, "/vision/debug_image", DEBUG_QUEUE)
 
+        # ---------------- 5-1) 실시간 검출 그림 (12-02 추가) ----------------
+        #: 서비스를 처리하기 시작한 시각 (time.monotonic). 처리 중이 아니면 None
+        self._service_started: float | None = None
+        #: 이 시각(time.monotonic)까지는 실시간 그림 대신 판정 그림을 둔다
+        self._live_hold_until = 0.0
+        #: 마지막으로 실시간 그림 경고를 남긴 시각 (time.monotonic)
+        self._live_warned_at = -LIVE_WARN_INTERVAL_S
+        #: 마지막 검출 표시판 (live_view.LiveOverlay). 검출 타이머가 바꾸고 영상 타이머가 읽는다.
+        #: 통째로 바꿔 끼우므로 잠금이 필요 없다
+        self._live_overlay: live_view.LiveOverlay | None = None
+        #: 마지막으로 발행한 컬러 장의 시각 (s). 같은 장을 두 번 보내지 않는다
+        self._live_sent_stamp: float | None = None
+        #: 실시간 그림 발행기. vision.yaml processing.live_view_hz 가 0 이면 None
+        self._live_publisher = None
+        live_hz = self.config.processing.live_view_hz
+        live_fps = self.config.processing.live_view_fps
+        if live_hz > 0.0:
+            self._live_publisher = self.create_publisher(Image, LIVE_TOPIC, DEBUG_QUEUE)
+            # 검출(느림)과 영상(빠름)을 다른 그룹에 두어, 검출 중에도 영상이 나가게 한다
+            self.create_timer(
+                1.0 / live_hz,
+                self._on_live_detect,
+                callback_group=MutuallyExclusiveCallbackGroup(),
+            )
+            self.create_timer(
+                1.0 / live_fps,
+                self._on_live_frame,
+                callback_group=MutuallyExclusiveCallbackGroup(),
+            )
+
         # ---------------- 6) 서비스 서버 (D07 6.1) ----------------
         group = self._service_group
         self.create_service(
@@ -232,7 +291,9 @@ class KittingVision(Node):
 
         self.get_logger().info(
             f"[VISION] kitting_vision 시작 (설정: {config_dir}, 영상: {self.config.topics.color}, "
-            f"debug_image: {'켬' if self._debug_publisher else '끔'})"
+            f"debug_image: {'켬' if self._debug_publisher else '끔'}, "
+            f"live_image: "
+            f"{f'영상 {live_fps:g} 장/s, 검출 {live_hz:g} Hz' if self._live_publisher else '끔'})"
         )
 
     # ---------------- 정적 TF ----------------
@@ -276,9 +337,11 @@ class KittingVision(Node):
         [반환] FrameBundle. 영상·camera_info·TF 를 제때 못 받으면 None (호출한 쪽이 206 으로 답함)
         """
         now_s = self.get_clock().now().nanoseconds * 1e-9
+        self._service_started = time.monotonic()  # 실시간 검출은 쉰다 (_on_live_detect)
         try:
             return self._frames.grab(now_s)
         except FrameError as error:
+            self._service_started = None
             last = self._frames.last_stamp()
             age = f"{now_s - last:.1f}초 전" if last is not None else "한 장도 없음"
             self.get_logger().error(
@@ -294,6 +357,7 @@ class KittingVision(Node):
         [인자] code: 응답 코드, detail: 판정 설명 (판정 모듈의 detail), started: time.monotonic()
                image: 그림 (FrameBundle, 그림 함수) 짝. 없으면 발행하지 않음
         """
+        self._service_started = None
         took = time.monotonic() - started
         text = f"[VISION] {service}: 코드 {code}, {took:.2f}초. {detail}"
         if code == codes.OK:
@@ -312,17 +376,32 @@ class KittingVision(Node):
 
         [인자] draw: 인자 없이 부르면 BGR 영상 (H, W, 3) 을 돌려주는 함수
         [주의] 그림 오류는 서비스 응답에 영향을 주지 않는다 (경고 로그만).
+               실시간 그림을 보는 화면이 있으면 같은 그림을 /vision/live_image 에도
+               LIVE_HOLD_S 동안 보여 준다 (12-02 추가)
         """
-        if self._debug_publisher is None:
+        live = (
+            self._live_publisher is not None
+            and self._live_publisher.get_subscription_count() > 0
+        )
+        if self._debug_publisher is None and not live:
             return
         try:
             image = np.ascontiguousarray(draw())
         except Exception as error:  # 그림 실패로 서비스가 죽지 않게 모든 예외를 잡는다
             self.get_logger().warn(f"[VISION] debug_image 그리기 실패: {error}")
             return
+        msg = self._image_msg(image, bundle.stamp_s, bundle.camera_frame)
+        if self._debug_publisher is not None:
+            self._debug_publisher.publish(msg)
+        if live:
+            self._live_hold_until = time.monotonic() + LIVE_HOLD_S
+            self._live_publisher.publish(msg)
+
+    def _image_msg(self, image: np.ndarray, stamp_s: float, frame_id: str) -> Image:
+        """BGR 영상 (H, W, 3) → sensor_msgs/Image (bgr8). 시각과 좌표계는 그 영상의 것."""
         msg = Image()
-        msg.header.stamp = to_time_msg(bundle.stamp_s)
-        msg.header.frame_id = bundle.camera_frame
+        msg.header.stamp = to_time_msg(stamp_s)
+        msg.header.frame_id = frame_id
         msg.height, msg.width = int(image.shape[0]), int(image.shape[1])
         msg.encoding = "bgr8"
         msg.is_bigendian = 0
@@ -330,7 +409,80 @@ class KittingVision(Node):
         # array.array 로 넣는다. bytes 를 그대로 넣으면 rclpy 가 원소 270만 개를
         # 하나씩 검사해 느리다
         msg.data = array.array("B", image.tobytes())
-        self._debug_publisher.publish(msg)
+        return msg
+
+    # ---------------- 실시간 검출 그림 (12-02 추가) ----------------
+
+    def _live_watched(self) -> bool:
+        """실시간 그림을 보는 화면이 있는지 (구독자 1 이상). 없으면 두 타이머 모두 쉰다."""
+        publisher = self._live_publisher
+        return publisher is not None and publisher.get_subscription_count() > 0
+
+    def _live_warn(self, now: float, what: str, error: Exception) -> None:
+        """실시간 그림 경고. LIVE_WARN_INTERVAL_S 에 한 번만 남긴다 (로그가 덮이지 않게)."""
+        if now - self._live_warned_at >= LIVE_WARN_INTERVAL_S:
+            self._live_warned_at = now
+            self.get_logger().warn(f"[VISION] live_image {what} 실패: {error}")
+
+    def _on_live_detect(self) -> None:
+        """최신 한 장에서 검출 표시판을 새로 만든다 (느린 단계).
+
+        [호출] live_view_hz 타이머 (실시간 검출 그룹)
+        [순서] 보는 화면이 없거나 서비스 처리 중이면 쉰다
+               → frame_source.latest() → live_view.build_overlay → self._live_overlay 교체
+        [주의] 실패해도 서비스에는 영향이 없다. 영상은 영상 타이머가 계속 보낸다.
+        """
+        if not self._live_watched():
+            return
+        now = time.monotonic()
+        busy = self._service_started is not None and now - self._service_started < LIVE_BUSY_STALE_S
+        if busy:
+            return
+        try:
+            latest = self._frames.latest()
+            if latest is None:
+                return
+            bundle, tf_ok = latest
+            self._live_overlay = live_view.build_overlay(bundle, self.config, tf_ok)
+        except Exception as error:  # 보기용 그림이라 어떤 오류도 노드를 멈추지 않게 한다
+            self._live_warn(now, "검출", error)
+
+    def _on_live_frame(self) -> None:
+        """새 컬러 장에 마지막 검출 표시판을 얹어 /vision/live_image 로 발행한다 (빠른 단계).
+
+        [호출] live_view_fps 타이머 (실시간 영상 그룹)
+        [순서] 보는 화면이 없거나 판정 그림을 붙잡아 두는 중이면 쉰다
+               → frame_source.latest_color() → 이미 보낸 장이면 건너뜀
+               → live_view.compose → 발행
+        [주의] 서비스 처리 중에도 영상은 계속 보낸다 (표시판만 그대로).
+               표시판이 오래되면 compose 가 얹지 않는다 (live_view.STALE_OVERLAY_S).
+        """
+        if not self._live_watched():
+            return
+        now = time.monotonic()
+        if now < self._live_hold_until:
+            return
+        try:
+            latest = self._frames.latest_color()
+            if latest is None:
+                return
+            stamp_s, color, frame_id = latest
+            if stamp_s == self._live_sent_stamp:
+                return
+            processing = self.config.processing
+            image = live_view.compose(
+                color,
+                stamp_s,
+                self._live_overlay,
+                processing.live_view_fps,
+                processing.live_view_hz,
+            )
+            self._live_publisher.publish(
+                self._image_msg(np.ascontiguousarray(image), stamp_s, frame_id)
+            )
+            self._live_sent_stamp = stamp_s
+        except Exception as error:  # 보기용 그림이라 어떤 오류도 노드를 멈추지 않게 한다
+            self._live_warn(now, "영상", error)
 
     # ---------------- 00 자가 점검 (D08 5.1, 2단계) ----------------
 
