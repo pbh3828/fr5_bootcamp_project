@@ -6,6 +6,8 @@
   GET  /api/task              /task/state, /task/prompt, /task/event, /inventory/state 마지막 값
   GET  /api/order-config      상자 구멍 크기와 품목 표 (boxes.yaml, products.yaml)
   GET  /api/realsense-config  D435 컬러·검출 영상 토픽 (web_video_server 로 보는 영상, D11 5절)
+  GET  /api/robot-model.urdf  화면 모델: 순정 URDF + 그리퍼·카메라·셀 물건
+                              (cell_model.py, 12-02 추가)
 [!] 대시보드는 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 B 에 시킨다.
 """
 import argparse
@@ -17,10 +19,11 @@ from typing import Dict
 
 import yaml
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .cell_model import build_kitting_urdf, load_model_sources
 from .joint_state import JointStateStore
 from .ros_bridge import RosBridge
 from .task_link import (NO_REPLY_MESSAGE, SET_TO_BOX, OrderError, TaskStore,
@@ -61,15 +64,40 @@ def load_config(path=None):
     return config
 
 
-def load_order_tables(config):
-    """boxes.yaml·products.yaml 을 읽는다. dashboard.yaml 옆에 없으면 kitting_bringup 설정 폴더."""
+def config_folders(config):
+    """설정 yaml 을 찾을 폴더: dashboard.yaml 옆, 그다음 kitting_bringup 설치 폴더."""
     candidates = [Path(config.get('_config_dir', '.'))]
     try:
         from ament_index_python.packages import get_package_share_directory
         candidates.append(Path(get_package_share_directory('kitting_bringup')) / 'config')
     except Exception:  # ament 가 없거나 kitting_bringup 이 설치되지 않음
         pass
-    for folder in candidates:
+    return candidates
+
+
+# 12-02 추가: 화면 모델의 바탕이 되는 순정 URDF (dashboard.yaml base_model_url 이 없을 때)
+STOCK_MODEL_URL = '/assets/robots/fr5/fairino_description/urdf/fairino5_v6.urdf'
+
+
+def robot_model_text(config, static):
+    """순정 URDF 에 cell.yaml·hand_eye.yaml 의 그리퍼·카메라·셀 물건을 붙인 URDF 문자열.
+
+    [호출] GET /api/robot-model.urdf (요청마다 설정 파일을 다시 읽는다 → cell.yaml 값과 늘 같다)
+    [주의] 설정을 읽지 못하거나 값이 틀리면 순정 URDF 를 그대로 돌려주어 화면이 멈추지 않게 한다.
+           건너뛴 물건과 실패 이유는 URDF 끝 주석에 남는다.
+    """
+    stock_path = static / config.get('base_model_url', STOCK_MODEL_URL).lstrip('/')
+    stock = stock_path.read_text(encoding='utf-8')
+    try:
+        text, _ = build_kitting_urdf(stock, load_model_sources(config_folders(config)))
+        return text
+    except Exception as exc:  # 화면 모델은 보조 표시라, 실패해도 순정 모델로 계속 보여 준다
+        return stock.rstrip() + f'\n<!-- 셀 모델을 만들지 못해 순정 URDF 를 보냄: {exc} -->\n'
+
+
+def load_order_tables(config):
+    """boxes.yaml·products.yaml 을 읽는다. dashboard.yaml 옆에 없으면 kitting_bringup 설정 폴더."""
+    for folder in config_folders(config):
         boxes, products = folder / 'boxes.yaml', folder / 'products.yaml'
         if boxes.is_file() and products.is_file():
             with boxes.open() as stream:
@@ -146,6 +174,10 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
                     video_port=config['video_port'], jpeg_quality=config['realsense_jpeg_quality'],
                     request_timeout_s=config['webcam_request_timeout_s'],
                     status_interval_s=config['webcam_status_interval_s'])
+
+    @app.get('/api/robot-model.urdf')
+    async def robot_model():
+        return Response(robot_model_text(config, static), media_type='application/xml')
 
     @app.get('/api/viewer-config')
     async def viewer_config():
