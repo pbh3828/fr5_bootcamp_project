@@ -54,8 +54,8 @@ state_period_s: 1.0
 timeouts_s:
   vision: 5      # 비전 서비스 한 번 (A의 목표는 1~3초, D08 2.3)
   go_pose: 60    # GoPose 한 번
-  pick: 60       # Pick 한 번
-  place: 90      # Place 한 번
+  pick: 120      # Pick 한 번
+  place: 120      # Place 한 번
   scan: 120      # 재고 스캔 전체
 
 # RobotStatus.connected 가 이 시간 넘게 false면 즉시 정지한다 (초). default: 1.0
