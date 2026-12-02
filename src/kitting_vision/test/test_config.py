@@ -227,6 +227,24 @@ def test_boxes_rejects_wrong_n_2x2(config_dir, tmp_path):
         load_vision_config(str(config_copy))
 
 
+def test_products_rejects_duplicate_item(config_dir, tmp_path):
+    """같은 item_code 가 두 번 나오면 시작하지 않는다 (C 노드와 같은 규칙, 12-02).
+
+    [!] 그냥 두면 사전에서 뒤 줄이 앞 줄을 덮어 한 자리가 품목 없음이 된다.
+        같은 크기·색을 두 자리에 둘 때는 S5 1x2_yellow_2 처럼 코드를 다르게 한다.
+    """
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def duplicate(data):
+        for row in data["products"]:
+            if row["item_code"] == "1x2_yellow_2":
+                row["item_code"] = "1x2_yellow"
+
+    _edit(config_copy / PRODUCTS_FILE, duplicate)
+    with pytest.raises(VisionConfigError, match="두 번"):
+        load_vision_config(str(config_copy))
+
+
 # ---------------- markers.box_marker_yaw_deg (12-01) ----------------
 def test_box_marker_yaw_loaded(config_dir, tmp_path):
     """{마커 번호: 도} 를 rad 로 읽고, 키가 없으면 빈 사전(모두 0°)이다."""

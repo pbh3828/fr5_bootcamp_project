@@ -154,6 +154,36 @@ def test_detect_2x2(config, stacked, count, top_z):
     assert result.chosen.pose.z == pytest.approx(top_z, abs=0.002)
 
 
+def test_detect_second_yellow_slot(config):
+    """S5 노랑 1x2(품목 1x2_yellow_2): 같은 크기·색인 S6 품목과 코드가 달라도 201 이 아니다.
+
+    [이력] 12-02 문강호 PREMIUM 9구멍 마일스톤 (S5 2x2_blue -> 1x2_yellow_2) 시험 추가.
+           detected_item 은 C 가 보낸 기대 품목 코드 그대로 돌아온다.
+    """
+    slots = dict(config.slots)
+    slots["S5"] = SlotSpecification("S5", (0.40, 0.075), 0.0, 0.0, "+x")
+    slot_config = dataclasses.replace(config, slots=slots)
+    yellow_bgr = color_for(config, "yellow")
+
+    def build(scene):
+        scene.add_block(0.40, 0.075, 0.0, (UNIT_M, 2 * UNIT_M), 0.0, yellow_bgr)
+
+    for item in ("1x2_yellow_2", ""):  # 빈 기대 품목은 자리 품목(products.yaml S5)을 쓴다
+        result = _detect(slot_config, build, slot="S5", item=item, camera_xyz=(0.40, 0.075, 0.30))
+        assert result.code == codes.OK, result.detail
+        assert result.matches and result.detected_item == "1x2_yellow_2"
+        assert result.count_estimate == 1
+
+
+def test_block_kind_of(vision_config):
+    """품목 코드 → 블록 이름 '<크기>_<색>'. 없는 코드는 그대로 (12-02)."""
+    assert vision_config.block_kind_of("1x2_yellow_2") == "1x2_yellow"
+    assert vision_config.block_kind_of("1x2_yellow") == "1x2_yellow"
+    assert vision_config.block_kind_of("2x2_blue") == "2x2_blue"
+    assert vision_config.product_for_slot("S5").item_code == "1x2_yellow_2"
+    assert "2x2_blue" not in vision_config.known_block_kinds()
+
+
 def test_detect_slot_not_measured(vision_config):
     """cell.yaml 자리 값이 null 이면 206.
 
@@ -179,7 +209,8 @@ def shelf(vision_config):
     """보관 테이블 전체 장면 하나를 만들고 estimate_stock 결과를 돌려준다 (모듈에서 한 번).
 
     S1 노랑 1x1 3개(하나는 겹침), S2 보라 1x1 1개, S3 비어 있음, S4 빨강 2x2 2개 겹침,
-    S5 파랑 2x2 1개, S6 노랑 1x2 2개(15 mm 간격 → 손가락이 못 들어감), S7 보라 1x2 2개 겹침,
+    S5 노랑 1x2 1개(품목 1x2_yellow_2, 12-02), S6 노랑 1x2 2개(15 mm 간격 → 손가락이 못 들어감),
+    S7 보라 1x2 2개 겹침, (12-02 전에는 S5 파랑 2x2 1개)
     S8 주황 자리에 노랑 1x2(틀림), S9 초록 2x2 1개, 그리고 자리 밖에 주황 1x2 하나.
     S1 ~ S3 에는 자리 가이드(높이 20 mm)를 세운다.
     """
@@ -209,8 +240,11 @@ def shelf(vision_config):
     x, yellow_bgr = at("S4")
     scene.add_2x2(x, yellow_bgr, 0.0, 0.0, colors_bgr["red"])
     scene.add_2x2(x, yellow_bgr, 0.0, 0.050, colors_bgr["red"])
+    #! [이력] 12-02 문강호 S5 파랑 2x2 -> 노랑 1x2
+    #         (PREMIUM 9구멍 마일스톤, products.yaml S5 1x2_yellow_2)
     x, yellow_bgr = at("S5")
-    scene.add_2x2(x, yellow_bgr, 0.2, 0.0, colors_bgr["blue"])
+    # scene.add_2x2(x, yellow_bgr, 0.2, 0.0, colors_bgr["blue"])    # 12-02 전
+    scene.add_block(x, yellow_bgr, 0.2, (UNIT_M, 2 * UNIT_M), 0.0, colors_bgr["yellow"])
     x, yellow_bgr = at("S6")
     scene.add_block(x - 0.020, yellow_bgr, 0.0, (UNIT_M, 2 * UNIT_M), 0.0, colors_bgr["yellow"])
     scene.add_block(x + 0.020, yellow_bgr, 0.0, (UNIT_M, 2 * UNIT_M), 0.0, colors_bgr["yellow"])

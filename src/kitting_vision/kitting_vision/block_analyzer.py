@@ -9,10 +9,13 @@ block_analyzer.py (kitting_vision)
      남은 칸의 맨 위 높이(top_percentile)를 잡고 그 ±띠 안의 칸을 이어 덩어리로 나누고,
      그 칸을 지운 뒤 다시 한다. 덩어리 하나가 윗면 하나다. 겹친 곳은 위쪽 덩어리가 윗면이다.
   2) 윗면 점(그 칸에 든 점 중 윗면 높이 ±띠)으로 최소 면적 사각형과 평면을 맞춘다.
+     이때 띠는 최대 6 mm 다 (FIT_BAND_MAX_M, 12-02).
   3) 크기: 25×25 → 1x1 (둘레 약 25 mm 아래에 바탕이 보이면 2x2 손잡이), 25×50 → 1x2.
      맞닿은 같은 높이의 블록이 한 덩어리로 보이면 기대 크기로 나눈다 (split_face).
   4) 위에서 찾은 블록 바로 아래의 낮은 덩어리(겹친 아래 블록, 2x2 바탕)는 블록으로 세지 않는다.
   5) 블록마다 색(color_segmentation), 기울기, 손가락 틈, 높이로 센 겹친 수를 정한다.
+     블록 이름(item_code)은 '<크기>_<색>' 이다. products.yaml 의 item_code 가 아니다
+     (S5 1x2_yellow_2 도 1x2_yellow 로 본다, 12-02).
 [사용]
   height_map = build_height_map(bundle, center, yaw, half_u, half_v, GRID_RESOLUTION_M)
   blocks = find_blocks(height_map, labels, config, floor_z, bundle.shape)
@@ -83,6 +86,12 @@ RING_MIN_COVERAGE = 0.5
 GAP_MIN_COVERAGE = 0.5
 #: 손가락 틈 띠에서 '너무 높은 칸'을 봐줄 최대 비율 (튀는 점, 제안)
 GAP_MAX_BLOCKED_SHARE = 0.05
+#: 윗면 평면·사각형을 맞출 때 쓰는 높이 띠의 상한 (m).
+#  면 나누기 띠(vision.yaml top_band_mm)를 넓혀도 기울기·크기는 이 띠 안의 점으로만 잰다.
+#  블록 가장자리의 번진 깊이 점이 섞이지 않게 한다.
+#! [이력] 12-02 문강호 추가. top_band 6 -> 10 뒤 높이 450 전체 관찰에서
+#         기울어짐 표시가 3자리 -> 6자리로 늘어나서, 맞춤 띠만 6 mm 로 되돌렸다.
+FIT_BAND_MAX_M = 0.006
 
 
 # ---------------- 1) 윗면 덩어리 ----------------
@@ -121,7 +130,9 @@ def _make_face(
         grown = cv2.dilate(cells.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     else:
         grown = cells
-    indices = height_map.cell_points(grown, top_cell - band, top_cell + band)
+    # 기울기·크기는 좁은 띠로 잰다 (면 나누기 띠 band 가 넓어도 최대 FIT_BAND_MAX_M)
+    fit_band = min(band, FIT_BAND_MAX_M)
+    indices = height_map.cell_points(grown, top_cell - fit_band, top_cell + fit_band)
     if len(indices) < 10:
         return None
     points = height_map.points[indices]
@@ -326,7 +337,8 @@ class Block:
     color: str
     #: 가장 많은 색의 비율
     color_share: float
-    #: 품목 코드 (products.yaml 에 있는 조합만). 모르면 ""
+    #: 블록 이름 '<크기>_<색>' (products.yaml 에 있는 크기·색 조합만). 모르면 "".
+    #  품목 코드와 견줄 때는 config.block_kind_of(품목 코드) 와 견준다 (12-02)
     item_code: str
     tilted: bool
     #: 손가락 틈이 있는지
@@ -393,6 +405,7 @@ def find_blocks(
     """
     block_rules = config.block
     heights = stack_heights(config)
+    known_kinds = config.known_block_kinds()
     gap_height_map = height_map if gap_map is None else gap_map
     blocks: list[Block] = []
     for raw in find_faces(height_map, floor_z, config):
@@ -411,7 +424,10 @@ def find_blocks(
             mask = height_map.pixel_mask(face.point_index, image_shape)
             color, share = majority_color(labels, mask, config)
             code = f"{size}_{color}" if size and color else ""
-            if code not in config.products:
+            #! [이력] 12-02 문강호 config.products(품목 코드) -> known_kinds(크기_색).
+            #         S5 1x2_yellow_2 처럼 코드에 _2 가 붙은 품목도 같은 블록 이름으로 본다
+            # if code not in config.products:    # 12-02 전 (품목 코드로 견줌)
+            if code not in known_kinds:
                 code = ""
             stack_height = heights.get(size) or heights.get(expected_size) or block_rules.unit_m
             rise = face.top_z - floor_z
