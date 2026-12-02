@@ -61,13 +61,16 @@ structure:                     # 두 상자 같은 구조 (11/24 확정, 11/26 �
   #! [이력] 11-26 문강호 seated_top_mm: null → seated_top_by_size_mm (키 변경, PR에서 4명 알림)
   #! [이력] 11-27 문강호 2x2 20.5 → 25.0 (BASIC 2x2 구멍 4 mm 판)
   seated_top_by_size_mm: {1x1: 25.0, 1x2: 25.0, 2x2: 25.0}
-  # 상자 잡는 곳: 긴 벽 가운데 (11/24 확정). wall_thickness_mm 는 바깥 벽 두께 (mm, 설계 약 5)
+  # 상자 잡는 곳: 긴 벽 가운데 (11/24 확정). wall_thickness_mm 는 손가락이 잡는 곳의 두께 (mm)
   # [실측] 11-26 문강호: 바깥 벽 두께 모든 면 3 mm
-  # [!] 벽을 잡으면 손가락 간격이 약 3 mm 라 gripper.yaml 빈손 기준(empty_below_mm 5.0)보다 작다.
-  #     그대로면 상자를 잡아도 빈손으로 본다. 상자 잡기에는 빈손 기준을 따로 둔다
-  #     (다 닫힘 1.09 mm 와 3 mm 사이, 예: 2.0). TODO(B) 별도 확인사항
+  # [실측] 12-02 문강호: 바깥 벽 4 mm. 잡는 곳(긴 벽 가운데 바깥)에 4 mm 판을 하나 더 붙여
+  #        손잡이 두께 8 mm. 손가락은 덧붙인 판의 높이 안에서 닫혀야 한다 (cell.yaml BOX_PICK_<종류>)
+  # 읽는 곳: C Pick·Place Goal 의 expected_width_mm (상자), B 상자 잡음 판정 (motions.box_grip_state)
+  # [!] 상자 잡음 판정은 블록 기준(gripper.yaml empty_below_mm 5.0, 품목 폭)과 따로 한다:
+  #     간격 ≤ (다 닫힘 1.09 + 8) / 2 = 약 4.5 mm 이면 빈손, 8 ± width_tolerance_mm(3.0) 이면 잡음
   #! [이력] 11-26 문강호 wall_thickness_mm null → 3.0
-  grip: {at: long_wall_center, wall_thickness_mm: 3.0}
+  #! [이력] 12-02 문강호 3.0 → 8.0 (손잡이 판 4 mm 덧붙임, 바깥 벽 4 mm)
+  grip: {at: long_wall_center, wall_thickness_mm: 8.0}
 
 # 키 설명
 #   marker_id    상자 안 마커 번호 (DICT_4X4_50, 11/23 확정). 크기는 vision.yaml box_marker_size_mm (15 mm)

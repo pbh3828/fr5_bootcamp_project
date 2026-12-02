@@ -6,6 +6,10 @@
 ``node.py``의 GoPose 액션이 ``move_named()``을, Pick·Place 액션이 ``move_linear()``를
 호출한다. Pick·Place 의 단계 순서(경로 계산)도 이 파일 아래쪽에 있다 (D09 2.2, 5.3·5.4).
 필수 설정이 비어 있으면 dry-run 여부와 관계없이 이동을 거부한다.
+
+[이력] 12-02 문강호 상자 꺼내기(Pick SOURCE_BOX)·지그에 놓기(Place TARGET_JIG)를 블록과 같은
+       고정 자세(교시 좌표) 방식으로 채웠다. 이름 규칙, 상자 벽 간격 판정은 파일 맨 아래 묶음에 있다.
+       좌표 방식(plan_pick·plan_place)의 상자 경로는 여전히 거부한다 (LocateBox 좌표로 가지 않는다).
 """
 
 import math
@@ -330,6 +334,10 @@ class PickPlaceConfig:
     protrusion_above_wall_m: float
     ng_tray_xyz_m: Optional[Tuple[float, float, float]] = None
     missing: Tuple[str, ...] = field(default_factory=tuple)
+    # 상자를 들고·내려놓을 때 느리게 움직이는 구간 (m). cell.yaml heights.box_slow_zone_mm.
+    # None(키가 없거나 null)이면 slow_zone_m 를 쓴다 (box_slow_zone_mm 함수).
+    # [이력] 12-02 문강호 추가
+    box_slow_zone_m: Optional[float] = None
 
 
 def _num(section: Dict[str, Any], key: str, where: str, missing: List[str]) -> Optional[float]:
@@ -358,6 +366,14 @@ def load_pick_place_config(cell: Dict[str, Any], gripper: Dict[str, Any],
     v_fast = _num(robot, "v_movel_fast", "robot", missing)
     v_slow = _num(robot, "v_movel_slow", "robot", missing)
     yaw_offset = _num(robot, "place_yaw_offset_deg", "robot", missing)
+    # 상자 전용 느린 구간은 없어도 된다 (null 이면 slow_zone_mm). missing 에 넣지 않는다
+    # [이력] 12-02 문강호 추가
+    box_slow_zone = heights.get("box_slow_zone_mm") if isinstance(heights, dict) else None
+    if box_slow_zone is not None and (isinstance(box_slow_zone, bool)
+                                      or not isinstance(box_slow_zone, (int, float))
+                                      or float(box_slow_zone) <= 0.0):
+        raise PickPlaceConfigError(
+            f"heights.box_slow_zone_mm 는 0보다 큰 숫자여야 합니다: {box_slow_zone!r}")
 
     depth_table = gripper.get("grip_depth_mm")
     grip_depth: Dict[str, float] = {}
@@ -403,7 +419,8 @@ def load_pick_place_config(cell: Dict[str, Any], gripper: Dict[str, Any],
         release_above_ng_m=m(rel_ng) or 0.0, v_fast=v_fast or 0.0, v_slow=v_slow or 0.0,
         place_yaw_offset_deg=yaw_offset or 0.0, grip_depth_m=grip_depth,
         neighbor_above_wall_m=neighbor or 0.0, protrusion_above_wall_m=protrusion or 0.0,
-        ng_tray_xyz_m=ng_xyz, missing=tuple(missing))
+        ng_tray_xyz_m=ng_xyz, missing=tuple(missing),
+        box_slow_zone_m=None if box_slow_zone is None else float(box_slow_zone) / 1000.0)
 
 
 def _check_position(where: str, x: float, y: float, z: float) -> None:
@@ -445,7 +462,11 @@ def plan_pick(cfg: PickPlaceConfig, *, source_type: int, item_code: str,
     """Pick 단계별 이동 (approach → descend → close → lift). close 는 그리퍼만 움직이므로 빈 목록이다."""
     _require(cfg)
     if source_type == SOURCE_BOX:
-        raise PickPlaceConfigError("SOURCE_BOX(상자 꺼내기)는 아직 구현하지 않았습니다 (D09 5.3, V9 실측 후)")
+        # [이력] 12-02 문강호 상자 꺼내기는 고정 자세(BOX_ABOVE_·BOX_PICK_)로만 간다.
+        #        node.py 가 이 함수 전에 그쪽으로 보낸다
+        raise PickPlaceConfigError(
+            "SOURCE_BOX(상자 꺼내기)는 좌표 방식으로 하지 않습니다. "
+            "cell.yaml BOX_ABOVE_<상자 종류>·BOX_PICK_<상자 종류> 교시 좌표로 갑니다")
     if source_type not in (SOURCE_SLOT, SOURCE_HOLE, SOURCE_POSE):
         raise PickPlaceConfigError(f"알 수 없는 source_type: {source_type}")
 
@@ -498,7 +519,11 @@ def plan_place(cfg: PickPlaceConfig, *, target_type: int, target_xyz_m: Optional
     """Place 단계별 이동 (transit → above_target → descend → release → retreat)."""
     _require(cfg)
     if target_type == TARGET_JIG:
-        raise PickPlaceConfigError("TARGET_JIG(상자를 지그에 놓기)는 아직 구현하지 않았습니다 (D09 5.4, V9 실측 후)")
+        # [이력] 12-02 문강호 지그에 놓기는 고정 자세(JIG_ABOVE·JIG_PLACE)로만 간다.
+        #        node.py 가 이 함수 전에 그쪽으로 보낸다
+        raise PickPlaceConfigError(
+            "TARGET_JIG(상자를 지그에 놓기)는 좌표 방식으로 하지 않습니다. "
+            "cell.yaml JIG_ABOVE·JIG_PLACE 교시 좌표로 갑니다")
     if target_type == TARGET_NG_TRAY:
         if cfg.ng_tray_xyz_m is None:
             raise PickPlaceConfigError("cell.yaml ng_tray.center_xy_m·floor_z_m 가 null 입니다")
@@ -660,3 +685,138 @@ def plan_vertical(above: PoseMM, point_mm: Sequence[float], *, slow_zone_mm: flo
         down.append(Step(stage_down, "목표까지 천천히 하강", target, float(v_slow)))
         up.append(Step(stage_up, "위 자세 높이로 천천히 상승", above, float(v_slow)))
     return down, up
+
+
+# =====================================================================
+# 상자 꺼내기·지그에 놓기 (고정 자세, 12-02 추가). 로봇·ROS 없이 시험할 수 있는 순수 계산이다.
+#
+# D09 5.3·5.4 는 LocateBox 의 상자 자세로 잡을 곳을 계산하게 적었지만, 시연은 블록과 같은
+# 교시 좌표로 한다 (12-02 문강호, 팀 합의). 상자를 대기 자리·지그에 늘 같은 자리·방향으로 둔다.
+#   cell.yaml poses_deg        BOX_ABOVE_<상자 종류>
+#       대기 자리 상자의 긴 벽 가운데 위 (관절값, MoveJ)
+#   cell.yaml taught_points_mm BOX_PICK_<상자 종류>
+#       긴 벽을 잡는 점 ([x, y, z] mm, Tool 0, MoveL)
+#   cell.yaml poses_deg        JIG_ABOVE[_<상자 종류>]
+#       지그 위 자세
+#   cell.yaml taught_points_mm JIG_PLACE[_<상자 종류>]
+#       지그에 내려놓는 점 (종류 이름이 붙은 쪽이 먼저)
+# 순서는 블록 고정 자세와 같다: 위 자세 MoveJ → 수직 MoveL → 그리퍼 → 수직 MoveL.
+# 다른 점: 상자 벽이 다 빠질 때까지(heights.box_slow_zone_mm) 느리게 움직이고, 간격 판정을
+#          잡는 곳 두께(boxes.yaml structure.grip.wall_thickness_mm, 12-02 손잡이 8 mm)로 따로
+#          한다. 블록 기준(품목 폭 25·50 mm)으로는 상자를 잡았는지 가릴 수 없다.
+# =====================================================================
+
+# taught_points_mm 의 점 이름 앞부분 → 짝이 되는 poses_deg 위 자세 이름 앞부분
+TAUGHT_PAIR_PREFIXES: Tuple[Tuple[str, str], ...] = (
+    ("SLOT_PICK_", "SLOT_ABOVE_"),
+    ("HOLE_PLACE_", "HOLE_ABOVE_"),
+    ("BOX_PICK_", "BOX_ABOVE_"),
+    ("JIG_PLACE", "JIG_ABOVE"),   # JIG_PLACE → JIG_ABOVE, JIG_PLACE_PREMIUM → JIG_ABOVE_PREMIUM
+)
+
+# kitting_interfaces/msg/GripState.msg 와 같은 값
+# (gripper.py 의 HOLDING·EMPTY·ABNORMAL·UNKNOWN 과 같다)
+GRIP_HOLDING, GRIP_EMPTY, GRIP_ABNORMAL, GRIP_UNKNOWN = 0, 1, 2, 3
+
+
+def taught_above_name(point_name: str) -> Optional[str]:
+    """taught_points_mm 의 점 이름 → 짝이 되는 위 자세 이름. 규칙에 없는 이름이면 None.
+
+    예: SLOT_PICK_S1 → SLOT_ABOVE_S1, BOX_PICK_PREMIUM → BOX_ABOVE_PREMIUM, JIG_PLACE → JIG_ABOVE
+    """
+    for point_prefix, above_prefix in TAUGHT_PAIR_PREFIXES:
+        if str(point_name).startswith(point_prefix):
+            return above_prefix + str(point_name)[len(point_prefix):]
+    return None
+
+
+def normalize_box_type(box_type: Any) -> str:
+    """' premium ' → 'PREMIUM'. 영문 대문자·숫자·밑줄이 아니면 PickPlaceConfigError.
+
+    [호출] node.py 의 상자 Pick (goal.item_code 에 상자 종류가 온다, D07 7절)
+    """
+    text = str(box_type).strip().upper()
+    if not text or not all(char.isascii() and (char.isalnum() or char == "_") for char in text):
+        raise PickPlaceConfigError(f"상자 종류 형식이 아닙니다: {box_type!r} (예: PREMIUM, BASIC)")
+    return text
+
+
+def box_taught_names(box_type: Any) -> Tuple[str, str]:
+    """상자 대기 자리의 (위 자세 이름, 잡는 점 이름).
+
+    예: PREMIUM → (BOX_ABOVE_PREMIUM, BOX_PICK_PREMIUM)
+    """
+    kind = normalize_box_type(box_type)
+    return f"BOX_ABOVE_{kind}", f"BOX_PICK_{kind}"
+
+
+def jig_taught_candidates(box_type: Optional[str]) -> List[Tuple[str, str]]:
+    """지그의 (위 자세 이름, 놓는 점 이름) 후보. 앞에서부터 찾는다.
+
+    상자 종류를 알면 종류 전용(JIG_ABOVE_<종류>, JIG_PLACE_<종류>)이 먼저, 공용(JIG_ABOVE,
+    JIG_PLACE)이 다음이다.
+    [!] Place.action Goal 에는 상자 종류가 없다. node.py 가 바로 전 Pick(SOURCE_BOX)의 종류를 기억해
+        넘긴다.
+    """
+    pairs: List[Tuple[str, str]] = []
+    if box_type:
+        kind = normalize_box_type(box_type)
+        pairs.append((f"JIG_ABOVE_{kind}", f"JIG_PLACE_{kind}"))
+    pairs.append(("JIG_ABOVE", "JIG_PLACE"))
+    return pairs
+
+
+def box_slow_zone_mm(cfg: PickPlaceConfig) -> float:
+    """상자를 들고·내려놓을 때 느리게 움직이는 구간 (mm).
+
+    heights.box_slow_zone_mm 이고, null 이면 heights.slow_zone_mm 를 쓴다.
+    """
+    zone_m = cfg.box_slow_zone_m if cfg.box_slow_zone_m is not None else cfg.slow_zone_m
+    return float(zone_m) * 1000.0
+
+
+def interpolate_width_mm(table: Sequence[Sequence[float]], percent: float) -> float:
+    """gripper.yaml percent_to_mm 표를 선형 보간해 위치 % 를 손가락 간격 (mm) 으로 바꾼다.
+
+    gripper.Gripper._percent_to_width 와 같은 계산이다. 다 닫힘(close_percent) 간격을 구할 때 쓴다.
+    """
+    points = sorted((float(p), float(w)) for p, w in table)
+    if len(points) < 2:
+        raise PickPlaceConfigError("gripper.yaml percent_to_mm 에 두 점 이상이 필요합니다")
+    value = float(percent)
+    if value <= points[0][0]:
+        return points[0][1]
+    if value >= points[-1][0]:
+        return points[-1][1]
+    # zip(..., strict=False): 두 목록 길이가 하나 다르다 (점과 그다음 점을 짝짓는다)
+    for (p0, w0), (p1, w1) in zip(points, points[1:], strict=False):
+        if p0 <= value <= p1:
+            return w0 + (value - p0) / (p1 - p0) * (w1 - w0)
+    return points[-1][1]
+
+
+def box_grip_state(width_mm: float, verified: bool, wall_mm: Optional[float],
+                   closed_width_mm: float, tolerance_mm: float) -> int:
+    """상자 긴 벽을 잡은 뒤의 간격 판정 (GripState 값). 블록 판정(gripper.read_state) 대신 쓴다.
+
+    [인자] wall_mm         잡은 벽 두께 (mm). Goal 의 expected_width_mm,
+                           0 이면 boxes.yaml grip.wall_thickness_mm
+           closed_width_mm 빈손으로 끝까지 닫았을 때 간격
+                           (mm, percent_to_mm 표의 close_percent 값)
+           tolerance_mm    벽 두께와 이만큼까지 다르면 잡은 것으로 본다
+                           (gripper.yaml width_tolerance_mm)
+    [반환] verified 가 false 이거나 벽 두께를 모르면 UNKNOWN (판정하지 않는다, D09 5.3)
+           간격 ≤ (다 닫힘 + 벽 두께) / 2      → EMPTY   (빈손, 103)
+           |간격 - 벽 두께| ≤ tolerance_mm     → HOLDING (잡음)
+           그 밖                               → ABNORMAL (비스듬히 잡음, 104)
+    [!] 손잡이 8 mm, 다 닫힘 1.09 mm 이면 빈손 기준은 약 4.5 mm, 잡음은 5 ~ 11 mm 다
+        (boxes.yaml structure.grip 주석과 같다).
+    """
+    if not verified or wall_mm is None or wall_mm <= 0.0:
+        return GRIP_UNKNOWN
+    empty_limit = (float(closed_width_mm) + float(wall_mm)) / 2.0
+    if width_mm <= empty_limit:
+        return GRIP_EMPTY
+    if abs(width_mm - float(wall_mm)) <= float(tolerance_mm):
+        return GRIP_HOLDING
+    return GRIP_ABNORMAL
