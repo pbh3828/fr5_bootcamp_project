@@ -63,7 +63,7 @@ import os
 
 # dataclass: 필드 선언만으로 __init__ 등을 만들어 주는 데코레이터.
 # frozen=True 면 만든 뒤 값을 바꿀 수 없다 (설정은 읽기 전용이어야 하므로).
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 import yaml
@@ -254,6 +254,11 @@ class Markers:
     box_marker_size_m: float
     #: 모서리 다듬기 방법: SUBPIX | CONTOUR | APRILTAG | NONE (cv2.aruco CORNER_REFINE_*)
     corner_refine: str
+    #: 상자 마커 번호 → 마커 +x 에서 상자 +x(1x1 쪽)까지 돈 각 (rad, 위에서 볼 때 반시계 +).
+    #: 마커를 설계대로 붙였으면 0, 거꾸로 붙였으면 π. 표에 없는 번호는 0 (vision.yaml
+    #: markers.box_marker_yaw_deg, 12-01 추가).
+    #: field(default_factory=dict): 객체마다 새 빈 사전을 만들어 기본값으로 쓴다
+    box_marker_yaw_rad: Mapping[int, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -587,6 +592,30 @@ def _corner_refine(value: Any) -> str:
     return name
 
 
+def _box_marker_yaw(data: Any, where: str) -> dict[int, float]:
+    """markers.box_marker_yaw_deg 확인. {마커 번호: 도} → {마커 번호: rad}.
+
+    [인자] data: yaml 값. 키가 없거나 null 이면 빈 사전 (모든 상자 마커 0°)
+    [예외] 사전이 아니거나, 번호·각이 숫자가 아니거나, 각이 −360 ~ 360 밖이면 VisionConfigError
+    """
+    if data is None:
+        return {}
+    if not isinstance(data, Mapping):
+        raise VisionConfigError(f"{where}: {{마커 번호: 각(도)}} 사전이어야 합니다 (지금 {data})")
+    table = {}
+    for marker_id, angle_deg in data.items():
+        try:
+            number, angle = int(marker_id), float(angle_deg)
+        except (TypeError, ValueError) as error:
+            raise VisionConfigError(
+                f"{where}: {marker_id}: {angle_deg} 는 숫자가 아닙니다"
+            ) from error
+        if not -360.0 <= angle <= 360.0:
+            raise VisionConfigError(f"{where}: {number} 의 각 {angle} 는 −360 ~ 360 밖입니다")
+        table[number] = deg_to_rad(angle)
+    return table
+
+
 def _size_table_mm_to_m(data: Mapping[str, Any], where: str) -> dict[str, float]:
     """{1x1: 25.0, 1x2: 25.0, 2x2: 25.0} 꼴의 크기별 mm 표 → m 표. 세 크기가 다 있어야 한다."""
     out = {}
@@ -836,6 +865,9 @@ def parse_vision(data: Mapping[str, Any]) -> dict[str, Any]:
                 )
             ),
             corner_refine=_corner_refine(_required(markers, "corner_refine", f"{where} markers")),
+            box_marker_yaw_rad=_box_marker_yaw(
+                markers.get("box_marker_yaw_deg"), f"{where} markers.box_marker_yaw_deg"
+            ),
         ),
         "colors": colors,
         "colors_measured_on": measured_on,
@@ -995,6 +1027,13 @@ def load_vision_config(config_dir: str) -> VisionConfig:
             f"{CELL_FILE} ref_marker.id({config.ref_marker.marker_id}) 와 {VISION_FILE} "
             f"calibration.ref_marker_id({config.calibration.ref_marker_id}) 가 다릅니다"
         )
+    box_marker_ids = {box.marker_id for box in config.boxes.values()}
+    for marker_id in config.markers.box_marker_yaw_rad:
+        if marker_id not in box_marker_ids:
+            raise VisionConfigError(
+                f"{VISION_FILE} markers.box_marker_yaw_deg: 마커 {marker_id} 는 {BOXES_FILE} "
+                f"상자 마커({sorted(box_marker_ids)})에 없습니다"
+            )
     for product in config.products.values():
         if product.slot_id not in config.slots:
             raise VisionConfigError(

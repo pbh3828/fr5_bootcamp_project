@@ -63,6 +63,7 @@ from kitting_vision.marker import (
     MarkerPose,
     box_height_map,
     box_marker_sizes,
+    box_planar_pose,
     hole_footprint,
     hole_interior,
     measure_markers,
@@ -243,7 +244,7 @@ def inspect_box(
         pose = found[ids[0]] if ids else None
     if box is None or pose is None:
         return InspectResult(codes.BOX_PROBLEM, detail="상자 마커를 찾지 못함")
-    box_pose = pose.planar()
+    box_pose = box_planar_pose(pose, config)
     result = InspectResult(codes.OK, box_type=box.box_type, box_pose=box_pose, marker=pose)
     if reference is not None:
         moved = math.hypot(box_pose.x - reference.pose.x, box_pose.y - reference.pose.y)
