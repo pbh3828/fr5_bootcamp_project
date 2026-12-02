@@ -29,6 +29,7 @@ def test_repo_task_yaml_demo_sequence(cfg):
     """저장소 task.yaml 의 순서표가 읽히고 검사를 통과한다."""
     assert cfg.task.demo_box_type == "PREMIUM"
     assert cfg.task.demo_sequence == EXPECTED
+    assert cfg.task.demo_box_pick is True  # 12-02: 주문 → 상자 꺼내기 → 블록
     check_config(_demo(cfg, demo_mode=True))
 
 
@@ -72,3 +73,15 @@ def test_bad_demo_box_type_is_rejected(cfg):
 def test_demo_off_ignores_sequence(cfg):
     """demo_mode: false 면 순서표가 틀려도 검사하지 않는다 (원래 흐름)."""
     check_config(_demo(cfg, demo_mode=False, demo_sequence=(("S2", 0),)))
+
+
+def test_demo_box_halt_buttons():
+    """시연 모드 상자 꺼내기 정지 창: 재시도·확인 후 계속·주문 중단 (건너뛰기 없음)."""
+    from kitting_task_manager import prompt
+    from kitting_task_manager.codes import CMD_ABORT, CMD_MANUAL_DONE, CMD_NEXT, CMD_RETRY
+
+    allowed = prompt.ALLOWED[prompt.SIT_DEMO_BOX_HALT]
+    assert allowed == (CMD_RETRY, CMD_MANUAL_DONE, CMD_ABORT)
+    assert CMD_NEXT not in allowed
+    # 화면 E-STOP 해제 뒤 창은 재시도·주문 중단만
+    assert prompt.after_reset_allowed(prompt.SIT_DEMO_BOX_HALT) == (CMD_RETRY, CMD_ABORT)

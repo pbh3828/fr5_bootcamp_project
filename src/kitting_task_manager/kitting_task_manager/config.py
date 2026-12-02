@@ -274,6 +274,11 @@ class TaskConfig:
     demo_box_type: str = "PREMIUM"
     #: 시연 모드의 (slot_id, hole_index) 순서. 이 순서 그대로 끼운다
     demo_sequence: tuple[tuple[str, int], ...] = ()
+    #: 시연 모드에서 주문을 받으면 블록 전에 상자를 꺼내 지그에 놓을지 (12-02 박봉현, 문서 밖 추가).
+    #: Pick(SOURCE_BOX)·Place(TARGET_JIG) 를 좌표 없이 보내 kitting_motion 의 고정 자세
+    #: (BOX_ABOVE_<종류>·BOX_PICK_<종류>, (TRANSIT), JIG_ABOVE·JIG_PLACE)로 옮긴다. LocateBox 는 쓰지 않는다.
+    #: YAML 에 없으면 false (상자는 사람이 지그에 미리 둔다)
+    demo_box_pick: bool = False
 
 
 @dataclass(frozen=True)
@@ -532,6 +537,7 @@ def parse_task(data: Mapping[str, Any]) -> TaskConfig:
         demo_mode=bool(data.get("demo_mode", False)),
         demo_box_type=str(data.get("demo_box_type", "PREMIUM")),
         demo_sequence=_parse_demo_sequence(data.get("demo_sequence")),
+        demo_box_pick=bool(data.get("demo_box_pick", False)),
     )
 
 

@@ -184,6 +184,8 @@ from kitting_task_manager.order import (
     HOLE_PENDING,
     HOLE_SKIPPED,
     STEP_BOX_LOCATE,
+    STEP_BOX_PICK,
+    STEP_BOX_PLACE,
     STEP_INSPECT,
     STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
@@ -715,7 +717,8 @@ class KittingTaskManager(Node):
 
         [순서] 1) 셀이 IDLE 인지만 본다. 주문 내용(세트, 품목)은 기록만 하고 검사하지 않는다
                2) task.yaml demo_sequence 로 구멍 작업을 만든다. rank 는 순서표 순서다
-               3) 04 순서 계획(CheckReach)·상자 꺼내기·재고 전체 보기를 건너뛰고 첫 구멍을 시작한다
+               3) 04 순서 계획(CheckReach)·재고 전체 보기를 건너뛴다. demo_box_pick 이면 상자를
+                  고정 자세로 꺼내 지그에 놓고, 아니면 바로 첫 구멍을 시작한다
         [반환] code: 0 OK / 403 BUSY
         """
         task = self.cfg.task
@@ -756,8 +759,11 @@ class KittingTaskManager(Node):
             f"주문 {order.order_id} 수락 [시연 모드] 받은 주문({request.box_type}: {asked or '-'}) 대신 "
             f"고정 순서 {len(holes)}개를 끼웁니다"
         )
-        order.phase = 5  # 04 순서 계획·상자 꺼내기·재고 전체 보기를 건너뛴다
-        self._next_hole()
+        order.phase = 5  # 04 순서 계획·재고 전체 보기를 건너뛴다
+        if task.demo_box_pick:
+            self._start_demo_box_pick()  # 상자를 고정 자세로 꺼내 지그에 놓은 뒤 첫 구멍
+        else:
+            self._next_hole()  # 상자는 사람이 지그에 미리 둔다
         return response
 
     def _on_operator_command(self, request: Any, response: Any) -> Any:
@@ -1092,7 +1098,11 @@ class KittingTaskManager(Node):
             else:
                 self._halt(code, stage)  # 208 도달 불가
         elif stage == STAGE_BOX_PICK:
-            if ok:
+            if ok and self.cfg.task.demo_mode:
+                self._record_box_pick(ResultCode.OK, "")
+                self.emit_info(f"[시연 모드] {self.bb.order.box_type} 상자를 지그에 놓았습니다")
+                self._next_hole()  # 시연 모드: 재고 전체 보기 없이 첫 구멍 (S2→8)
+            elif ok:
                 self._record_box_pick(ResultCode.OK, "")
                 self._start_overview()
             else:
@@ -1155,6 +1165,21 @@ class KittingTaskManager(Node):
         self.bb.data.pop("box_case", None)
         self._state_text = f"{order.box_type} 상자를 꺼내 지그에 놓는 중"
         self._start(STAGE_BOX_PICK, trees.build_box_pick_tree(self, start_step))
+
+    def _start_demo_box_pick(self, start_step: str = STEP_BOX_PICK) -> None:
+        """시연 모드의 상자 꺼내기를 시작한다 (12-02 박봉현, 문서 밖 추가).
+
+        [호출] 시연 주문을 받았을 때 (task.yaml demo_box_pick: true), 상자 꺼내기에서 멈춘 뒤의 RETRY
+        [인자] start_step: STEP_BOX_PICK 이면 꺼내기부터, STEP_BOX_PLACE 면 지그에 놓기부터
+        [주의] 단계 이름은 원래 상자 꺼내기와 같은 STAGE_BOX_PICK 이다 (기록·화면이 같게 보인다).
+               정지 창은 SIT_DEMO_BOX_HALT (재시도, 확인 후 계속, 주문 중단) 이다.
+        """
+        order = self.bb.order
+        order.phase = 5
+        self.bb.job = None
+        self.bb.data.pop("box_case", None)
+        self._state_text = f"[시연 모드] {order.box_type} 상자를 꺼내 지그에 놓는 중"
+        self._start(STAGE_BOX_PICK, trees.build_demo_box_tree(self, start_step))
 
     def _start_overview(self) -> None:
         """주문마다 한 번 하는 재고 전체 보기를 시작한다 (D10 3.3 Overview, 7.5).
@@ -1565,6 +1590,8 @@ class KittingTaskManager(Node):
         order = self.bb.order
         if order is not None and order.aborted:
             return prompt.SIT_ABORT_FAILED
+        if self.cfg.task.demo_mode and self._halt_stage == STAGE_BOX_PICK:
+            return prompt.SIT_DEMO_BOX_HALT  # 시연 모드 상자 꺼내기 (12-02 박봉현)
         return {
             STAGE_SELF_CHECK: prompt.SIT_SELF_CHECK_FAILED,
             STAGE_SCAN_OVERVIEW: prompt.SIT_SCAN_HALT,
@@ -2134,6 +2161,10 @@ class KittingTaskManager(Node):
             self._resume_then(lambda: self._start(STAGE_PLAN, trees.build_plan_tree(self)))
             return True
 
+        # --- 6-0) 시연 모드의 상자 꺼내기 중 정지 (12-02 박봉현, 문서 밖 추가) ---
+        if stage == STAGE_BOX_PICK and self.cfg.task.demo_mode:
+            return self._handle_demo_box_command(command)
+
         # --- 6-1) 05 상자 꺼내기 중 정지: 관리자가 상자를 제자리에 놓은 뒤 누른다 (D10 6.3) ---
         if stage == STAGE_BOX_PICK:
             if command != codes.CMD_RETRY or not self._go(Event.OP_RETRY):
@@ -2212,6 +2243,31 @@ class KittingTaskManager(Node):
             self._resume_then(
                 lambda: self._start_manual_check(job), to_ng_tray=holding, relocate_box=relocate
             )
+            return True
+        return False
+
+    def _handle_demo_box_command(self, command: str) -> bool:
+        """시연 모드에서 상자 꺼내기가 멈췄을 때의 버튼 (12-02 박봉현, 문서 밖 추가).
+
+        모든 버튼은 SAFE_LIFT(지금 위치에서 안전 높이로 수직 상승) 뒤에 이어 간다.
+          재시도      상자를 들고 있으면 지그에 놓기부터, 아니면 꺼내기부터 다시 한다.
+                      (상자를 놓쳤으면 사람이 상자 대기 자리에 다시 둔 뒤 누른다)
+          확인 후 계속 사람이 상자를 지그에 놓았다고 보고 블록 단계(첫 구멍)로 간다.
+                      상자를 들고 있으면 그리퍼를 연다 (사람이 상자를 받친 뒤 누른다).
+          주문 중단    위 5)에서 처리한다 (그 자리에서 끝냄).
+          건너뛰기     없다 (SIT_DEMO_BOX_HALT). 상자 없이 블록을 끼울 수 없다.
+        [반환] 처리했으면 True
+        """
+        order = self.bb.order
+        holding_box = bool(order.holding_box)
+        if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):
+            start_step = STEP_BOX_PLACE if holding_box else STEP_BOX_PICK
+            self._resume_then(lambda: self._start_demo_box_pick(start_step))
+            return True
+        if command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):
+            order.holding_box = False  # 그리퍼를 열고 사람이 상자를 지그에 둔다
+            self.emit_info("[시연 모드] 상자는 사람이 지그에 놓았습니다. 블록 단계로 갑니다")
+            self._resume_then(self._next_hole, open_gripper=holding_box)
             return True
         return False
 

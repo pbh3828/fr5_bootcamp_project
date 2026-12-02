@@ -94,8 +94,10 @@ state_file: ~/kitting_data/task_manager_state.json
 # true 면 대시보드에서 어떤 주문이 와도 아래 순서대로 고정 자세 Pick·Place 만 한다.
 #   - 시작할 때의 자가 점검(BOX_VIEW, 카메라 보정)과 시작 재고파악은 그대로 한다.
 #   - 주문 검사는 '셀이 IDLE 인지'만 본다. 주문 내용(세트, 품목)은 기록만 하고 쓰지 않는다.
-#   - 04 순서 계획(CheckReach), 상자 꺼내기, 재고 전체 보기, 자리 관찰·재관찰·이송 확인,
-#     끼운 뒤 확인, 06 품질검사를 건너뛴다. 상자는 사람이 지그에 미리 둔다.
+#   - 04 순서 계획(CheckReach), 재고 전체 보기, 자리 관찰·재관찰·이송 확인,
+#     끼운 뒤 확인, 06 품질검사를 건너뛴다.
+#   - 상자는 demo_box_pick 이 true 면 로봇이 고정 자세로 꺼내 지그에 놓고(아래),
+#     false 면 사람이 지그에 미리 둔다.
 #   - Pick·Place 는 좌표를 비워 보내므로 kitting_motion 이 cell.yaml 의 SLOT_ABOVE_/SLOT_PICK_,
 #     HOLE_ABOVE_/HOLE_PLACE_ 고정 자세로 움직인다 (README 7.2.7).
 # false 면 원래 흐름이다. 키가 없어도 false 다.
@@ -114,3 +116,10 @@ demo_sequence:
   - {slot: S5, hole: 2}   # 1x2 노랑 2 (T4)
   - {slot: S9, hole: 1}   # 2x2 초록   (T1)
   - {slot: S4, hole: 0}   # 2x2 빨강   (T2)
+# [이력] 12-02 박봉현 새 키 추가 (demo_box_pick)
+# true 면 시연 주문을 받은 뒤 블록보다 먼저 상자를 꺼내 지그에 놓는다:
+#   Pick(SOURCE_BOX) cell.yaml BOX_ABOVE_<demo_box_type>·BOX_PICK_<demo_box_type>
+#   → Place(TARGET_JIG) (TRANSIT) → JIG_ABOVE·JIG_PLACE. 카메라(LocateBox)는 쓰지 않는다.
+#   멈추면 [재시도](든 상자는 지그에 놓기부터), [확인 후 계속](사람이 지그에 놓음), [주문 중단].
+# false 거나 키가 없으면 상자는 사람이 지그에 미리 둔다.
+demo_box_pick: true

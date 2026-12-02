@@ -71,6 +71,9 @@ SIT_RESTOCK_HALT = "RESTOCK_HALT"
 SIT_BOX_HALT = "BOX_HALT"
 #: 05 처음의 전체 보기 중 정지. RETRY, ABORT (제안. D10 6.1 표에 없다)
 SIT_OVERVIEW_HALT = "OVERVIEW_HALT"
+#: 시연 모드의 상자 꺼내기(고정 자세) 중 정지. RETRY, MANUAL_DONE, ABORT (12-02 박봉현, 문서 밖 추가).
+#: 건너뛰기는 없다. 상자 없이 블록을 끼울 수 없기 때문이다
+SIT_DEMO_BOX_HALT = "DEMO_BOX_HALT"
 
 #: 상황별로 보여 줄 버튼. 한 창에 4개 이하 (D02 10절 3번, D07 6.5, 11/23 확정)
 #:   실패 창        RETRY, NEXT, MANUAL_DONE, ABORT
@@ -91,6 +94,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     SIT_RESTOCK_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_BOX_HALT: (CMD_RETRY, CMD_ABORT),
     SIT_OVERVIEW_HALT: (CMD_RETRY, CMD_ABORT),
+    SIT_DEMO_BOX_HALT: (CMD_RETRY, CMD_MANUAL_DONE, CMD_ABORT),
 }
 
 #: 화면 E-STOP 을 해제한 뒤 다시 여는 창에 보일 수 있는 버튼 (D07 6.5)
@@ -140,6 +144,11 @@ _SITUATION_HINTS: dict[tuple[str, str], str] = {
     (SIT_PLAN_HALT, CMD_RETRY): "순서 계획을 처음부터 다시",
     (SIT_BOX_HALT, CMD_RETRY): "상자를 다시 확인하고 이어서 꺼냄",
     (SIT_OVERVIEW_HALT, CMD_RETRY): "재고 전체 보기를 다시",
+    (SIT_DEMO_BOX_HALT, CMD_RETRY): "상자를 들고 있으면 지그에 놓기부터, 아니면 꺼내기부터 다시",
+    (SIT_DEMO_BOX_HALT, CMD_MANUAL_DONE): (
+        "사람이 상자를 지그에 놓은 것으로 보고 블록 단계로 "
+        "(상자를 들고 있으면 받친 뒤 누르세요. 그리퍼가 열립니다)"
+    ),
     (SIT_INSPECT_FAILED, CMD_RETRY): "한 번 더 고치고 검사",
     (SIT_INSPECT_FAILED, CMD_MANUAL_DONE): "손으로 고친 뒤 로봇이 다시 검사",
     (SIT_ABORT_FAILED, CMD_ABORT): "주문 중단 동작(안전 높이로 올리기, HOME 복귀)을 다시 함",

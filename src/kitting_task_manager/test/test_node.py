@@ -67,6 +67,7 @@ def ros(tmp_path_factory, config_dir):
     task["state_file"] = str(folder / "state.json")
     # 시연 모드(task.yaml demo_mode)는 끄고 원래 흐름을 시험한다. 시연 모드는 아래 시험이 켠다
     task["demo_mode"] = False
+    task["demo_box_pick"] = False  # 시연 모드 상자 꺼내기도 아래 시험이 켠다
     with open(folder / "task.yaml", "w", encoding="utf-8") as f:
         yaml.safe_dump(task, f, allow_unicode=True)
     # 2) 다른 ROS 프로그램과 섞이지 않게 한 뒤 rclpy 를 켠다
@@ -2022,14 +2023,18 @@ def test_estop_while_robot_fault_window_open_leaves_only_reset(rig):
 
 
 # ---------------- 시연 모드 (12-02 박봉현, task.yaml demo_mode) ----------------
-def _demo_on(rig):
-    """노드 설정만 시연 모드로 바꾼다 (자가 점검·재고파악은 boot 에서 이미 끝났다)."""
+def _demo_on(rig, box_pick=False):
+    """노드 설정만 시연 모드로 바꾼다 (자가 점검·재고파악은 boot 에서 이미 끝났다).
+
+    [인자] box_pick: task.yaml demo_box_pick (주문 뒤 상자를 고정 자세로 꺼내 지그에 놓기)
+    """
     from kitting_task_manager.config import load_config
 
     repo = load_config(rig.node.get_parameter("config_dir").value)
     rig.node.cfg = replace(rig.node.cfg, task=replace(rig.node.cfg.task, demo_mode=True,
                                                      demo_box_type=repo.task.demo_box_type,
-                                                     demo_sequence=repo.task.demo_sequence))
+                                                     demo_sequence=repo.task.demo_sequence,
+                                                     demo_box_pick=box_pick))
     return rig.node.cfg.task.demo_sequence
 
 
@@ -2125,3 +2130,54 @@ def test_demo_mode_manual_done_continues_without_camera(rig):
     after = rig.cell.goal_names()[before:]
     assert after[:2] == ["go_pose:SAFE_LIFT", "pick"]
     assert "go_pose:BOX_VIEW" not in after  # 끼운 뒤 카메라 확인을 하지 않는다
+
+
+# ---------------- 시연 모드 상자 꺼내기 (12-02 박봉현, task.yaml demo_box_pick) ----------------
+def test_demo_box_pick_before_blocks(rig):
+    """demo_box_pick: 주문 → Pick(SOURCE_BOX)·Place(TARGET_JIG) (고정 자세) → S2→8 부터 블록."""
+    sequence = _demo_on(rig, box_pick=True)
+    before = len(rig.cell.goals)
+    assert rig.submit().code == 0
+    report = rig.wait_report()
+    rig.settle()
+
+    names = rig.cell.goal_names()[before:]
+    assert names[:3] == ["box_pick", "box_place", "pick"]
+    assert "go_pose:BOX_STAGE_VIEW" not in names  # LocateBox 없이 고정 자세
+    goals = rig.cell.goals[before:]
+    box_pick = goals[0][1]
+    assert box_pick.item_code == "PREMIUM"
+    assert box_pick.top_pose.position.z == 0.0
+    assert goals[2][1].slot_id == sequence[0][0]
+    assert report.result == msg.OrderReport.COMPLETE
+
+
+def test_demo_box_halt_buttons_and_retry_from_jig(rig):
+    """상자를 든 채 지그에 놓다 멈춤 → 창 버튼은 재시도·확인 후 계속·주문 중단, 재시도는 지그에 놓기부터."""
+    _demo_on(rig, box_pick=True)
+    rig.cell.fail["box_place"] = [208]
+    rig.submit()
+    assert rig.wait_prompt().allowed == ("RETRY", "MANUAL_DONE", "ABORT")
+    before = len(rig.cell.goals)
+    rig.press("RETRY")
+    rig.wait_report()
+
+    after = rig.cell.goal_names()[before:]
+    assert after[:3] == ["go_pose:SAFE_LIFT", "box_place", "pick"]  # 다시 꺼내지 않는다
+
+
+def test_demo_box_manual_done_goes_to_blocks(rig):
+    """상자 꺼내기에서 멈춤 → 확인 후 계속: 사람이 지그에 놓았다고 보고 첫 구멍으로."""
+    _demo_on(rig, box_pick=True)
+    rig.cell.fail["box_pick"] = [208]
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.press("MANUAL_DONE")
+    report = rig.wait_report()
+
+    after = rig.cell.goal_names()[before:]
+    # 꺼내기 중 208 이면 상자를 물고 있을 수 있다고 본다 → SAFE_LIFT 뒤 그리퍼를 열고 첫 구멍
+    assert after[:3] == ["go_pose:SAFE_LIFT", "go_pose:GRIP_OPEN", "pick"]
+    assert "box_pick" not in after and "box_place" not in after
+    assert report.result == msg.OrderReport.COMPLETE

@@ -1015,6 +1015,88 @@ def build_demo_hole_tree(
     return _seq(f"DemoHoleTree({job.hole_index})", children)
 
 
+def build_demo_box_tree(node: Any, start_step: str = STEP_BOX_PICK) -> py_trees.composites.Sequence:
+    """시연 모드의 상자 꺼내기: Pick(SOURCE_BOX) → Place(TARGET_JIG). 둘 다 고정 자세.
+
+    [호출] node.py _start_demo_box_pick (task.yaml demo_mode·demo_box_pick 이 true 일 때 주문마다 한 번,
+           그리고 상자 꺼내기에서 멈춘 뒤의 [재시도])
+    [인자] start_step: STEP_BOX_PICK 이면 꺼내기부터, STEP_BOX_PLACE 면 지그에 놓기부터
+           (상자를 든 채 멈춘 뒤의 재시도)
+    [주의] top_pose·target_pose 를 비워(0) 보낸다. kitting_motion 은 Pick(SOURCE_BOX) 를 늘 cell.yaml
+           BOX_ABOVE_<종류>·BOX_PICK_<종류> 로, Place(TARGET_JIG) 를 (TRANSIT) → JIG_ABOVE·JIG_PLACE 로
+           옮긴다. LocateBox·지그 위 상자 확인(BOX_VIEW)은 하지 않는다 (12-02 박봉현, 문서 밖 추가).
+           103·104·203 은 원래 상자 꺼내기처럼 204(K3)로 바꾼다 (policy.box_move_code).
+    """
+    bb = node.bb
+    cfg = node.cfg.task
+    width = float(node.cfg.box_structure.grip_width_mm)
+
+    def make_pick() -> Any:
+        goal = Pick.Goal()
+        goal.source_type = int(PickSource.BOX)
+        goal.slot_id = ""
+        goal.hole_index = -1
+        goal.item_code = bb.order.box_type  # kitting_motion 이 BOX_ABOVE_<item_code> 를 찾는다
+        goal.grasp_yaw = 0.0
+        goal.expected_width_mm = width
+        return goal
+
+    def on_pick(res: Any) -> int:
+        bb.data["grip"] = res.grip
+        gone = (ResultCode.EMPTY_GRASP, ResultCode.DROPPED_UNKNOWN)
+        bb.order.holding_box = res.code not in gone
+        code = policy.box_move_code(res.code)
+        if code == ResultCode.BOX_PROBLEM:
+            bb.data["box_case"] = "K3"
+        return code
+
+    def make_place() -> Any:
+        goal = Place.Goal()
+        goal.target_type = int(PlaceTarget.JIG)
+        goal.hole_index = -1
+        goal.slot_id = ""
+        goal.yaw = 0.0
+        goal.expected_width_mm = width
+        return goal
+
+    def on_place(res: Any) -> int:
+        bb.data["grip_above"] = res.grip_above_target
+        if res.code in (OK, ResultCode.DROPPED_UNKNOWN):
+            bb.order.holding_box = False
+        code = policy.box_move_code(res.code)
+        if code == ResultCode.BOX_PROBLEM:
+            bb.data["box_case"] = "K3"
+        return code
+
+    children: list[Any] = []
+    if start_step != STEP_BOX_PLACE:
+        children.append(
+            ActionCall(
+                "Pick(SOURCE_BOX, 고정 자세)",
+                node,
+                bb,
+                node.ac_pick,
+                cfg.timeouts.pick_s,
+                make_pick,
+                on_pick,
+                STEP_BOX_PICK,
+            )
+        )
+    children.append(
+        ActionCall(
+            "Place(TARGET_JIG, 고정 자세)",
+            node,
+            bb,
+            node.ac_place,
+            cfg.timeouts.place_s,
+            make_place,
+            on_place,
+            STEP_BOX_PLACE,
+        )
+    )
+    return _seq("DemoBoxTree", children)
+
+
 def build_hole_tree(
     node: Any,
     job: HoleJob,
