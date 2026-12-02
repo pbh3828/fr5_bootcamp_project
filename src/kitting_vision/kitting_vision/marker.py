@@ -23,8 +23,10 @@ ArUco 마커를 찾아 자세를 재고, 기준 마커 점검(00 자가 점검)�
 [!] rclpy 를 import 하지 않는다 (D08 2.2).
 [!] OpenCV 4.5.4(VM, apt)와 4.7 이상은 ArUco 함수가 다르다. detect_markers 가 둘 다 처리한다
     (aruco_print.py 와 같은 방법).
-[주의] 상자 마커는 위쪽 변이 상자 +x(1x1 쪽)를 향하게 붙인다고 본다. 반대로 붙였으면 상자 yaw 가
-       180° 틀려 구멍 위치가 모두 뒤집힌다. 붙인 뒤 debug_image 로 한 번 확인한다.
+[주의] 상자 마커는 위쪽 변이 상자 +x(1x1 쪽)를 향하게 붙인다고 본다. 다르게 붙였으면
+       vision.yaml markers.box_marker_yaw_deg 에 마커 +x 에서 상자 +x 까지의 각을 적는다
+       (거꾸로면 180). 틀리면 구멍 위치가 모두 뒤집히므로 붙인 뒤 debug_image 로 한 번 확인한다.
+       2x2 구멍이 비어 있을 때 반대 방향이 맞아 보이면 detail 에 알려 준다 (orientation_hint).
 [설계서와의 차이]
   - cell.yaml ref_marker 에는 위치만 있고 방향이 없다. 그래서 각도 오차(angle_error_deg)는
     '재어 본 마커 면 법선이 base +z 에서 기운 각'으로 정한다 (마커판은 작업대에 평평히 붙어 있다).
@@ -367,6 +369,40 @@ def box_marker_sizes(config: VisionConfig) -> dict[int, float]:
     return {box.marker_id: config.markers.box_marker_size_m for box in config.boxes.values()}
 
 
+def box_planar_pose(pose: MarkerPose, config: VisionConfig) -> PlanarPose:
+    """상자 마커 자세 → 상자 자세 (중심 = 마커 중심, yaw = 마커 yaw + 붙인 방향).
+
+    [호출] locate_box, inspector.inspect_box
+    [!] 붙인 방향은 vision.yaml markers.box_marker_yaw_deg (없으면 0). 12-01 실물에서 PREMIUM
+        마커가 180° 거꾸로 붙어 구멍이 뒤집혀 그려진 일로 더했다.
+    """
+    marker_pose = pose.planar()
+    turn = config.markers.box_marker_yaw_rad.get(pose.marker_id, 0.0)
+    return PlanarPose(marker_pose.x, marker_pose.y, marker_pose.z, wrap_pi(marker_pose.yaw + turn))
+
+
+def orientation_hint(
+    bundle: FrameBundle, config: VisionConfig, box: BoxSpecification, box_pose: PlanarPose
+) -> str:
+    """2x2 구멍 수로 마커 방향 설정을 한 번 더 확인한다. 의심되면 알림 문장, 아니면 "".
+
+    지금 방향에서 센 2x2 구멍 수가 n_2x2 와 다르고, 180° 돌린 방향에서는 같으면
+    마커 방향(box_marker_yaw_deg)이 반대일 가능성이 크다. 판정은 바꾸지 않고 알리기만 한다
+    (2x2 구멍에 블록이 차 있으면 두 방향 모두 0 개라 알리지 않는다).
+    [호출] locate_box (상자 대기 자리 K2, 지그)
+    """
+    if count_2x2_pockets(bundle, config, box, box_pose) == box.n_2x2:
+        return ""
+    turned = PlanarPose(box_pose.x, box_pose.y, box_pose.z, wrap_pi(box_pose.yaw + math.pi))
+    if count_2x2_pockets(bundle, config, box, turned) != box.n_2x2:
+        return ""
+    return (
+        f" [!] 마커 방향이 180° 반대로 보임: vision.yaml markers.box_marker_yaw_deg 의 "
+        f"{box.marker_id} 값을 확인 (지금 "
+        f"{math.degrees(config.markers.box_marker_yaw_rad.get(box.marker_id, 0.0)):.0f}°)"
+    )
+
+
 def choose_box_view(
     config: VisionConfig, camera_xy: np.ndarray, found: Mapping[int, MarkerPose]
 ) -> str:
@@ -560,7 +596,7 @@ def locate_box(bundle: FrameBundle, config: VisionConfig, expected_box_type: str
                 codes.BOX_PROBLEM, view=view, detail="K1: 상자 대기 자리에 그 종류의 마커가 없음"
             )
         pose = found[target.marker_id]
-        box_pose = pose.planar()
+        box_pose = box_planar_pose(pose, config)
         pocket_count = count_2x2_pockets(bundle, config, target, box_pose)
         if pocket_count != target.n_2x2:
             # K2: 마커와 2x2 구멍 수가 다르다. 구멍 수로 짐작되는 종류를 box_type 에 넣는다
@@ -573,7 +609,7 @@ def locate_box(bundle: FrameBundle, config: VisionConfig, expected_box_type: str
                 n_2x2=pocket_count,
                 detail=(
                     f"K2: {target.box_type} 마커인데 2x2 구멍이 {pocket_count}개 "
-                    f"(기대 {target.n_2x2})"
+                    f"(기대 {target.n_2x2})" + orientation_hint(bundle, config, target, box_pose)
                 ),
                 marker=pose,
             )
@@ -599,7 +635,7 @@ def locate_box(bundle: FrameBundle, config: VisionConfig, expected_box_type: str
         )
         return LocateResult(codes.BOX_PROBLEM, box_type=other, view=view, detail=detail)
     pose = found[target.marker_id]
-    box_pose = pose.planar()
+    box_pose = box_planar_pose(pose, config)
     height_map = box_height_map(bundle, config, target, box_pose, config.inspect.hole_clearance_m)
     structure = config.box_structure
     holes = []
@@ -627,4 +663,5 @@ def locate_box(bundle: FrameBundle, config: VisionConfig, expected_box_type: str
         )
     busy = [hole.hole_index for hole in holes if hole.occupied]
     detail = f"지그 상자 {target.box_type}, 찬 구멍 {busy if busy else '없음'}, 마커 {pose.method}"
+    detail += orientation_hint(bundle, config, target, box_pose)
     return LocateResult(codes.OK, target.box_type, box_pose, holes, view, None, detail, pose)
