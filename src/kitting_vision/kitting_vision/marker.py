@@ -35,6 +35,9 @@ ArUco 마커를 찾아 자세를 재고, 기준 마커 점검(00 자가 점검)�
     위치로 정한다 (choose_box_view). fake_vision 은 로봇이 마지막으로 간 자세로 정한다.
   - D08 5.4의 4번 '주문할 구멍이 이미 차 있으면 204'는 요청에 주문 구멍이 없어 여기서는 occupied
     표시만 한다. 멈출지는 C 가 정한다 (fake_vision 과 같음).
+  - vision.yaml calibration.check_enabled 가 false 면 check_calibration 은 기준 마커를 보지 않고
+    OK 로 답한다 (skipped_calibration). D08 5.1에는 끄는 방법이 없다.
+    [이력] 12-02 문강호 작업대 기준 마커가 떨어져 다시 재기 전까지 끄려고 더했다
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np.ndarray: NumPy 의 n차원 배열(n-dimensional array). 같은 자료형 숫자를 표처럼 칸마다 담는다
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
@@ -322,14 +325,30 @@ class CalibrationResult:
     detail: str = ""
 
 
+def skipped_calibration() -> CalibrationResult:
+    """기준 마커 점검을 끈 때(vision.yaml calibration.check_enabled: false)의 결과. 늘 OK 다.
+
+    [호출] check_calibration 맨 앞, node.py check_calibration 콜백 (영상을 받기 전에)
+    [!] 오차 값은 재지 않았으므로 0 이다. C 는 코드만 보고 자가 점검을 통과시킨다.
+    [이력] 12-02 문강호 추가
+    """
+    return CalibrationResult(
+        codes.OK,
+        detail="기준 마커 점검 꺼짐 (vision.yaml calibration.check_enabled: false). 건너뜀",
+    )
+
+
 def check_calibration(bundle: FrameBundle, config: VisionConfig) -> CalibrationResult:
     """기준 마커를 재서 cell.yaml 위치와 비교한다 (D08 5.1).
 
     [호출] node.py check_calibration 콜백 (C 가 00 자가 점검에서 BOX_VIEW 로 보낸 뒤)
     [반환] 위치 ≤ 3 mm, 각도 ≤ 2° 면 OK. 마커를 못 찾거나 기준을 넘으면 211.
            cell.yaml ref_marker.xyz_m 이 null 이면 206 (비교할 기준이 없다)
+           vision.yaml calibration.check_enabled 가 false 면 영상을 보지 않고 OK (12-02 추가)
     """
     calibration = config.calibration
+    if not calibration.check_enabled:
+        return skipped_calibration()
     reference_marker = config.ref_marker
     if reference_marker.xyz_m is None:
         return CalibrationResult(

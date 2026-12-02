@@ -4,11 +4,19 @@
     ros2 run kitting_motion pick_place --slot S1 --hole 8     # S1 에서 집어 hole_index 8(T7) 에 놓기
     ros2 run kitting_motion pick_place --slot S1              # 집기만
     ros2 run kitting_motion pick_place --hole T7              # 놓기만 (블록을 든 상태)
+    ros2 run kitting_motion pick_place --box PREMIUM --jig    # 대기 자리 상자를 꺼내 지그에 놓기
+    (12-02)
+    ros2 run kitting_motion pick_place --box PREMIUM          # 상자 꺼내기만
+    ros2 run kitting_motion pick_place --jig                  # 지그에 놓기만 (상자를 든 상태)
 
   --slot  S1~S9 또는 1~9
   --hole  hole_index 0~8 (D07, boxes.yaml, 0부터) 또는 팀원 측정표의 T1~T9
           T 번호와 hole_index 는 순서가 다르다 (TEAM_T_TO_HOLE, cell.yaml HOLE_ABOVE 줄 끝 # T 주석)
   --item  품목 코드 (생략하면 products.yaml 에서 slot 의 품목을 찾는다. 로그용)
+  --box   상자 종류 BASIC | PREMIUM: Pick(SOURCE_BOX), cell.yaml BOX_ABOVE_<종류>·BOX_PICK_<종류>
+  (12-02 추가)
+  --jig   Place(TARGET_JIG), cell.yaml JIG_ABOVE·JIG_PLACE (12-02 추가). --slot·--hole 과 같이 쓰지
+  않는다
 
 Pick 결과가 0 이 아니면(빈손 103, 이상 104 등) Place 를 보내지 않는다.
 Ctrl+C 를 누르면 진행 중인 요청을 취소한다 (motion_node 가 정지 명령을 보낸다).
@@ -52,6 +60,17 @@ def parse_hole(text: str) -> int:
     return index
 
 
+def parse_box(text: str) -> str:
+    """' premium ' → 'PREMIUM'. BASIC·PREMIUM 이 아니면 ValueError.
+
+    boxes.yaml 의 두 상자다. [이력] 12-02 문강호 추가
+    """
+    value = str(text).strip().upper()
+    if value not in ("BASIC", "PREMIUM"):
+        raise ValueError(f"--box 는 BASIC 또는 PREMIUM 입니다: {text!r}")
+    return value
+
+
 def item_for_slot(slot_id: str, products: Optional[dict]) -> str:
     """products.yaml 에서 slot_id 에 놓인 품목 코드를 찾는다. 없으면 빈 문자열."""
     for product in (products or {}).get("products") or []:
@@ -84,10 +103,13 @@ def _load_products() -> Optional[dict]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pick_place",
-        description="고정 자세 Pick·Place (cell.yaml SLOT_ABOVE_/SLOT_PICK_, HOLE_ABOVE_/HOLE_PLACE_)")
+        description="고정 자세 Pick·Place (cell.yaml SLOT_ABOVE_/SLOT_PICK_, "
+                    "HOLE_ABOVE_/HOLE_PLACE_, BOX_ABOVE_/BOX_PICK_, JIG_ABOVE/JIG_PLACE)")
     parser.add_argument("--slot", help="집을 보관 자리: S1~S9 또는 1~9")
     parser.add_argument("--hole", help="놓을 구멍: hole_index 0~8 또는 T1~T9")
     parser.add_argument("--item", default="", help="품목 코드 (생략하면 products.yaml 에서 찾음)")
+    parser.add_argument("--box", help="꺼낼 상자 종류: BASIC | PREMIUM (Pick SOURCE_BOX)")
+    parser.add_argument("--jig", action="store_true", help="상자를 지그에 놓기 (Place TARGET_JIG)")
     parser.add_argument("--server-timeout", type=float, default=5.0,
                         help="motion_node 액션 서버를 기다리는 시간 (초)")
     return parser
@@ -143,12 +165,18 @@ class _Runner:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.slot and args.hole is None:
-        print("--slot 이나 --hole 중 하나는 있어야 합니다. 예: --slot S1 --hole 6")
+    box_mode = bool(args.box) or bool(args.jig)
+    if box_mode and (args.slot or args.hole is not None):
+        print("--box·--jig 는 --slot·--hole 과 같이 쓰지 않습니다")
+        return 2
+    if not box_mode and not args.slot and args.hole is None:
+        print("--slot 이나 --hole 중 하나는 있어야 합니다. "
+              "예: --slot S1 --hole 6 / --box PREMIUM --jig")
         return 2
     try:
         slot = parse_slot(args.slot) if args.slot else None
         hole = parse_hole(args.hole) if args.hole is not None else None
+        box = parse_box(args.box) if args.box else None
     except ValueError as exc:
         print(f"입력 오류: {exc}")
         return 2
@@ -162,6 +190,35 @@ def main(argv=None) -> int:
     node = rclpy.create_node("pick_place_cli")
     runner = _Runner(node, result_code_names())
     try:
+        if box is not None:
+            goal = Pick.Goal()
+            goal.source_type = Pick.Goal.SOURCE_BOX
+            goal.slot_id = ""
+            goal.hole_index = -1
+            goal.item_code = box           # 상자 종류 (D07 7절)
+            goal.top_pose = Pose()         # 상자는 늘 고정 자세(BOX_ABOVE_·BOX_PICK_)로 간다
+            goal.expected_width_mm = 0.0   # 0 이면 motion_node 가 boxes.yaml 벽 두께로 판정한다
+            print(f"Pick 요청: 상자 {box}")
+            ok, _ = runner.send(ActionClient(node, Pick, PICK_ACTION), PICK_ACTION, goal, "Pick",
+                                args.server_timeout)
+            if not ok:
+                if args.jig:
+                    print("상자 Pick 이 성공하지 않아 지그 Place 는 보내지 않습니다.")
+                return 1
+
+        if args.jig:
+            goal = Place.Goal()
+            goal.target_type = Place.Goal.TARGET_JIG
+            goal.hole_index = -1
+            goal.slot_id = ""
+            goal.target_pose = Pose()      # 지그는 늘 고정 자세(JIG_ABOVE·JIG_PLACE)로 간다
+            goal.expected_width_mm = 0.0
+            print("Place 요청: 지그")
+            ok, _ = runner.send(ActionClient(node, Place, PLACE_ACTION), PLACE_ACTION, goal, "Place",
+                                args.server_timeout)
+            if not ok:
+                return 1
+
         if slot is not None:
             item = args.item or item_for_slot(slot, _load_products())
             goal = Pick.Goal()

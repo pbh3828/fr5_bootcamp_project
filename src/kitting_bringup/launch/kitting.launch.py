@@ -24,6 +24,10 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   recorder           기록 노드 실행 여부 (default: true)
   recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
   webcam             mode:=real 에서 C922 고정 웹캠을 띄울지 (default: true)
+  robot_state_publisher
+                     mode:=real 에서 로봇 관절 TF(base_link → wrist3_link)를 낼지 (default: true)
+                     MoveIt(move_group) launch 가 같은 TF 를 내게 되면 false 로 둔다
+                     (같은 TF 를 두 노드가 내지 않게)
   video_server       MJPEG web_video_server 실행 여부 (default: true)
   dashboard          웹 대시보드 서버 실행 여부 (default: true)
   motion             mode:=real 에서 kitting_motion motion_node 를 띄울지 (default: true)
@@ -58,6 +62,7 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
                vision.yaml camera.exposure·gain·white_balance 를 드라이버에 넘긴다 (README 7.2.5)
                kitting_vision (비전 서비스 5개와 Hand-Eye 정적 TF, A, camera 값과 상관없이)
                kitting_webcam (C922 고정 웹캠, webcam:=true 일 때)
+               robot_state_publisher (로봇 관절 TF, A, robot_state_publisher:=true 일 때, 12-02)
                kitting_motion motion_node (B, motion:=true 일 때. dry_run 기본 true)
   항상         web_video_server (video_server:=true 일 때)
                kitting_dashboard (dashboard:=true 일 때)
@@ -66,6 +71,7 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
     액션을 제공하기 때문이다 (D06 9.3, CONVENTIONS 4절).
 [주의] 이 파일에는 파트 C의 노드만 있다. 다른 파트는 자기 패키지를 올릴 때 여기에 더한다.
     A: realsense2_camera 와 kitting_vision 은 11-27 에 더했다 (mode:=real)
+       robot_state_publisher 는 12-02 에 더했다 (mode:=real, 비전 TF 사슬의 첫 고리)
     B: kitting_motion motion_node (mode:=real) — 12-02 등록 (박봉현). cmd 서버는 따로 켠다
     TODO(B): ros2_cmd_server, move_group   (mode:=real)
              motion:=fake|real 인자와 fake_cmd_server 조합 (D06 9.2)
@@ -193,6 +199,65 @@ def _camera_driver(context, *args, **kwargs):
     return actions
 
 
+# ---------------- A: 로봇 관절 TF (robot_state_publisher) ----------------
+#! [이력] 12-02 문강호 추가. 실물 모드에서 자가 점검 다음 단계(시작 재고 파악)부터 비전이 206 으로
+#         멈췄다 (base_link → 카메라 TF 없음). 12-01 실물 시험에서 손으로 띄운 것을 launch 로 옮겼다
+# 비전이 영상 좌표를 base_link 로 바꾸는 TF 사슬 (D06 2.2):
+#   base_link →(이 노드, URDF + /joint_states)→ wrist3_link →(kitting_motion tcp_tf)→ flange
+#             →(kitting_vision Hand-Eye 정적 TF)→ 카메라
+# 관절 값 /joint_states 는 kitting_motion(state_bridge)이 낸다. motion_node 가 없으면 TF 도 없다.
+# URDF 는 D 대시보드 패키지가 share 에 설치한 것을 같이 쓴다
+# (kitting_dashboard setup.py data_files).
+#   관절 j1 ~ j6, 링크 base_link ~ wrist3_link (cell.yaml joint_names 와 같다)
+ROBOT_URDF_IN_DASHBOARD_SHARE = (
+    "static", "assets", "robots", "fr5", "fairino_description", "urdf", "fairino5_v6.urdf",
+)
+
+
+def _robot_state_publisher(context, *args, **kwargs):
+    """
+    로봇 관절 TF 를 내는 robot_state_publisher 를 URDF 문자열로 띄운다.
+
+    [호출] mode:=real, robot_state_publisher:=true 일 때 launch 가 노드를 띄우기 직전에
+           부른다 (OpaqueFunction)
+    [순서] 1) kitting_dashboard share 에서 URDF 를 찾아 문자열로 읽는다
+           2) robot_description 파라미터(문자열)로 넘겨 robot_state_publisher 를 띄운다
+    [반환] 띄울 것의 목록. URDF 를 못 찾으면 경고 한 줄만 (다른 노드는 그대로 뜬다)
+    [!] 명령줄 -p robot_description:="$(cat ...urdf)" 는 URDF 를 YAML 로 읽으려다 죽었다 (12-01).
+        여기서는 ParameterValue(value_type=str) 로 문자열 그대로 넘겨 그 문제가 없다.
+    [주의] URDF 를 못 찾으면 비전 서비스는 TF 가 없어 206 으로 답한다
+           (vision.yaml calibration.check_enabled: false 인 check_calibration 만 OK).
+    """
+    from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+
+    try:
+        share = get_package_share_directory("kitting_dashboard")
+    except PackageNotFoundError:
+        share = ""
+    urdf_path = os.path.join(share, *ROBOT_URDF_IN_DASHBOARD_SHARE) if share else ""
+    if not urdf_path or not os.path.isfile(urdf_path):
+        return [
+            LogInfo(
+                msg="[TF][경고] 로봇 URDF 를 찾지 못해 robot_state_publisher 를 띄우지 않습니다 "
+                f"(kitting_dashboard 를 colcon build 했는지 확인: {urdf_path or 'share 없음'}). "
+                "비전 서비스는 TF 가 없어 206 으로 답합니다"
+            )
+        ]
+    with open(urdf_path, encoding="utf-8") as urdf_file:
+        robot_description = urdf_file.read()
+    return [
+        LogInfo(msg=f"[TF] robot_state_publisher: {urdf_path}"),
+        Node(
+            package="robot_state_publisher",
+            executable="robot_state_publisher",
+            output="screen",
+            parameters=[
+                {"robot_description": ParameterValue(robot_description, value_type=str)}
+            ],
+        ),
+    ]
+
+
 def generate_launch_description() -> LaunchDescription:
     """[호출] ros2 launch 가 이 함수를 불러 띄울 것의 목록을 받는다."""
     # LaunchConfiguration: 실행할 때 넘긴 인자 값을 나중에 꺼내 쓰는 자리 표시다.
@@ -205,6 +270,7 @@ def generate_launch_description() -> LaunchDescription:
     recorder_data_dir = LaunchConfiguration("recorder_data_dir")
     camera = LaunchConfiguration("camera")
     webcam = LaunchConfiguration("webcam")
+    robot_state_publisher = LaunchConfiguration("robot_state_publisher")
     video_server = LaunchConfiguration("video_server")
     dashboard = LaunchConfiguration("dashboard")
     motion = LaunchConfiguration("motion")
@@ -246,6 +312,13 @@ def generate_launch_description() -> LaunchDescription:
             default_value="true",
             choices=["true", "false"],
             description="mode:=real 에서 손목 카메라 드라이버(realsense2_camera)를 띄울지",
+        ),
+        DeclareLaunchArgument(
+            "robot_state_publisher",
+            default_value="true",
+            choices=["true", "false"],
+            description="mode:=real 에서 로봇 관절 TF(robot_state_publisher)를 띄울지. "
+            "MoveIt launch 가 같은 TF 를 내면 false",
         ),
         DeclareLaunchArgument(
             "recorder",
@@ -303,6 +376,10 @@ def generate_launch_description() -> LaunchDescription:
     # mode:=real 이고 camera:=true 일 때만 카메라 드라이버를 띄운다
     is_real_camera = IfCondition(
         PythonExpression(["'", mode, "' == 'real' and '", camera, "' == 'true'"])
+    )
+    # 로봇 관절 TF 는 실물 모드에서 robot_state_publisher:=true 일 때만 띄운다 (12-02)
+    is_real_robot_state = IfCondition(
+        PythonExpression(["'", mode, "' == 'real' and '", robot_state_publisher, "' == 'true'"])
     )
     # C922 고정 웹캠은 실물 모드에서 webcam:=true 일 때만 띄운다.
     is_real_webcam = IfCondition(
@@ -416,6 +493,8 @@ def generate_launch_description() -> LaunchDescription:
                 parameters=params,
                 condition=is_real,
             ),
+            # A: 로봇 관절 TF. 비전의 base_link → 카메라 TF 사슬 첫 고리 (12-02)
+            OpaqueFunction(function=_robot_state_publisher, condition=is_real_robot_state),
             # W·D: C922 고정 웹캠. 자체 launch의 web_video_server는 끄고 위의 공통
             # 서버 하나를 사용한다.
             IncludeLaunchDescription(
@@ -432,8 +511,9 @@ def generate_launch_description() -> LaunchDescription:
             ),
             LogInfo(
                 condition=is_real,
-                msg="mode:=real — A(손목 카메라·비전), W(C922), D(대시보드·영상 서버), "
-                "B(kitting_motion, motion:=true 일 때)를 실행합니다. cmd 서버는 따로 켭니다.",
+                msg="mode:=real — A(손목 카메라·비전·로봇 관절 TF), W(C922), D(대시보드·영상 서버), "
+                "B(kitting_motion, motion:=true 일 때)를 실행합니다. cmd 서버는 따로 켭니다. "
+                "motion_node 가 /joint_states 를 내야 로봇 관절 TF 가 나옵니다.",
             ),
         ]
     )

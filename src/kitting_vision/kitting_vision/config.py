@@ -245,6 +245,10 @@ class Calibration:
     max_angle_error_rad: float
     #: 실패일 때 돌려줄 결과 코드 (211 CALIBRATION_ERROR, ResultCode.msg)
     fail_code: int
+    #: 기준 마커 점검을 할지. False 면 check_calibration 이 영상 없이 바로 OK 로 답한다
+    #: (vision.yaml calibration.check_enabled, 키가 없으면 True).
+    #: [이력] 12-02 문강호 추가 (기준 마커가 떨어져 다시 재기 전까지 끄려고)
+    check_enabled: bool = True
 
 
 @dataclass(frozen=True)
@@ -521,7 +525,13 @@ class VisionConfig:
                 f"{CELL_FILE}: 자리 {', '.join(slots_without_yaw)} 의 yaw_deg 가 null 이라 "
                 "가이드를 판정에서 빼지 못한다 (vision.yaml guides)"
             )
-        if self.ref_marker.xyz_m is None:
+        if not self.calibration.check_enabled:
+            # [이력] 12-02 문강호 기준 마커 점검을 끈 상태를 시작 로그에 남긴다
+            reasons.append(
+                f"{VISION_FILE}: calibration.check_enabled 가 false 다. check_calibration 은 "
+                "기준 마커(cell.yaml ref_marker)를 보지 않고 OK 로 답한다 (자가 점검 건너뜀)"
+            )
+        elif self.ref_marker.xyz_m is None:
             reasons.append(
                 f"{CELL_FILE}: ref_marker.xyz_m 이 null 이다. check_calibration 은 206 으로 답한다"
             )
@@ -601,6 +611,20 @@ def _optional_floats(value: Any, length: int, where: str) -> tuple[float, ...] |
     if any(element is None for element in value):
         return None
     return tuple(float(element) for element in value)
+
+
+def _optional_switch(value: Any, where: str) -> bool:
+    """켜고 끄는 키 (true | false). 없거나 null 이면 True (켬). 다른 값이면 시작하지 않는다.
+
+    [!] YAML 의 "false" 따옴표 문자열이나 0 은 받지 않는다.
+        잘못 적은 값이 켬으로 읽히지 않게 하려고다.
+    [이력] 12-02 문강호 추가 (calibration.check_enabled)
+    """
+    if value is None:
+        return True
+    if not isinstance(value, bool):
+        raise VisionConfigError(f"{where} 는 true 또는 false 여야 한다: {value!r}")
+    return value
 
 
 def _optional_float(value: Any) -> float | None:
@@ -877,6 +901,9 @@ def parse_vision(data: Mapping[str, Any]) -> dict[str, Any]:
                 _required(calibration_section, "max_angle_error_deg", f"{where} calibration")
             ),
             fail_code=int(_required(calibration_section, "fail_code", f"{where} calibration")),
+            check_enabled=_optional_switch(
+                calibration_section.get("check_enabled"), f"{where} calibration.check_enabled"
+            ),
         ),
         "markers": Markers(
             dictionary=str(_required(markers, "dictionary", f"{where} markers")),
