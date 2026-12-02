@@ -74,6 +74,7 @@ from .reach import (
     ReachConfig,
     check_targets,
 )
+from .reach import CollisionScene
 from .robot_io import CommandError, RobotIO, build_stop
 from .state_bridge import StateBridge
 from .tcp_tf import TcpTfPublisher, parse_tcp_tf_config
@@ -438,6 +439,53 @@ def _parse_motion_configuration(cell_config: Dict[str, Any]) -> MotionConfigurat
     )
 
 
+def _parse_collision_objects(cell_config: Dict[str, Any]) -> list:
+    """cell.yaml collision_objects를 읽는다. size_m 또는 xyz_m이 null이면 건너뛴다."""
+    raw = cell_config.get("collision_objects")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("cell.yaml collision_objects 는 목록이어야 합니다")
+
+    def three(value, where):
+        if (
+            not isinstance(value, (list, tuple))
+            or len(value) != 3
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)
+        ):
+            raise ConfigError(f"{where} 는 숫자 3개 목록이어야 합니다")
+        return tuple(float(v) for v in value)
+
+    objects = []
+    for index, item in enumerate(raw):
+        where = f"cell.yaml collision_objects[{index}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{where} 는 매핑이어야 합니다")
+        if item.get("size_m") is None or item.get("xyz_m") is None:
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where}.name 이 필요합니다")
+        size = three(item["size_m"], f"{where}.size_m")
+        if any(v <= 0.0 for v in size):
+            raise ConfigError(f"{where}.size_m 은 0보다 커야 합니다")
+        xyz = three(item["xyz_m"], f"{where}.xyz_m")
+        yaw_deg = item.get("yaw_deg", 0.0)
+        if yaw_deg is None:
+            continue
+        if isinstance(yaw_deg, bool) or not isinstance(yaw_deg, (int, float)):
+            raise ConfigError(f"{where}.yaw_deg 는 숫자여야 합니다")
+        objects.append(
+            {
+                "name": name.strip(),
+                "size_m": size,
+                "xyz_m": xyz,
+                "yaw_rad": math.radians(float(yaw_deg)),
+            }
+        )
+    return objects
+
+
 class MotionNode(Node):
     """로봇 상태와 명령을 한곳에서 관리하는 실물 모션 노드."""
 
@@ -570,6 +618,10 @@ class MotionNode(Node):
                     f"불러올 수 없음: {exc}"
                 )
 
+        self.collision_scene = CollisionScene(self, callback_group=self._reach_group)
+        self.collision_objects = _parse_collision_objects(self._cell_config)
+        self._collision_tries = 0
+        self._collision_timer = self.create_timer(3.0, self._load_collision_objects, callback_group=self._reach_group)
         self.robot_io = RobotIO(
             self,
             service_name=self.get_parameter("command_service").value,
@@ -689,6 +741,31 @@ class MotionNode(Node):
                 "상태 표시와 E-Stop만 사용 가능합니다. 이동 설정 미완료: "
                 + ", ".join(self.motion.blocked_reasons)
             )
+
+    def _load_collision_objects(self) -> None:
+        """MoveIt 장면에 cell.yaml 충돌 상자를 한 번 등록한다."""
+        timer = self._collision_timer
+        if not self.collision_objects:
+            timer.cancel()
+            self.get_logger().warn(
+                "cell.yaml collision_objects 가 비어 있어 충돌 물체를 장면에 넣지 않음 (측정값 필요)"
+            )
+            return
+        self._collision_tries += 1
+        if not self.collision_scene.ready(0.0):
+            if self._collision_tries >= 10:
+                timer.cancel()
+                self.get_logger().warn("/apply_planning_scene 서비스가 없어 충돌 물체를 넣지 못함")
+            return
+        timer.cancel()
+        for obj in self.collision_objects:
+            ok, reason = self.collision_scene.add_box(
+                obj["name"], obj["size_m"], obj["xyz_m"], obj["yaw_rad"]
+            )
+            if ok:
+                self.get_logger().info(f"충돌 물체 등록: {obj['name']}")
+            else:
+                self.get_logger().warn(f"충돌 물체 등록 실패: {obj['name']} ({reason})")
 
     def _resolve_config_dir(self) -> Path:
         """config_dir 파라미터 또는 설치된 kitting_bringup/config를 사용한다."""

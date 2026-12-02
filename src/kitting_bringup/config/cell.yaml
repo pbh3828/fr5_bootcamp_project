@@ -539,3 +539,29 @@ moveit:
   line_jump_max_deg: 10.0
   # J6 허용 범위: j6_ref_deg ± 이 값 (도). 넘으면 J6_RANGE. default: 90.0 (D09 4.4의 2번)
   j6_range_deg: 90.0
+
+collision_objects:
+  - name: worktable
+    size_m: [0.07, 0.05, 0.1]
+    xyz_m: [-0.073, -0.550, 0.095]
+    yaw_deg: <선택, 없으면 0>
+  - name: shelftable
+    size_m: [0.056, 0.05, 0.1]
+    xyz_m: [-0.131, 0.521, 0.264]
+    yaw_deg: <선택, 없으면 0>
+  - name: boxjig
+    size_m: [0.260, 0.160, 0.050]
+    xyz_m: [-0.131, 0.521, 0.174]
+    yaw_deg: <선택, 없으면 0>
+  - name: boxstage
+    size_m: [0.05, 0.04, 0.01]
+    xyz_m: [-0.131, 0.0521, 0.174]
+    yaw_deg: <선택, 없으면 0>
+  - name: ngtray
+    size_m: [-0.0110, 0.0500, 0.263]
+    xyz_m: [<x>, <y>, <z>]
+    yaw_deg: <선택, 없으면 0>
+  - name: wristcamera
+    attach: tcp.parentlink
+    size_m: [0.090, 0.025, 0.025]
+    xyz_m: [<x>, <y>, <z>]
