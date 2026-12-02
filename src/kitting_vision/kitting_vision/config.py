@@ -90,6 +90,16 @@ QUATERNION_NORM_TOLERANCE = 1e-3
 #: 블록 크기 이름 (D07 2절, products.yaml size, boxes.yaml hole_size)
 SIZES = ("1x1", "1x2", "2x2")
 
+#: stock.allowed_colors 가 없을 때 크기마다 재고로 셀 색 (12-02 문강호, 11/19 확정 색과 같음)
+DEFAULT_ALLOWED_COLORS = {
+    "1x1": ("yellow", "orange", "purple"),
+    "1x2": ("yellow", "orange", "purple"),
+    "2x2": ("red", "green", "blue"),
+}
+#: stock.shelf_margin_mm 가 없을 때 보관대 범위의 여유 (m, 12-02 추가, 제안).
+#: 자리 영역(중심 ± roi_half_size)을 모두 감싼 사각형에서 이만큼 넓힌 곳이 보관대다
+DEFAULT_SHELF_MARGIN_M = 0.020
+
 #: markers.corner_refine 로 쓸 수 있는 값 (cv2.aruco.CORNER_REFINE_<이름>)
 CORNER_REFINES = ("NONE", "SUBPIX", "CONTOUR", "APRILTAG")
 
@@ -221,6 +231,15 @@ class StockRules:
     stray_min_height_m: float
     #: 자리 밖 블록을 찾는 범위의 여유 (m)
     stray_search_margin_m: float
+    #: True 면 보관대 범위 안의 블록을 위치와 상관없이 크기·색으로 그 품목 자리에 센다 (12-02 추가).
+    #: False 면 예전처럼 자리 영역(중심 ± roi_half_size) 안 블록만 그 자리에 센다
+    count_whole_shelf: bool = True
+    #: 보관대 범위 = 모든 자리 영역을 감싼 사각형 + 이 여유 (m, 12-02 추가)
+    shelf_margin_m: float = DEFAULT_SHELF_MARGIN_M
+    #: 크기 → 재고로 셀 색 (12-02 추가). 여기 없는 크기·색 조합은 세지 않고 자리 밖 블록으로 알린다
+    allowed_colors: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: dict(DEFAULT_ALLOWED_COLORS)
+    )
 
 
 @dataclass(frozen=True)
@@ -632,7 +651,7 @@ def _optional_switch(value: Any, where: str) -> bool:
 
     [!] YAML 의 "false" 따옴표 문자열이나 0 은 받지 않는다.
         잘못 적은 값이 켬으로 읽히지 않게 하려고다.
-    [이력] 12-02 문강호 추가 (calibration.check_enabled)
+    [이력] 12-02 문강호 추가 (calibration.check_enabled). 같은 날 stock.count_whole_shelf 도 씀
     """
     if value is None:
         return True
@@ -685,6 +704,56 @@ def _size_table_mm_to_m(data: Mapping[str, Any], where: str) -> dict[str, float]
     out = {}
     for size in SIZES:
         out[size] = mm_to_m(_required(data, size, where))
+    return out
+
+
+def _shelf_margin(value: Any, where: str) -> float:
+    """vision.yaml stock.shelf_margin_mm → m. 없으면 DEFAULT_SHELF_MARGIN_M (12-02 추가).
+
+    [예외] 숫자가 아니거나 0 ~ 200 mm 밖이면 VisionConfigError
+    """
+    if value is None:
+        return DEFAULT_SHELF_MARGIN_M
+    try:
+        margin_mm = float(value)
+    except (TypeError, ValueError):
+        raise VisionConfigError(
+            f"{where}.shelf_margin_mm: 숫자여야 합니다 (지금 {value!r})"
+        ) from None
+    if not 0.0 <= margin_mm <= 200.0:
+        raise VisionConfigError(
+            f"{where}.shelf_margin_mm: 0 ~ 200 이어야 합니다 (지금 {margin_mm:g})"
+        )
+    return mm_to_m(margin_mm)
+
+
+def _allowed_colors(
+    value: Any, colors: Mapping[str, Any], where: str
+) -> dict[str, tuple[str, ...]]:
+    """vision.yaml stock.allowed_colors (크기 → 색 목록). 없으면 DEFAULT_ALLOWED_COLORS.
+
+    [이력] 12-02 문강호 추가 (보관대 전체 세기)
+
+    [예외] 크기가 1x1·1x2·2x2 가 아니거나, vision.yaml colors 에 없는 색이면 VisionConfigError
+    """
+    if value is None:
+        return dict(DEFAULT_ALLOWED_COLORS)
+    if not isinstance(value, Mapping):
+        raise VisionConfigError(f"{where}.allowed_colors: 크기마다 색 목록을 적어야 합니다")
+    out: dict[str, tuple[str, ...]] = {}
+    for size, names in value.items():
+        size = str(size)
+        if size not in SIZES:
+            raise VisionConfigError(
+                f"{where}.allowed_colors: 모르는 크기 {size} ({', '.join(SIZES)})"
+            )
+        listed = tuple(str(name) for name in (names or []))
+        unknown = [name for name in listed if name not in colors]
+        if unknown:
+            raise VisionConfigError(
+                f"{where}.allowed_colors.{size}: colors 에 없는 색 {', '.join(unknown)}"
+            )
+        out[size] = listed
     return out
 
 
@@ -920,6 +989,11 @@ def parse_vision(data: Mapping[str, Any]) -> dict[str, Any]:
             ),
             stray_min_height_m=mm_to_m(_required(stock, "stray_min_height_mm", where_stock)),
             stray_search_margin_m=mm_to_m(_required(stock, "stray_search_margin_mm", where_stock)),
+            count_whole_shelf=_optional_switch(
+                stock.get("count_whole_shelf"), f"{where_stock}.count_whole_shelf"
+            ),
+            shelf_margin_m=_shelf_margin(stock.get("shelf_margin_mm"), where_stock),
+            allowed_colors=_allowed_colors(stock.get("allowed_colors"), colors, where_stock),
         ),
         "inspect": InspectRules(
             empty_margin_m=mm_to_m(_required(inspect_rules, "empty_margin_mm", where_inspect)),

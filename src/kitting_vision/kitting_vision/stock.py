@@ -19,6 +19,32 @@ stock.py (kitting_vision)
   - 영역 90 % 이상이 화면 안이고 깊이 유효 80 % 이상일 때만 센다. 아니면 LEVEL_UNKNOWN.
   - 개수 = 블록마다 겹친 수의 합. 나머지 > height_tolerance 면 LEVEL_UNKNOWN. 0 이면 LEVEL_EMPTY.
   - A 는 LEVEL_OK / EMPTY / UNKNOWN 만 정한다. 경고 단계는 C 가 계산한다 (D08 4.4).
+[보관대 전체 세기] (12-02 문강호, vision.yaml stock.count_whole_shelf: true 일 때. 기본)
+  블록이 제 자리 영역을 벗어나 다른 자리 근처에 있어도 보관대 범위 안이면 재고로 센다.
+  1) 보관대 범위 = 모든 자리 영역(중심 ± roi_half_size)을 감싼 사각형 + stock.shelf_margin_mm.
+  2) 보관대와 그 바깥 자리 밖 블록 찾는 띠(stray_search_margin_mm)를 한 높이 지도로 보고 블록을
+     찾는다 (find_shelf_blocks). 가이드는 자리 영역 안에서만 analyze_slot 과 같은 규칙으로 뺀다.
+     윗면 중심이 보관대 범위 안이면 보관대 블록, 밖이면 자리 밖 블록 후보다 (split_shelf_blocks).
+  3) 블록마다 '<크기>_<색>' 이 stock.allowed_colors 에 있고 그 종류의 자리가 있으면,
+     같은 종류 자리 중 가장 가까운 자리에 센다 (S5·S6 처럼 같은 종류가 둘이면 가까운 쪽).
+     크기나 색을 모르는 블록은 중심이 든 자리 영역에만 센다 (예전과 같음).
+     2x2 바탕(1층)은 손잡이 블록 바로 아래 덩어리라 따로 세지 않는다 (find_blocks, 예전과 같음).
+     바탕 둘레를 못 봐서 손잡이가 1x1 로 읽혀도, 2x2 전용 색이고 높이가 50 mm 쯤이면
+     2x2 로 고쳐 센다 (as_2x2_handle).
+     허용 색이 아니거나(예: 1x1 빨강) 자리가 없는 종류(예: 2x2 파랑)는 세지 않고
+     자리 밖 블록으로 알린다.
+  4) 자리마다 개수·윗면 높이·기울기·벗어난 거리는 그 자리에 센 블록으로 정한다. 다른 품목이
+     자리 영역 안에 있어도 그 자리를 UNKNOWN 으로 만들지 않는다 (item_matches true, detail 에 적음).
+  5) 보관대 범위를 완전히 벗어난 블록(윗면 중심 기준)만 자리 밖 블록이다. 기준은 예전
+     find_strays 와 같다 (크기를 알고 테이블보다 stray_min_height_mm 이상 높음,
+     찾는 범위 = 자리 중심 ± stray_search_margin).
+  [주의] stray_search_margin_mm 90 은 자리 중심에서 잰다. 보관대 범위
+         (자리 중심 ± roi_half 40 + 여유 20) 바깥으로 약 30 mm 띠만 본다.
+         더 멀리 떨어진 블록은 예전처럼 못 본다.
+  [주의] 화면에 보이는 곳만 센다. 가까운 자세(SLOT_VIEW_Sn)에서는 화면 밖의 같은 종류
+         블록을 못 본다.
+  [주의] 블록을 셀 뿐이다. 시연 모드 집기는 여전히 SLOT_PICK_<자리> 고정 좌표로 간다
+         (벗어난 거리 경고 참고).
 [근거] D08 4.2 ~ 4.4, 5.2, 5.3, D12 5.4 (가이드), EstimateStock.srv, DetectBlock.srv, SlotStock.msg
 [!] rclpy 를 import 하지 않는다 (D08 2.2). 결과는 순수 자료형이고 node.py 가 메시지로 옮긴다.
 [주의] 가이드 빼기: 가이드는 손가락이 닿지 않는 두 면(자리 yaw 와 직각인 v 방향)에 있다.
@@ -54,13 +80,20 @@ stock.py (kitting_vision)
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from kitting_vision import codes
-from kitting_vision.block_analyzer import GRID_RESOLUTION_M, Block, describe, find_blocks
+from kitting_vision.block_analyzer import (
+    GRID_RESOLUTION_M,
+    Block,
+    describe,
+    find_blocks,
+    stack_heights,
+)
 from kitting_vision.color_segmentation import ColorLabels
 from kitting_vision.config import CAMERA_SIDES, SlotSpecification, VisionConfig
 from kitting_vision.geometry import (
@@ -68,11 +101,262 @@ from kitting_vision.geometry import (
     HeightMap,
     PlanarPose,
     build_height_map,
+    from_local,
     rectangle_corners,
     rectangle_pixel_mask,
     to_local,
     visible_ratio,
 )
+
+
+@dataclass(frozen=True)
+class ShelfArea:
+    """보관대 범위 (base XY 의 축 정렬 사각형, 12-02 추가)."""
+
+    #: 사각형 중심 (x, y) m
+    center_xy: tuple[float, float]
+    #: x 방향 반폭 (m)
+    half_x: float
+    #: y 방향 반폭 (m)
+    half_y: float
+    #: 보관대 면 높이 (m). 자리 바닥 높이의 중앙값
+    floor_z: float
+
+
+def shelf_area(config: VisionConfig, margin_m: float | None = None) -> ShelfArea | None:
+    """모든 자리 영역을 감싼 사각형 + 여유 (기본 stock.shelf_margin_m). 잰 자리가 없으면 None."""
+    measured = [slot for slot in config.slots.values() if slot.measured]
+    if not measured:
+        return None
+    half = config.processing.roi_half_size_m
+    corners = np.vstack(
+        [
+            rectangle_corners(
+                slot.center_xy_m,  # type: ignore[arg-type]
+                half,
+                half,
+                slot.yaw_rad or 0.0,
+                float(slot.floor_z_m),  # type: ignore[arg-type]
+            )
+            for slot in measured
+        ]
+    )
+    margin = config.stock.shelf_margin_m if margin_m is None else margin_m
+    low = corners[:, :2].min(axis=0) - margin
+    high = corners[:, :2].max(axis=0) + margin
+    center = (float(low[0] + high[0]) / 2.0, float(low[1] + high[1]) / 2.0)
+    return ShelfArea(
+        center_xy=center,
+        half_x=float(high[0] - low[0]) / 2.0,
+        half_y=float(high[1] - low[1]) / 2.0,
+        floor_z=float(np.median([slot.floor_z_m for slot in measured])),
+    )
+
+
+def block_kind(block: Block) -> str:
+    """블록의 '<크기>_<색>'. 크기나 색을 모르면 "" (products.yaml 에 없는 조합도 이름은 만든다)."""
+    return f"{block.size}_{block.color}" if block.size and block.color else ""
+
+
+def _search_box(config: VisionConfig) -> tuple[tuple[float, float], float, float, float] | None:
+    """자리 밖 블록을 찾는 범위 = 잰 자리 중심들을 감싼 사각형 + stray_search_margin.
+
+    [반환] (중심 x·y, x 반폭, y 반폭, 테이블 높이 = 자리 바닥 중앙값). 잰 자리가 없으면 None
+    """
+    measured = [slot for slot in config.slots.values() if slot.measured]
+    if not measured:
+        return None
+    x_values = [slot.center_xy_m[0] for slot in measured]  # type: ignore[index]
+    y_values = [slot.center_xy_m[1] for slot in measured]  # type: ignore[index]
+    margin = config.stock.stray_search_margin_m
+    center = ((min(x_values) + max(x_values)) / 2.0, (min(y_values) + max(y_values)) / 2.0)
+    table_z = float(np.median([slot.floor_z_m for slot in measured]))
+    return (
+        center,
+        (max(x_values) - min(x_values)) / 2.0 + margin,
+        (max(y_values) - min(y_values)) / 2.0 + margin,
+        table_z,
+    )
+
+
+def _shelf_guide_filter(config: VisionConfig, map_center: tuple[float, float]):
+    """보관대 지도(yaw 0)용 가이드 빼기 함수. 가이드를 뺄 자리가 없으면 None.
+
+    자리마다 analyze_slot 과 같은 규칙(_guide_filter)을 그 자리 영역(중심 ± roi_half_size)
+    안에서만 쓴다. 가이드는 자리 영역 안에 있기 때문이다 (vision.yaml guides).
+    [주의] guides.height_mm 이 0 이면 아무것도 빼지 않는다 (가이드 없는 보관대).
+    """
+    half = config.processing.roi_half_size_m
+    rules = []
+    for slot_id, slot in sorted(config.slots.items()):
+        if not slot.measured:
+            continue
+        product = config.product_for_slot(slot_id)
+        is_guide = _guide_filter(slot, product.size if product else "", config)
+        if is_guide is not None:
+            rules.append((slot, is_guide))
+    if not rules:
+        return None
+
+    def exclude(u: np.ndarray, v: np.ndarray, z: np.ndarray) -> np.ndarray:
+        xy = np.stack([map_center[0] + u, map_center[1] + v], axis=-1)
+        out = np.zeros(u.shape, dtype=bool)
+        for slot, is_guide in rules:
+            slot_u, slot_v = to_local(xy, slot.center_xy_m, slot.yaw_rad or 0.0)  # type: ignore[arg-type]
+            inside = (np.abs(slot_u) <= half) & (np.abs(slot_v) <= half)
+            out |= inside & is_guide(slot_u, slot_v, z)
+        return out
+
+    return exclude
+
+
+def find_shelf_blocks(
+    bundle: FrameBundle, labels: ColorLabels, config: VisionConfig, shelf: ShelfArea
+) -> list[Block]:
+    """보관대 범위와 그 바깥 자리 밖 블록 찾는 띠까지 한 지도에서 블록을 찾는다 (12-02 추가).
+
+    지도 = 자리 밖 블록 찾는 범위(_search_box)와 '보관대 범위 + 블록 두 칸'을 함께 감싼 사각형.
+    보관대 경계에 걸친 블록도 잘리지 않고 한 덩어리로 잡힌다. 어느 쪽에 셀지는
+    split_shelf_blocks 가 블록 윗면 중심으로 정한다.
+    가이드는 자리 영역 안에서만 analyze_slot 과 같은 규칙으로 뺀다 (_shelf_guide_filter).
+    """
+    reach = 2.0 * config.block.unit_m
+    low_x = shelf.center_xy[0] - shelf.half_x - reach
+    high_x = shelf.center_xy[0] + shelf.half_x + reach
+    low_y = shelf.center_xy[1] - shelf.half_y - reach
+    high_y = shelf.center_xy[1] + shelf.half_y + reach
+    search = _search_box(config)
+    if search is not None:
+        (center_x, center_y), half_x, half_y, _ = search
+        low_x, high_x = min(low_x, center_x - half_x), max(high_x, center_x + half_x)
+        low_y, high_y = min(low_y, center_y - half_y), max(high_y, center_y + half_y)
+    center = ((low_x + high_x) / 2.0, (low_y + high_y) / 2.0)
+    height_map = build_height_map(
+        bundle,
+        center,
+        0.0,
+        (high_x - low_x) / 2.0,
+        (high_y - low_y) / 2.0,
+        GRID_RESOLUTION_M,
+        _shelf_guide_filter(config, center),
+    )
+    return find_blocks(height_map, labels, config, shelf.floor_z, bundle.shape)
+
+
+def split_shelf_blocks(blocks: list[Block], shelf: ShelfArea) -> tuple[list[Block], list[Block]]:
+    """블록을 보관대 안(윗면 중심이 보관대 범위 안)과 밖으로 나눈다.
+
+    [반환] (보관대 안, 보관대 밖). 밖 블록은 '보관대를 완전히 벗어난' 블록으로 본다 (중심 기준)
+    """
+    inside, outside = [], []
+    for block in blocks:
+        within = (
+            abs(block.pose.x - shelf.center_xy[0]) <= shelf.half_x
+            and abs(block.pose.y - shelf.center_xy[1]) <= shelf.half_y
+        )
+        (inside if within else outside).append(block)
+    return inside, outside
+
+
+def _in_slot_area(block: Block, slot: SlotSpecification, half: float) -> bool:
+    """블록 윗면 중심이 그 자리 영역(중심 ± half) 안인지."""
+    u, v = to_local(
+        np.array([block.pose.x, block.pose.y]),
+        slot.center_xy_m,  # type: ignore[arg-type]
+        slot.yaw_rad or 0.0,
+    )
+    return abs(float(u)) <= half and abs(float(v)) <= half
+
+
+def _touches_slot(block: Block, slot: SlotSpecification, half: float) -> bool:
+    """블록 사각형이 그 자리 영역(중심 ± half)에 조금이라도 걸치는지 (사각형 위 5 × 5 점)."""
+    rectangle = block.face.rectangle
+    steps = np.linspace(-0.5, 0.5, 5)
+    u, v = np.meshgrid(steps * rectangle.short_m, steps * rectangle.long_m)
+    x, y = from_local(u.ravel(), v.ravel(), rectangle.center, rectangle.short_axis)
+    slot_u, slot_v = to_local(
+        np.stack([x, y], axis=-1),
+        slot.center_xy_m,  # type: ignore[arg-type]
+        slot.yaw_rad or 0.0,
+    )
+    return bool(np.any((np.abs(slot_u) <= half) & (np.abs(slot_v) <= half)))
+
+
+def as_2x2_handle(block: Block, config: VisionConfig, floor_z: float) -> Block | None:
+    """둘레 바탕을 못 봐서 1x1 로 읽힌 2x2 손잡이를 2x2 로 고친다. 아니면 None (12-02 추가).
+
+    조건: 1x1 이고, 그 색이 1x1 허용 색이 아니면서 2x2 허용 색이고,
+          윗면이 바닥에서 블록 1.5 칸 넘게 높다 (손잡이 윗면 = 바닥 + 50 mm. 1단 1x1 은 25 mm).
+    [!] 바탕 둘레의 깊이가 비거나 가려지면 is_2x2_handle 이 손잡이를 못 알아본다
+        (12-02 09:34 전체 관찰에서 실제로 있었음). 그대로 두면 '1x1 빨강'(허용 색 아님)이 되어
+        세지 않고 자리 밖 블록으로 나가고, 2x2 자리는 비었다고 나온다.
+    [반환] 크기 2x2, 겹친 수 = 높이 / 2x2 쌓기 높이 로 다시 센 블록
+    """
+    allowed = config.stock.allowed_colors
+    unit = config.block.unit_m
+    rise = block.pose.z - floor_z
+    if (
+        block.size != "1x1"
+        or not block.color
+        or block.color in allowed.get("1x1", ())
+        or block.color not in allowed.get("2x2", ())
+        or rise < 1.5 * unit
+    ):
+        return None
+    stack_height = stack_heights(config).get("2x2") or 2.0 * unit
+    levels = max(1, int(round(rise / stack_height)))
+    kind = f"2x2_{block.color}"
+    return dataclasses.replace(
+        block,
+        size="2x2",
+        item_code=kind if kind in config.known_block_kinds() else "",
+        levels=levels,
+        residual_m=abs(rise - levels * stack_height),
+    )
+
+
+def assign_shelf_blocks(
+    blocks: list[Block], config: VisionConfig, floor_z: float = 0.0
+) -> tuple[dict[str, list[Block]], list[Block]]:
+    """보관대에서 찾은 블록을 자리마다 나눈다 (모듈 머리말 [보관대 전체 세기] 3).
+
+    [인자] floor_z: 보관대 면 높이 (손잡이만 보인 2x2 를 알아볼 때 씀, as_2x2_handle)
+    [반환] (자리 이름 → 그 자리에 센 블록, 세지 않은 블록)
+    """
+    measured = {slot_id: slot for slot_id, slot in config.slots.items() if slot.measured}
+    owners: dict[str, list[str]] = {}
+    for slot_id in sorted(measured):
+        product = config.product_for_slot(slot_id)
+        if product is not None:
+            owners.setdefault(config.block_kind_of(product.item_code), []).append(slot_id)
+    allowed = config.stock.allowed_colors
+    half = config.processing.roi_half_size_m
+    counted: dict[str, list[Block]] = {}
+    loose: list[Block] = []
+    for block in blocks:
+        block = as_2x2_handle(block, config, floor_z) or block
+        kind = block_kind(block)
+        if not kind:
+            # 크기나 색을 모름: 중심이 든 자리에만 센다 (예전 자리 영역 판정과 같음)
+            home = [sid for sid, slot in measured.items() if _in_slot_area(block, slot, half)]
+            if home:
+                counted.setdefault(home[0], []).append(block)
+            else:
+                loose.append(block)
+            continue
+        if block.color not in allowed.get(block.size, ()) or kind not in owners:
+            loose.append(block)  # 허용 색이 아니거나 그 종류의 자리가 없음
+            continue
+        nearest = min(
+            owners[kind],
+            key=lambda sid: math.hypot(
+                block.pose.x - measured[sid].center_xy_m[0],  # type: ignore[index]
+                block.pose.y - measured[sid].center_xy_m[1],  # type: ignore[index]
+            ),
+        )
+        counted.setdefault(nearest, []).append(block)
+    return counted, loose
+
 
 #: 자리 밖 블록 지도의 칸 크기 (m, 제안). 테이블 전체라 자리보다 굵게
 STRAY_GRID_RESOLUTION_M = 0.003
@@ -208,8 +492,13 @@ def count_blocks(view: SlotView, config: VisionConfig) -> tuple[int, bool]:
 
     [반환] (개수, 애매하면 True). 애매함 = 어느 블록의 높이 나머지가 height_tolerance 를 넘음
     """
-    total = sum(block.levels for block in view.blocks)
-    unsure = any(block.residual_m > config.stock.height_tolerance_m for block in view.blocks)
+    return _count(view.blocks, config)
+
+
+def _count(blocks: list[Block], config: VisionConfig) -> tuple[int, bool]:
+    """블록 목록의 겹친 수 합과 '애매함' (count_blocks 와 같은 규칙)."""
+    total = sum(block.levels for block in blocks)
+    unsure = any(block.residual_m > config.stock.height_tolerance_m for block in blocks)
     return total, unsure
 
 
@@ -233,8 +522,19 @@ class SlotStockResult:
     detail: str = ""
 
 
-def stock_of_view(view: SlotView, config: VisionConfig) -> SlotStockResult:
-    """SlotView 하나 → 재고 한 줄 (D08 5.3)."""
+def stock_of_view(
+    view: SlotView,
+    config: VisionConfig,
+    shelf_blocks: list[Block] | None = None,
+    edge_explained: bool = False,
+) -> SlotStockResult:
+    """SlotView 하나 → 재고 한 줄 (D08 5.3).
+
+    [인자] shelf_blocks: 보관대 전체 세기에서 이 자리에 센 블록 (assign_shelf_blocks).
+           None 이면 예전처럼 자리 영역 안 블록(view.blocks)으로 센다
+           edge_explained: 보관대 전체 세기에서 찾은 블록이 이 자리 영역에 걸쳐 있음.
+           자리 영역 안 점이 그 블록 가장자리이므로 '윗면을 못 찾음'(UNKNOWN)으로 보지 않는다
+    """
     product = config.products.get(view.item_code)
     result = SlotStockResult(
         slot_id=view.slot.slot_id,
@@ -252,25 +552,38 @@ def stock_of_view(view: SlotView, config: VisionConfig) -> SlotStockResult:
             f"보이는 비율 {view.visible:.2f}, 유효 깊이 {1.0 - view.invalid:.2f} → UNKNOWN"
         )
         return result
-    count, unsure = count_blocks(view, config)
+    blocks = view.blocks if shelf_blocks is None else shelf_blocks
+    count, unsure = _count(blocks, config)
     result.count = min(count, 255)  # uint8
-    result.offset_mm = view.offset_m * 1000.0
-    result.tilted = any(block.tilted for block in view.blocks)
-    if view.blocks:
-        result.top_height = max(block.pose.z for block in view.blocks)
+    half = config.processing.roi_half_size_m
+    yaw = view.slot.yaw_rad if view.slot.yaw_rad is not None else 0.0
+    offset_m = view.offset_m if shelf_blocks is None else _offset_out(blocks, view.slot, yaw, half)
+    result.offset_mm = offset_m * 1000.0
+    result.tilted = any(block.tilted for block in blocks)
+    if blocks:
+        result.top_height = max(block.pose.z for block in blocks)
     # 블록 이름(크기_색)과 자리 품목의 크기_색을 견준다 (12-02, S5 1x2_yellow_2 = 1x2_yellow)
     kind = config.block_kind_of(view.item_code)
     wrong = [
         block.item_code for block in view.blocks if block.item_code and block.item_code != kind
     ]
-    result.item_matches = not wrong
-    result.detected_item = wrong[0] if wrong else ""
-    if unsure or (view.any_points and not view.blocks):
+    if shelf_blocks is None:
+        result.item_matches = not wrong
+        result.detected_item = wrong[0] if wrong else ""
+    # 보관대 전체 세기에서는 자리 영역 안의 다른 품목도 제 품목 자리에 세었으므로
+    # 이 자리를 '다른 품목'(C 가 UNKNOWN 으로 둠)으로 보내지 않는다. 글로만 남긴다
+    note = (
+        f" / 자리 영역 안 다른 품목: {', '.join(wrong)}"
+        if wrong and shelf_blocks is not None
+        else ""
+    )
+    if unsure or (view.any_points and not view.blocks and not edge_explained):
         result.level = codes.LEVEL_UNKNOWN
         result.detail = "높이로 센 개수가 애매함" if unsure else "블록 점은 있는데 윗면을 못 찾음"
     else:
         result.level = codes.LEVEL_EMPTY if count == 0 else codes.LEVEL_OK
-        result.detail = describe(view.blocks)
+        result.detail = describe(blocks)
+    result.detail += note
     return result
 
 
@@ -283,6 +596,8 @@ class StockResult:
     #: 자리 밖 블록의 윗면 자세
     strays: list[PlanarPose] = field(default_factory=list)
     detail: str = ""
+    #: 보관대 전체 세기에서 쓴 보관대 범위 (debug_image 에 그림). 예전 방식이면 None (12-02)
+    shelf: ShelfArea | None = None
 
 
 def estimate_stock(
@@ -296,6 +611,19 @@ def estimate_stock(
     out = StockResult(code=codes.OK)
     ids = list(slot_ids) if slot_ids else sorted(config.slots)
     half = config.processing.roi_half_size_m
+    # 보관대 전체 세기 (12-02): 보관대 어디에 있든 크기·허용 색으로 그 품목 자리에 센다
+    shelf = shelf_area(config) if config.stock.count_whole_shelf else None
+    out.shelf = shelf
+    counted: dict[str, list[Block]] = {}
+    loose: list[Block] = []
+    outside: list[Block] = []
+    if shelf is not None:
+        inside, outside = split_shelf_blocks(
+            find_shelf_blocks(bundle, labels, config, shelf), shelf
+        )
+        counted, loose = assign_shelf_blocks(inside, config, shelf.floor_z)
+    # 보관대 전체 세기에서 찾은 블록 전부 (자리 영역에 걸친 가장자리 점을 설명하는 데 쓴다)
+    found = [block for blocks in counted.values() for block in blocks] + loose + outside
     for slot_id in ids:
         slot = config.slots.get(slot_id)
         product = config.product_for_slot(slot_id)
@@ -318,9 +646,30 @@ def estimate_stock(
             and visible_ratio(bundle, slot.center_xy_m, half, half, yaw, slot.floor_z_m) <= 0.0
         ):
             continue  # 화면 밖 자리는 빼고 돌려준다
-        out.slots.append(stock_of_view(analyze_slot(bundle, labels, config, slot), config))
-    out.strays = find_strays(bundle, labels, config)
-    out.detail = f"자리 {len(out.slots)}개, 자리 밖 블록 {len(out.strays)}개"
+        view = analyze_slot(bundle, labels, config, slot)
+        shelf_blocks = counted.get(slot_id, []) if shelf is not None else None
+        edge_explained = shelf is not None and any(
+            _touches_slot(block, slot, half) for block in found
+        )
+        out.slots.append(stock_of_view(view, config, shelf_blocks, edge_explained))
+    if shelf is None:
+        out.strays = find_strays(bundle, labels, config)
+        out.detail = f"자리 {len(out.slots)}개, 자리 밖 블록 {len(out.strays)}개"
+        return out
+    # 보관대를 완전히 벗어난 블록(윗면 중심이 보관대 범위 밖) = 자리 밖 블록 (예전과 같은 기준:
+    # 크기를 알고 테이블보다 stray_min_height 이상 높음). 찾는 범위는 예전 그대로 _search_box
+    stray_min = shelf.floor_z + config.stock.stray_min_height_m
+    gone = [block for block in outside if block.size and block.pose.z >= stray_min]
+    # 보관대 안에 있지만 세지 않은 블록(허용 색이 아니거나 자리가 없는 종류)도 자리 밖 블록으로
+    # 알린다 (C 는 경고만 하고 치우지 않음). 크기를 모르는 덩어리는 알리지 않는다
+    named = [block for block in loose if block.size and block.pose.z >= stray_min]
+    out.strays = [block.pose for block in gone + named]
+    out.detail = (
+        f"자리 {len(out.slots)}개, 보관대 밖 블록 {len(gone)}개, "
+        f"보관대 안 세지 않은 블록 {len(named)}개"
+    )
+    if named:
+        out.detail += " (" + ", ".join(block_kind(block) or block.size for block in named) + ")"
     return out
 
 
@@ -328,27 +677,19 @@ def find_strays(bundle: FrameBundle, labels: ColorLabels, config: VisionConfig) 
     """자리 영역 밖에서 테이블보다 stray_min_height 이상 높은 블록 크기의 덩어리 (D08 5.3).
 
     찾는 범위 = 잰 자리 중심들을 감싼 사각형 + stray_search_margin. 테이블 높이 = 자리 바닥 중앙값.
+    [주의] stock.count_whole_shelf: false 일 때만 쓴다. true 이면 estimate_stock 이
+           find_shelf_blocks 한 번으로 보관대 안과 밖을 함께 본다 (12-02)
     """
-    measured = [slot for slot in config.slots.values() if slot.measured]
-    if not measured:
+    search = _search_box(config)
+    if search is None:
         return []
-    x_values = [slot.center_xy_m[0] for slot in measured]  # type: ignore[index]
-    y_values = [slot.center_xy_m[1] for slot in measured]  # type: ignore[index]
-    table_z = float(np.median([slot.floor_z_m for slot in measured]))
-    margin = config.stock.stray_search_margin_m
-    center = ((min(x_values) + max(x_values)) / 2.0, (min(y_values) + max(y_values)) / 2.0)
-    height_map = build_height_map(
-        bundle,
-        center,
-        0.0,
-        (max(x_values) - min(x_values)) / 2.0 + margin,
-        (max(y_values) - min(y_values)) / 2.0 + margin,
-        STRAY_GRID_RESOLUTION_M,
-    )
+    center, half_x, half_y, table_z = search
+    height_map = build_height_map(bundle, center, 0.0, half_x, half_y, STRAY_GRID_RESOLUTION_M)
     half = config.processing.roi_half_size_m
     in_slot = np.zeros_like(height_map.z, dtype=bool)
-    for slot in measured:
-        in_slot |= height_map.rectangle_mask(slot.center_xy_m, half, half, slot.yaw_rad or 0.0)  # type: ignore[arg-type]
+    for slot in config.slots.values():
+        if slot.measured:
+            in_slot |= height_map.rectangle_mask(slot.center_xy_m, half, half, slot.yaw_rad or 0.0)  # type: ignore[arg-type]
     height_map.z[in_slot] = table_z  # 자리 안은 이 판정에서 보지 않는다
     out = []
     for block in find_blocks(height_map, labels, config, table_z, bundle.shape):
