@@ -558,6 +558,52 @@ T 번호와 hole_index 는 같은 줄 안에서 좌우가 반대입니다 (12-02
 
 자세한 변경 목록(대시보드 포함)은 [docs/changes/feature-bong-ui.md](docs/changes/feature-bong-ui.md) 에 있습니다.
 
+#### 7.2.8 *업데이트*: PREMIUM 9구멍 시연, 상자 고정 자세, 화면 모델과 실시간 검출 (12/02)
+
+기능 동결일에 시연 범위를 줄이고, 카메라 없이도 끝까지 돌 수 있게 상자 꺼내기를 고정 자세로 더했습니다. 화면에는 셀 물건이 보이는 로봇 모델과 리얼센스 실시간 검출 영상을 넣었습니다 (🟢 12/02, 문강호 측정·반영. 설정 값은 A가 정함).
+
+- **시연 범위 (🟢 12/02)**: 맞춤 주문 대신 **보관 판의 블록 9개를 PREMIUM 상자 구멍 9개에** 차례로 넣습니다. 주문 로직은 그대로 두고 나중에 다시 씁니다.
+  - 보관 판: 2x2 두 개(S4 빨강, S9 초록), 1x2 네 개(S5 노랑 2, S6 노랑, S7 보라, S8 주황), 1x1 세 개(S1~S3) → PREMIUM 구멍 0~1 / 2~5 / 6~8.
+  - `products.yaml`: S5 를 `2x2_blue` 에서 `1x2_yellow_2` 로 바꿨습니다. 원래 설계로 돌아갈 때를 위해 `2x2_blue` 줄은 `# 12-02 전` 주석으로 남겼습니다.
+  - 비전은 블록을 `<크기>_<색>` 으로 견줍니다(`config.block_kind_of`). 같은 품목 코드를 두 자리에 쓰면 시작하지 않습니다.
+  - `cell.yaml` `HOLE_ABOVE_*`·`HOLE_PLACE_*` 이름을 BOX_VIEW 영상으로 확인해 구멍 번호에 맞게 바꿨습니다 (0↔1, 2↔3, 4↔5, 6↔8).
+- **시연 모드 (`task.yaml` `demo_mode: true`, 12/02 박봉현)**: 대시보드 주문 버튼을 누르면 `demo_sequence` 순서(S2 → 8, S1 → 7, … S4 → 0, 작은 것부터)로 고정 자세 Pick·Place 만 합니다. 시작할 때의 자가 점검과 재고파악은 그대로 하고, 순서 계획·상자 꺼내기·품질검사는 건너뜁니다.
+- **상자 집기·지그 놓기 고정 자세 (🟡 12/02, 계산값)**: 블록과 같은 방식으로 `Pick(SOURCE_BOX)`·`Place(TARGET_JIG)` 를 `cell.yaml` 점으로 합니다. 상자 손잡이는 긴 벽 가운데의 덧댄 판(벽 4 + 판 4 = 8 mm, `boxes.yaml` `structure.grip.wall_thickness_mm` 8.0)입니다.
+
+  | 키 (`cell.yaml`) | 값 | 쓰는 곳 |
+  |---|---|---|
+  | `poses_deg.BOX_ABOVE_PREMIUM` | 계산값 (Tool 0 플랜지 z 250 mm) | 상자 대기 자리 위 MoveJ |
+  | `taught_points_mm.BOX_PICK_PREMIUM` | [-222.0, -446.0, 126.0] | 손잡이를 잡는 점 (MoveL 하강) |
+  | `poses_deg.JIG_ABOVE` | 계산값 | 지그 위 MoveJ |
+  | `taught_points_mm.JIG_PLACE` | [-218.9, 484.0, 170.5] | 지그에 내려놓는 점 |
+  | `BOX_ABOVE_BASIC`, `BOX_PICK_BASIC` | null | BASIC 은 아직 없음 (부르면 208) |
+
+  ```bash
+  # cmd 서버와 motion_node(dry_run:=false)를 켠 뒤, 상자만 따로
+  ros2 run kitting_motion pick_place --box PREMIUM --jig
+  ```
+
+- **셀 값 (🟡 12/02, 사진 추정 ±2~3 cm)**: `box_stage` PREMIUM [-0.30, -0.45, -0.045]·BASIC [-0.34, -0.63, -0.045] (yaw -90), `box_jig` [-0.2205, 0.5590, -0.002] (yaw -178.8), `ng_tray` 중심 [0.21, 0.41], `floor_z_m` 0.125 (아래 주의 2). 보관 자리 `floor_z_m` 은 실물 detect_block 측정으로 -0.074 입니다.
+- **launch 인자 (12/02)**: `motion`(motion_node, 기본 true), `dry_run`(기본 **true**, 로봇에 명령을 보내지 않음), `task_manager`(기본 true), `robot_state_publisher`(기본 true, 비전 TF 에 필요). 실제로 움직일 때는 `dry_run:=false` 를 꼭 줍니다 (9.1).
+- **화면 로봇 모델 (🟢 12/02)**: `camera.html` 의 로봇 모델은 대시보드 서버가 시작할 때 순정 URDF 에 `cell.yaml`·`hand_eye.yaml` 값을 붙여 만듭니다 (`GET /api/robot-model.urdf`, `kitting_dashboard/cell_model.py`). 그리퍼, 손목 카메라, 작업대·보관 테이블, 보관 자리, 상자 대기 자리, 지그, NG 판, 고정 웹캠(C922, `WEBCAM_CHECK` 자세의 손가락 끝을 바라보는 참고 위치)이 보입니다. 만들다 실패하면 순정 URDF 를 보여 줍니다. TF 는 그대로 `robot_state_publisher`(순정 URDF)가 냅니다.
+- **리얼센스 실시간 검출 (🟢 12/02)**: 리얼센스 칸은 처음부터 **[실시간 검출]** 로 열립니다 ([원본] 으로 바꿀 수 있음). `kitting_vision` 이 `/vision/live_image` 로 컬러 영상(15 장/s)마다 검출 표시를 얹어 보냅니다. 표시는 2 Hz 로 새로 고칩니다.
+  - 색 블록: 그 색의 상자와 `red 1x2` 같은 이름 (크기는 깊이로 잰 mm).
+  - 상자 마커와 `boxes.yaml` 구멍 경계: 빈 구멍 초록, 찬 구멍 빨강, `PREMIUM 1/9 filled`.
+  - 기준 마커: 노랑 `ref`.
+  - 서비스가 판정하면 그 판정 그림(`/vision/debug_image` 와 같은 그림)이 2초 동안 나옵니다.
+  - 설정: `vision.yaml` `processing.live_view_hz`(검출, 기본 2, 0 이면 끔, 최대 5), `live_view_fps`(영상, 기본 15, 최대 30), `dashboard.yaml` `realsense_live_topic`.
+  - 비전 노드가 꺼져 있으면 원본 영상을 대신 보여 줍니다.
+
+**주의사항**:
+
+1. **`dry_run` 기본값 (모두)**: launch 의 `dry_run` 기본값은 true 입니다. 로봇을 움직이려면 `dry_run:=false` 를 명령줄에 줍니다.
+2. **Tool 0 과 좌표 경로 (B·C)**: `cell.yaml` `robot.tool_num` 이 0 이라 좌표로 보내는 Pick·Place 는 **플랜지**를 그 높이로 보냅니다. 그래서 `ng_tray.floor_z_m` 은 실제 판 윗면(약 -0.030)이 아니라 손가락 길이 155 mm 를 더한 **0.125** 입니다. 좌표 경로 키에 손가락 끝 실제 높이를 넣으면 손가락이 테이블에 박힙니다. `tool_num` 을 1 로 바꾸면 이 값들을 다시 정합니다.
+3. **상자 키는 계산값 (모두)**: `BOX_ABOVE_PREMIUM`·`BOX_PICK_PREMIUM`·`JIG_ABOVE`·`JIG_PLACE` 는 교시가 아니라 사진·교시 점에서 계산한 값입니다. 처음에는 속도 10 % 로 위 자세까지만 보내 손가락이 손잡이 판을 사이에 두는지 보고, 어긋나면 WebApp 조그로 맞춘 값으로 바꿉니다. 손가락은 덧댄 판 높이 안에서 닫혀야 합니다.
+4. **시연 모드와 상자 꺼내기 (C·D)**: `demo_mode: true` 는 상자 꺼내기를 건너뜁니다(박봉현 수정 중). 그동안은 상자를 사람이 지그에 두거나, 시작 재고파악이 끝나 IDLE 이 된 뒤 주문 전에 위 `pick_place --box PREMIUM --jig` 를 돌립니다.
+5. **자가 점검의 카메라 보정 건너뜀 (A)**: 기준 마커가 떨어져 `vision.yaml` `calibration.check_enabled` 를 false 로 두었습니다. CheckCalibration 은 영상을 받지 않고 OK 로 답합니다. 마커를 다시 붙이고 `cell.yaml` `ref_marker` 를 다시 잰 뒤 true 로 돌립니다.
+6. **로봇 모델은 `cell.yaml` 을 따름 (모두)**: 화면 모델용 URDF 를 손으로 고치지 않습니다. `cell.yaml` 값을 바꾸고 대시보드를 다시 켜면 모델이 따라옵니다 (12/02 문강호 규칙).
+7. **실시간 검출 부하 (A)**: 보는 화면이 없으면 그리지 않고, 서비스 처리 중에는 검출을 쉽니다. PC 가 느리면 `live_view_fps` 를 낮추거나 `live_view_hz: 0` 으로 끕니다. 로봇이 움직이는 동안 표시는 영상보다 최대 0.5초 늦게 따라옵니다.
+
 ## 8. 파트 담당에게 넘긴 것
 
 v0.8 개정(11/24 실물 결과 반영)에서 공통 문서에는 다른 파트와 닿는 것만 넣고, 파트 안의 세부는 파트 담당이 정하도록 넘겼습니다. 정해지면 해당 파트 문서에 반영하고, 공통 문서에 닿는 것만 다음 개정에서 함께 고칩니다. v0.7에서 넘긴 항목 중 그리퍼 대응표(11/24 확정), 상자 마커 대안(상자 안 15 mm 마커로 해결), 정지 명령 문자열(`StopMotion()`, 11/24 확정)은 끝났습니다.
@@ -581,7 +627,19 @@ v0.8 개정(11/24 실물 결과 반영)에서 공통 문서에는 다른 파트�
 
 ### 9.1 빠른 시작
 
-작성 예정
+실물 시연 (12/02 기준, PREMIUM 9구멍). 터미널마다 `source install/setup.bash` 를 먼저 합니다.
+
+```bash
+# 1) FAIRINO cmd 서버 (따로 켠다, 7.2.7)
+# 2) 전체 실행. 로봇을 움직이려면 dry_run:=false
+ros2 launch kitting_bringup kitting.launch.py mode:=real dry_run:=false
+# 3) 브라우저: http://127.0.0.1:8000/camera.html (리얼센스 실시간 검출, 로봇 모델)
+#    시작 자가 점검과 재고파악이 끝나 IDLE 이 되면 대시보드에서 주문 → task.yaml demo_sequence 순서로 9개
+```
+
+- 작업 흐름 없이 고정 자세만 시험할 때: `task_manager:=false` 로 띄우고 `ros2 run kitting_motion pick_place ...` (7.2.7, 7.2.8).
+- 로봇 없이 흐름만 볼 때: `ros2 launch kitting_bringup kitting.launch.py` (mode:=fake 기본값).
+- `cell.yaml` 을 바꾸면 해당 노드와 대시보드를 다시 켭니다 (설정은 시작할 때 한 번 읽음).
 
 ### 9.2 처음 clone한 뒤
 
