@@ -49,6 +49,9 @@ behaviours.py 의 행동을 이어 붙여 트리를 만든다. 호출 순서는 
    10) 204로 멈춘 뒤 구멍 위치를 다시 구할 때(D10 6.4의 2번)는 '주문한 구멍이 차 있으면
        204' 검사를 하지 않는다. 이미 채운 구멍이 있기 때문이다 (제안, _jig_check).
        다시 재는 동안의 단계 이름(TaskState.step)은 멈춘 단계 그대로 둔다 (제안).
+   11) [이력] 12-02 문강호: CheckReach 목표 중 상자 대기 자리(box_stage)가 null 이면 넣지 않고
+       경고만 남긴다. 전에는 (0, 0, 0)을 보내 IK 실패 208 로 주문이 계획 단계에서 멈췄다.
+       상자 꺼내기는 B의 교시 좌표 방식(cell.yaml BOX_ABOVE_<종류>·BOX_PICK_<종류>)으로 한다.
 ==============================================================================
 """
 
@@ -372,10 +375,19 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
         stage = cfg.box_stage.get(bb.order.box_type)
         req = CheckReach.Request()
         labels: list[str] = []
-        if stage is not None:
+        # 아직 재지 않은(null) 목표의 이름. 아래 보관 자리·NG 트레이와 같이 경고로 남긴다
+        # [이력] 12-02 문강호 아래 보관 자리 반복문 앞에서 이곳으로 옮겼다 (상자 대기 자리도 쓰려고)
+        unmeasured: list[str] = []
+        # if stage is not None:    # 12-02 전
+        if stage is not None and stage.measured:
             req.targets.append(_pose_at(stage.xyz_or_zero))
             req.yaws.append(float(stage.yaw_or_zero))
             labels.append("상자 대기 자리")
+        elif stage is not None:
+            # [이력] 12-02 문강호 box_stage 가 null 이면 (0, 0, 0)(로봇 바닥 원점)을 보내
+            #        IK 실패 208 로 주문이 멈췄다. 보관 자리·NG 트레이처럼 건너뛰고 경고만 남긴다.
+            #        상자 꺼내기는 교시 좌표(cell.yaml BOX_ABOVE_<종류>·BOX_PICK_<종류>)로 간다
+            unmeasured.append("상자 대기 자리")
         req.targets.append(_pose_at(cfg.box_jig.xyz_or_zero))
         req.yaws.append(float(cfg.box_jig.yaw_or_zero))
         labels.append("지그")
@@ -388,7 +400,7 @@ def build_plan_tree(node: Any) -> py_trees.composites.Sequence:
         # [팀원과 상의가 필요] (B) D10 4.2의 3번은 '자리 안 네 귀퉁이의 블록 위치'와 '관찰
         # 자세(SLOT_VIEW_Sn)'를 적었다. cell.yaml 에 자리의 크기가 없어 귀퉁이를 계산할 수
         # 없고, 관찰 자세는 관절 자세라 targets(위치, D09 7.2)로 넘길 방법이 없다
-        unmeasured: list[str] = []
+        # unmeasured: list[str] = []    # 12-02 전 (위 상자 대기 자리 앞으로 옮김)
         # dict.fromkeys: 같은 자리를 여러 구멍이 써도 한 번만, 처음 나온 순서대로 남긴다
         for slot_id in dict.fromkeys(job.slot_id for job in bb.order.holes):
             slot = cfg.slots[slot_id]

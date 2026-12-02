@@ -8,7 +8,8 @@ import pytest
 import yaml
 
 from kitting_motion.motions import (PickPlaceConfigError, hole_taught_names, load_taught_points,
-                                    normalize_slot_id, plan_vertical, slot_taught_names)
+                                    normalize_slot_id, plan_vertical, slot_taught_names,
+                                    taught_above_name)
 from kitting_motion.pick_place_cli import item_for_slot, parse_hole, parse_slot
 from kitting_motion.pose_conv import PoseMM
 
@@ -91,10 +92,13 @@ def test_real_cell_yaml_taught_pairs_are_complete_and_vertical():
     assert errors == []
     poses = cell.get("poses_deg") or {}
     for name in points:
-        if name.startswith("SLOT_PICK_"):
-            above = "SLOT_ABOVE_" + name[len("SLOT_PICK_"):]
-        else:
-            above = "HOLE_ABOVE_" + name[len("HOLE_PLACE_"):]
+        # if name.startswith("SLOT_PICK_"):    # 12-02 전: 두 종류만 있었다
+        #     above = "SLOT_ABOVE_" + name[len("SLOT_PICK_"):]
+        # else:
+        #     above = "HOLE_ABOVE_" + name[len("HOLE_PLACE_"):]
+        # [이력] 12-02 문강호 BOX_PICK_·JIG_PLACE 가 늘어 이름 규칙 함수로 짝을 찾는다
+        above = taught_above_name(name)
+        assert above is not None, f"이름 규칙에 없는 점: {name}"
         assert isinstance(poses.get(above), list) and len(poses[above]) == 6, above
 
 

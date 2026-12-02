@@ -55,6 +55,8 @@ A 파트 비전 노드 kitting_vision 이다. 손목 카메라(D435) 영상으�
     '주문할 구멍이 차 있음(T6)'은 C 가 holes 의 occupied 로 정한다
     (D08 5.4의 4, HoleTarget.msg 주석).
   - InspectBox 를 LocateBox(지그) 없이 부르면 상자 움직임 비교 없이 검사하고 경고 로그를 남긴다.
+  - vision.yaml calibration.check_enabled 가 false 면 CheckCalibration 에 영상을 받지 않고 바로
+    OK 로 답한다 ("건너뜀" 로그). [이력] 12-02 문강호 기준 마커가 떨어져 다시 재기 전까지
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   np: 배열 계산 패키지 NumPy 를 부르는 관례 별명 (import numpy as np)
   (H, W), (N, 3): 배열 모양. H 세로 픽셀 수, W 가로 픽셀 수, N·M 개수, 3 은 x·y·z 세 성분
@@ -340,8 +342,16 @@ class KittingVision(Node):
         [호출] C 가 00 자가 점검에서 BOX_VIEW 로 보낸 뒤 한 번 (CheckCalibration.srv [순서])
         [반환] OK / 211 CALIBRATION_ERROR (기준 넘음, 마커 못 찾음) /
                206 (영상 실패, 기준 위치 null)
+               점검을 끈 때(vision.yaml calibration.check_enabled: false)는 영상 없이 OK
+               (12-02 추가)
         """
         started = time.monotonic()
+        if not self.config.calibration.check_enabled:
+            # 영상을 기다리지 않는다. 오차 두 값은 0 으로 남는다 (marker.skipped_calibration)
+            skipped = marker.skipped_calibration()
+            response.code = skipped.code
+            self._finish("check_calibration", skipped.code, skipped.detail, started)
+            return response
         bundle = self._grab("check_calibration")
         if bundle is None:
             response.code = FRAME_FAIL_CODE

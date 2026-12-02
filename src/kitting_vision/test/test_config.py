@@ -283,3 +283,32 @@ def test_box_marker_yaw_rejects(config_dir, tmp_path, value, words):
     _edit(config_copy / VISION_FILE, set_turn)
     with pytest.raises(VisionConfigError, match=words):
         load_vision_config(str(config_copy))
+
+
+def test_calibration_check_switch(config_dir, tmp_path):
+    """calibration.check_enabled: 없으면 켬, false 면 끔(not_ready 에 알림), 문자열은 거부.
+
+    [이력] 12-02 문강호 추가
+    """
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def drop(data):
+        data["calibration"].pop("check_enabled", None)
+
+    _edit(config_copy / VISION_FILE, drop)
+    assert load_vision_config(str(config_copy)).calibration.check_enabled is True
+
+    def turn_off(data):
+        data["calibration"]["check_enabled"] = False
+
+    _edit(config_copy / VISION_FILE, turn_off)
+    config = load_vision_config(str(config_copy))
+    assert config.calibration.check_enabled is False
+    assert any("check_enabled" in reason for reason in config.not_ready())
+
+    def text_value(data):
+        data["calibration"]["check_enabled"] = "false"
+
+    _edit(config_copy / VISION_FILE, text_value)
+    with pytest.raises(VisionConfigError, match="check_enabled"):
+        load_vision_config(str(config_copy))

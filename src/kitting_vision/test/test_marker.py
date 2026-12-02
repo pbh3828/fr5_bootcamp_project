@@ -54,10 +54,15 @@ def _scene_with_ref(config, yaw_deg: float = 10.0, marker_id: int | None = None)
 
 @pytest.fixture(scope="module")
 def calibration_config(vision_config):
-    """기준 마커 위치를 채운 설정 (cell.yaml 실측 전이라 시험 값을 넣는다)."""
+    """기준 마커 위치를 채운 설정 (cell.yaml 실측 전이라 시험 값을 넣는다).
+
+    [이력] 12-02 문강호 저장소 vision.yaml 이 점검을 껐어도(check_enabled: false) 판정 시험은
+           켠 상태로 한다
+    """
     return dataclasses.replace(
         vision_config,
         ref_marker=ReferenceMarker(vision_config.calibration.ref_marker_id, REFERENCE_MARKER_XYZ),
+        calibration=dataclasses.replace(vision_config.calibration, check_enabled=True),
     )
 
 
@@ -123,10 +128,25 @@ def test_calibration_not_measured(vision_config):
     [!] 저장소 cell.yaml 에는 12-01 부터 실측 값이 있으므로 시험 안에서 null 로 바꾼다.
     """
     unmeasured = dataclasses.replace(
-        vision_config, ref_marker=dataclasses.replace(vision_config.ref_marker, xyz_m=None)
+        vision_config,
+        ref_marker=dataclasses.replace(vision_config.ref_marker, xyz_m=None),
+        calibration=dataclasses.replace(vision_config.calibration, check_enabled=True),  # 12-02
     )
     result = marker.check_calibration(_scene_with_ref(unmeasured), unmeasured)
     assert result.code == codes.NODE_TIMEOUT
+
+
+def test_calibration_disabled_skips_marker(calibration_config):
+    """점검을 끄면(check_enabled: false) 마커가 안 보이거나 기준 위치가 null 이어도 OK (12-02)."""
+    disabled = dataclasses.replace(
+        calibration_config,
+        ref_marker=dataclasses.replace(calibration_config.ref_marker, xyz_m=None),
+        calibration=dataclasses.replace(calibration_config.calibration, check_enabled=False),
+    )
+    result = marker.check_calibration(_scene_with_ref(disabled, marker_id=7), disabled)
+    assert result.code == codes.OK
+    assert "건너뜀" in result.detail
+    assert result.position_error_m == 0.0 and result.angle_error_rad == 0.0
 
 
 # ---------------- codes.py ↔ 메시지 상수 ----------------
