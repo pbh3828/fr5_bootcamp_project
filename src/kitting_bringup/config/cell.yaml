@@ -220,19 +220,34 @@ poses_deg:
   # 고정 웹캠(C922 Pro Stream) 앞 이송 중간 검사 지점 (D06 4.2). 웹캠 위치가 정해진 뒤 잡는다 (D09 11절 5번 미정)
   WEBCAM_CHECK: null
   # 보관 테이블 전체를 보는 자세. 카메라가 보관 판 중심에서 약 0.5 m (D12 3.3)
-  SHELF_VIEW_ALL: null
+  #! [이력] 12-02 문강호 null -> 실측 자세 (estimate_stock 실물 시험으로 정함)
+  #         Tool 0 x -37.293, y -610.769, z 450.199 mm, rx 179.965, ry 0.277, rz -87.395 도
+  #         [설계서와의 차이] 손목을 90° 돌려(rz -177 -> -87) 판의 긴 쪽이 화면 가로에 들어가게 했고,
+  #         카메라-판 거리는 약 0.4 m 다 (D12 3.3 의 0.5 m 에서는 윗면 깊이가 번져 개수를 2로 셈).
+  #         TCP(Tool 1, 155 mm) 높이 약 0.295 m 로 safe_height_m 0.25 보다 위다.
+  SHELF_VIEW_ALL: [76.952, -75.438, 77.47, -91.777, -90.108, -105.654]
   # NG 트레이를 내려다보는 자세
   NG_TRAY_VIEW: null
   # 자리 하나를 가까이 보는 자세. 카메라가 가장 높은 더미 윗면에서 0.25 ~ 0.35 m (D12 3.3)
-  SLOT_VIEW_S1: null    # 1x1_yellow
-  SLOT_VIEW_S2: null    # 1x1_purple
-  SLOT_VIEW_S3: null    # 1x1_orange
-  SLOT_VIEW_S4: null    # 2x2_red
-  SLOT_VIEW_S5: null    # 2x2_blue
-  SLOT_VIEW_S6: null    # 1x2_yellow
-  SLOT_VIEW_S7: null    # 1x2_purple
-  SLOT_VIEW_S8: null    # 1x2_orange
-  SLOT_VIEW_S9: null    # 2x2_green
+  #! [이력] 12-02 문강호 null -> 계산값 (12-02 detect_block 9자리 code 0 을 낸 조그 자세의 관절 값)
+  #         자세: Tool 0 flange (x, y, 400 mm), rx 179.965, ry 0.277, rz -177.236 도. 카메라가 자리 바로 위,
+  #         블록 윗면에서 약 0.34 m. x, y 는 자리 중심 - 카메라 오프셋(+32, -55 mm)으로 잡은 값이다:
+  #         S1 (-105, -495), S2 (-109, -650), S3 (-105, -353), S4 (82, -352), S5 (79, -651),
+  #         S6 (-24, -497), S7 (-28, -646), S8 (-19, -351), S9 (79, -493).
+  #         관절 값은 FR5 DH(d1 152, a2 -425, a3 -395, d4 102, d5 102, d6 100)로 역기구학을 풀었고,
+  #         SLOT_ABOVE 를 시작값으로 같은 팔 모양(손목 j5 약 -89.8)을 골랐다. 이 DH 로 SHELF_VIEW_ALL 과
+  #         팀원 측정표 점을 정기구학으로 다시 계산하면 WebApp 값과 xy 0.3 mm, z 1.3 mm 안에서 맞는다.
+  #         [!] 실물에서 처음 갈 때는 저속으로 보내고, WebApp 직교 값이 위 x, y, 400 과 맞는지 확인한다.
+  #         TCP(Tool 1) 높이 약 0.245 m 로 SLOT_ABOVE(약 0.208 m)보다 높다.
+  SLOT_VIEW_S1: [66.348, -89.115, 100.485, -101.216, -89.767, -26.417]    # 1x1_yellow
+  SLOT_VIEW_S2: [71.540, -68.291, 75.244, -96.821, -89.754, -21.225]    # 1x1_purple
+  SLOT_VIEW_S3: [57.298, -109.108, 117.031, -97.734, -89.795, -35.466]    # 1x1_orange
+  SLOT_VIEW_S4: [86.643, -110.217, 117.767, -97.486, -89.728, -6.122]    # 2x2_red
+  SLOT_VIEW_S5: [87.929, -68.769, 75.932, -97.105, -89.727, -4.835]    # 2x2_blue
+  SLOT_VIEW_S6: [75.354, -90.283, 101.671, -101.271, -89.746, -17.410]    # 1x2_yellow
+  SLOT_VIEW_S7: [78.401, -70.034, 77.669, -97.532, -89.740, -14.363]    # 1x2_purple
+  SLOT_VIEW_S8: [69.961, -111.768, 118.696, -96.789, -89.758, -22.803]    # 1x2_orange
+  SLOT_VIEW_S9: [87.260, -90.059, 101.461, -101.341, -89.728, -5.504]    # 2x2_green
 
     # [이력] 12-01 박봉현 팀원 측정표(pick_and_place.xlsx, Tool 0) 위 자세 추가. 고정 자세 Pick·Place 용
   # 이름은 SLOT_VIEW_<slot_id> 규칙을 따른다 (D07 GoPose, 자세 이름 목록은 D07 9절 19번 미정)
@@ -305,16 +320,19 @@ slots:
   #! [이력] 12-01 문강호 yaw_deg null -> 0.0 (9자리 SLOT_ABOVE 모두 j1 - j6 = 90.36° 로 손목 방향이 같다.
   #         보관 판이 base 축과 나란하다고 본 값이다. 가이드 줄 방향을 확인한 뒤 0 또는 90 으로 맞춘다)
   #   camera_side 는 비전이 쓰지 않으므로 null 그대로 둔다 (B의 Pick 이 쓴다).
-  S1: {center_xy_m: [-0.0730, -0.5502], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x1_yellow
-  S2: {center_xy_m: [-0.0770, -0.7051], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x1_purple
-  S3: {center_xy_m: [-0.0730, -0.4082], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x1_orange
-  S4: {center_xy_m: [0.1140, -0.4073], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 2x2_red
-  S5: {center_xy_m: [0.1110, -0.7064], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 2x2_blue
+  #! [이력] 12-02 문강호 floor_z_m -0.072 -> -0.074 (9자리 모두. 12-02 실물 detect_block 측정값으로 정함)
+  #         근거: 1x1·1x2 윗면 z 약 -0.048 ~ -0.049 (블록 높이 25 mm), 2x2 손잡이 윗면 z -0.022 ~ -0.023
+  #         (높이 50 mm). 둘 다 바닥 약 -0.074 를 가리킨다. 위 12-01 의 Tool 1 실측 TODO 는 그대로 남는다.
+  S1: {center_xy_m: [-0.0730, -0.5502], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 1x1_yellow
+  S2: {center_xy_m: [-0.0770, -0.7051], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 1x1_purple
+  S3: {center_xy_m: [-0.0730, -0.4082], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 1x1_orange
+  S4: {center_xy_m: [0.1140, -0.4073], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 2x2_red
+  S5: {center_xy_m: [0.1110, -0.7064], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 2x2_blue
   # 바깥 줄 (로봇에서 먼 줄, 카메라는 로봇 반대쪽)
-  S6: {center_xy_m: [0.0080, -0.5524], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x2_yellow
-  S7: {center_xy_m: [0.0041, -0.7010], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x2_purple
-  S8: {center_xy_m: [0.0129, -0.4057], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 1x2_orange
-  S9: {center_xy_m: [0.1110, -0.5477], floor_z_m: -0.072, yaw_deg: 0.0, camera_side: null}  # 2x2_green
+  S6: {center_xy_m: [0.0080, -0.5524], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 1x2_yellow
+  S7: {center_xy_m: [0.0041, -0.7010], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 1x2_purple
+  S8: {center_xy_m: [0.0129, -0.4057], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 1x2_orange
+  S9: {center_xy_m: [0.1110, -0.5477], floor_z_m: -0.074, yaw_deg: 0.0, camera_side: null}  # 2x2_green
 
 # ---------------- NG 트레이 (D12 7.2) ----------------
 #   center_xy_m  트레이 바닥 중심 [x, y] (m, base_link). 놓는 점은 이 한 곳이다
@@ -330,9 +348,15 @@ ng_tray: {center_xy_m: [null, null], floor_z_m: null}
 # TODO(B): [실측 필요] 값이 null 인 동안 실물에서는 주문을 시작할 수 없다
 #          (04 순서 계획이 box_jig 로 구멍 위치를 계산한다, D10 4.2)
 # 상자 대기 자리: 보관 테이블 위, 로봇 앞과 가까운 쪽 (11/24 확정)
+#! [이력] 12-02 문강호 box_stage 값 -> null (실측 전 상태로 되돌림)
+#         이전 값 BASIC [-171.76, 595.794, 170.102], PREMIUM [-116.19, 520.576, 167.5], yaw 0.0 은
+#         m 키에 mm 단위로 들어가 있었고(base 에서 수백 m), y +0.52 ~ +0.60 은 기준 마커(y +0.654)가 있는
+#         작업대 쪽이라 대기 자리(보관 테이블, 로봇 앞)의 값이 아니다.
+#         TODO(B): [실측 필요] 두 상자를 대기 자리에 두고 BOX_STAGE_VIEW 에서 locate_box(종류별)로
+#                  상자 자세(m, 도)를 읽어 적는다. 로봇이 상자를 꺼내지 않는 시연이면 null 로 둔다.
 box_stage:
-  BASIC:   {xyz_m: [-171.76, 595.794, 170.102], yaw_deg: 0.0}
-  PREMIUM: {xyz_m: [-116.19, 520.576, 167.5], yaw_deg: 0.0}
+  BASIC:   {xyz_m: [null, null, null], yaw_deg: null}
+  PREMIUM: {xyz_m: [null, null, null], yaw_deg: null}
 # 작업대 지그: Place(TARGET_JIG)와 04 CheckReach의 상자 기준 자세
 box_jig: {xyz_m: [null, null, null], yaw_deg: null}
 
