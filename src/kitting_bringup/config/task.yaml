@@ -88,3 +88,29 @@ extra_block_max_tilt_deg: 10
 # 마지막 주문 번호를 적어 두는 파일. 노드를 다시 켜도 주문 번호가 겹치지 않게 한다 (D10 3.1).
 # '~'는 홈 폴더다. 폴더가 없으면 노드가 만든다.
 state_file: ~/kitting_data/task_manager_state.json
+
+# ---------------- 시연 모드 (12-02 박봉현, 문서 밖 추가) ----------------
+# [이력] 12-02 박봉현 새 키 추가 (demo_mode, demo_box_type, demo_sequence)
+# true 면 대시보드에서 어떤 주문이 와도 아래 순서대로 고정 자세 Pick·Place 만 한다.
+#   - 시작할 때의 자가 점검(BOX_VIEW, 카메라 보정)과 시작 재고파악은 그대로 한다.
+#   - 주문 검사는 '셀이 IDLE 인지'만 본다. 주문 내용(세트, 품목)은 기록만 하고 쓰지 않는다.
+#   - 04 순서 계획(CheckReach), 상자 꺼내기, 재고 전체 보기, 자리 관찰·재관찰·이송 확인,
+#     끼운 뒤 확인, 06 품질검사를 건너뛴다. 상자는 사람이 지그에 미리 둔다.
+#   - Pick·Place 는 좌표를 비워 보내므로 kitting_motion 이 cell.yaml 의 SLOT_ABOVE_/SLOT_PICK_,
+#     HOLE_ABOVE_/HOLE_PLACE_ 고정 자세로 움직인다 (README 7.2.7).
+# false 면 원래 흐름이다. 키가 없어도 false 다.
+demo_mode: true
+# 구멍 번호(hole_index)를 볼 상자 종류 (boxes.yaml). default: PREMIUM
+demo_box_type: PREMIUM
+# (보관 자리 → hole_index) 순서. 작은 것부터, 구멍 8 → 0. 블록 크기와 구멍 크기가 같아야 한다
+# (노드가 시작할 때 검사). 괄호는 팀원 측정표 T 번호 (cell.yaml HOLE_ABOVE 줄 끝 # T 주석)
+demo_sequence:
+  - {slot: S2, hole: 8}   # 1x1 보라   (T7)
+  - {slot: S1, hole: 7}   # 1x1 노랑   (T8)
+  - {slot: S3, hole: 6}   # 1x1 주황   (T9)
+  - {slot: S7, hole: 5}   # 1x2 보라   (T5)
+  - {slot: S6, hole: 4}   # 1x2 노랑   (T6)
+  - {slot: S8, hole: 3}   # 1x2 주황   (T3)
+  - {slot: S5, hole: 2}   # 1x2 노랑 2 (T4)
+  - {slot: S9, hole: 1}   # 2x2 초록   (T1)
+  - {slot: S4, hole: 0}   # 2x2 빨강   (T2)

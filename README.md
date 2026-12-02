@@ -533,14 +533,16 @@ ros2 param set /camera/camera rgb_camera.white_balance 5200.0 --no-daemon
 # cmd 서버와 motion_node(dry_run:=false)를 켠 뒤
 ros2 run kitting_motion pick_place --slot S1 --hole T7   # 집어서 놓기
 ros2 run kitting_motion pick_place --slot S1             # 집기만
-ros2 run kitting_motion pick_place --hole 6              # 놓기만 (hole_index 6 = T7)
+ros2 run kitting_motion pick_place --hole 8              # 놓기만 (hole_index 8 = T7)
 ```
 
-| 크기 | 집는 자리 | 놓는 곳 (팀원 번호 = hole_index + 1) |
+| 크기 | 집는 자리 | 놓는 곳 (팀원 T 번호 → hole_index) |
 |---|---|---|
-| 2x2 | S4 · S9 · S5 | T1 · T2 |
-| 1x2 | S8 · S6 · S7 | T3 ~ T6 |
-| 1x1 | S3 · S1 · S2 | T7 ~ T9 |
+| 2x2 | S4 · S9 | T1 → 1, T2 → 0 |
+| 1x2 | S5 · S6 · S7 · S8 | T3 → 3, T4 → 2, T5 → 5, T6 → 4 |
+| 1x1 | S1 · S2 · S3 | T7 → 8, T8 → 7, T9 → 6 |
+
+T 번호와 hole_index 는 같은 줄 안에서 좌우가 반대입니다 (12-02 문강호 확인, `cell.yaml` `HOLE_ABOVE_*` 줄 끝 `# T` 주석). `--hole T7` 처럼 T 번호로 주면 `pick_place` 가 hole_index 로 바꿉니다. S5 는 12-02부터 `1x2_yellow_2` 입니다 (PREMIUM 9구멍 마일스톤).
 
 - **순서**: Pick 은 `SLOT_ABOVE_<id>` 로 MoveJ → 수직 MoveL 하강(끝 15 mm 느리게) → 닫기 → 상승 → 간격 판정. Place 는 `HOLE_ABOVE_<n>` 으로 MoveJ → 빈손이면 203 → 수직 하강 → **그리퍼 75 % 로 조금 열기** → 상승 → **위 자세에서 완전히 열기**.
 - **설정 (`cell.yaml`)**: `poses_deg` 에 `SLOT_ABOVE_S1~S9`, `HOLE_ABOVE_0~8`(이름은 `SLOT_VIEW_<slot_id>` 규칙, hole_index 0부터), 새 칸 `taught_points_mm` 에 `SLOT_PICK_*`, `HOLE_PLACE_*` [x, y, z] mm. `safe_height_m` 0.25, `tool_num` 0(강사님 확인), `slots.*.center_xy_m` 측정표 값.

@@ -127,6 +127,10 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .quantity-group legend span { margin-left: 5px; color: #536174; font-size: 12px; font-weight: 400; }
 .quantity-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
 .quantity-row label { color: #26394f; font-size: 13px; }
+.quantity-row.is-unused { opacity: .45; cursor: not-allowed; }
+.quantity-row.is-unused label small { margin-left: 4px; padding: 1px 6px; border-radius: 8px; background: #dfe4ea; color: #536174; font-size: 10.5px; font-weight: 700; }
+.inventory-product.is-unused { opacity: .5; }
+.inventory-product.is-unused dd { color: #6a7b8e; font-size: 13px; font-weight: 600; }
 .quantity-control { display: flex; align-items: center; flex-shrink: 0; border: 1px solid #b9c5d2; border-radius: 7px; background: white; overflow: hidden; }
 .quantity-control button { width: 30px; height: 30px; padding: 0; border: 0; background: #e7edf4; color: #26394f; font-size: 18px; cursor: pointer; }
 .quantity-control button:disabled { opacity: .35; cursor: default; }
@@ -354,19 +358,41 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .inventory-product[data-level="WARN"] dd { color: #b07a0c; }
 .inventory-product[data-level="CRITICAL"] dd, .inventory-product[data-level="EMPTY"] dd { color: #c43b3b; }
 .inventory-product[data-level="UNKNOWN"] dd { color: #7a8b9e; font-size: 14px; }
-.operator-prompt { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; background: rgba(15,25,38,.55); }
-.operator-prompt[hidden] { display: none; }
-.operator-prompt-box { width: min(520px,100%); padding: 22px; border-radius: 14px; background: #fff; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
-.operator-prompt-box h2 { margin: 0 0 8px; color: #9b2c2c; font-size: 20px; }
-.operator-prompt-code { margin: 0 0 6px; color: #536174; font-size: 13px; font-weight: 700; }
-.operator-prompt-text { margin: 0 0 14px; color: #26394f; font-size: 15px; line-height: 1.6; white-space: pre-line; }
-.operator-prompt-area { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 10px; border: 1px solid #d9a0a0; border-radius: 8px; background: #fbeeee; font-size: 14px; font-weight: 600; }
-.operator-prompt-area[hidden] { display: none; }
-.operator-prompt-buttons { display: grid; grid-template-columns: repeat(auto-fit,minmax(110px,1fr)); gap: 8px; }
-.operator-prompt-buttons button { padding: 12px 10px; border: 0; border-radius: 8px; background: #26394f; color: #fff; font-size: 14px; font-weight: 700; cursor: pointer; }
-.operator-prompt-buttons button[data-command="ABORT"] { background: #c43b3b; }
-.operator-prompt-buttons button:disabled { opacity: .45; cursor: not-allowed; }
-.operator-prompt-status { min-height: 1.5em; margin: 10px 0 0; color: #536174; font-size: 13px; }
+/* ---------------- 관리자 확인 창 (로그 오른쪽, 12-02) ----------------
+   평소에는 안내 한 줄만 보이고, 로봇이 멈춰 /task/prompt 가 오면 위치·원인·할 일과 버튼 4개를 띄운다. */
+.main-lower-panels { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap: var(--gap); min-height: 0; }
+.main-lower-panels .log-panel { width: 100%; }
+.operator-panel { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 12px 16px; overflow-y: auto; border-radius: 0; background: var(--panel-color); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); box-shadow: 0 8px 24px rgba(5,18,35,.12); text-align: left; scrollbar-width: thin; }
+.operator-panel[data-active="true"] { background: #fff7f6; box-shadow: inset 0 0 0 2px #d64545, 0 8px 24px rgba(150,20,20,.18); animation: operator-panel-in .4s ease-out; }
+@keyframes operator-panel-in { from { box-shadow: inset 0 0 0 6px #d64545, 0 8px 24px rgba(150,20,20,.3); } }
+.operator-panel-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.operator-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; font-weight: 800; color: #15263a; white-space: nowrap; }
+.operator-panel-head h2::before { content: ''; width: 4px; height: 17px; border-radius: 4px; background: #9aa8b8; }
+.operator-panel[data-active="true"] .operator-panel-head h2 { color: #a32626; }
+.operator-panel[data-active="true"] .operator-panel-head h2::before { background: #d64545; }
+.operator-panel-code { margin-left: auto; padding: 2px 8px; border-radius: 10px; background: #f8d2d2; color: #9b2c2c; font-size: 11px; font-weight: 800; white-space: nowrap; }
+.operator-panel-code:empty { display: none; }
+.operator-panel-idle { margin: auto 0; color: #26394f; font-weight: 600; font-size: 13px; text-align: center; }
+.operator-panel-body { display: flex; flex-direction: column; gap: 6px; }
+.operator-panel-body[hidden] { display: none; }
+.operator-panel-lines { display: grid; gap: 2px; margin: 0; }
+.operator-panel-lines div { display: grid; grid-template-columns: 40px minmax(0,1fr); gap: 6px; font-size: 12.5px; line-height: 1.4; }
+.operator-panel-lines dt { color: #6a7b8e; font-weight: 700; }
+.operator-panel-lines dd { margin: 0; color: #1d2f44; font-weight: 600; white-space: pre-line; }
+.operator-panel-area { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid #e0a8a8; border-radius: 7px; background: #fdeeee; color: #6e1f1f; font-size: 12px; font-weight: 700; cursor: pointer; }
+.operator-panel-area[hidden] { display: none; }
+.operator-panel-area input { width: 15px; height: 15px; margin: 0; accent-color: #c43b3b; }
+.operator-panel-buttons { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; }
+.operator-panel-buttons button { min-width: 0; padding: 7px 4px; border: 0; border-radius: 7px; background: #26394f; color: #fff; font-size: 12px; font-weight: 800; line-height: 1.25; word-break: keep-all; cursor: pointer; }
+.operator-panel-buttons button[data-command="RETRY"] { background: #2f6fa8; }
+.operator-panel-buttons button[data-command="NEXT"] { background: #b7791f; }
+.operator-panel-buttons button[data-command="MANUAL_DONE"] { background: #2f8a5f; }
+.operator-panel-buttons button[data-command="ABORT"] { background: #c43b3b; }
+.operator-panel-buttons button:disabled { background: #c9d1da; color: #7d8a99; cursor: not-allowed; }
+.operator-panel-buttons button:not(:disabled):hover { filter: brightness(1.08); }
+.operator-panel-status { min-height: 1.2em; margin: 0; color: #536174; font-size: 11.5px; }
+.operator-panel-status:empty { display: none; }
+@media(max-width:700px) { .main-lower-panels { grid-template-columns: 1fr; } .operator-panel { min-height: 200px; } }
 
 /* ---------------- 로그 창 (main·camera 공통, 11-30) ---------------- */
 .task-log-panel { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 10px; padding: 14px 18px 16px; overflow: hidden; text-align: left; }

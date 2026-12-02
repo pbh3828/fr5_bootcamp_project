@@ -266,6 +266,14 @@ class TaskConfig:
     robot_disconnect_timeout_s: float
     #: 마지막 주문 번호를 적어 두는 파일. '~'는 홈 폴더로 바뀐 상태다 (D10 3.1)
     state_file: str
+    #: 시연 모드 (12-02 박봉현, 문서 밖 추가). true 면 어떤 주문이 와도 demo_sequence 순서로
+    #: 고정 자세 Pick(SOURCE_SLOT)·Place(TARGET_HOLE) 만 한다. 비전 단계와 06 검사는 건너뛴다.
+    #: 시작할 때의 자가 점검과 재고파악은 그대로 한다. YAML 에 없으면 false (원래 흐름)
+    demo_mode: bool = False
+    #: 시연 모드에서 쓸 상자 종류 (boxes.yaml). 주문의 box_type 대신 이것으로 구멍을 본다
+    demo_box_type: str = "PREMIUM"
+    #: 시연 모드의 (slot_id, hole_index) 순서. 이 순서 그대로 끼운다
+    demo_sequence: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -521,7 +529,30 @@ def parse_task(data: Mapping[str, Any]) -> TaskConfig:
         extra_block_max_tilt_rad=deg_to_rad(_need(data, "extra_block_max_tilt_deg", where)),
         robot_disconnect_timeout_s=float(_need(data, "robot_disconnect_timeout_s", where)),
         state_file=os.path.expanduser(str(_need(data, "state_file", where))),
+        demo_mode=bool(data.get("demo_mode", False)),
+        demo_box_type=str(data.get("demo_box_type", "PREMIUM")),
+        demo_sequence=_parse_demo_sequence(data.get("demo_sequence")),
     )
+
+
+def _parse_demo_sequence(value: Any) -> tuple[tuple[str, int], ...]:
+    """task.yaml demo_sequence: [{slot: S2, hole: 8}, ...] → (("S2", 8), ...).
+
+    형식만 본다. 자리·구멍·크기가 맞는지는 check_config 가 본다.
+    """
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ConfigError("task.yaml demo_sequence 는 [{slot: S2, hole: 8}, ...] 목록이어야 합니다")
+    steps: list[tuple[str, int]] = []
+    for i, item in enumerate(value):
+        if not isinstance(item, Mapping) or "slot" not in item or "hole" not in item:
+            raise ConfigError(f"task.yaml demo_sequence[{i}]: slot 과 hole 이 필요합니다 ({item!r})")
+        hole = item["hole"]
+        if isinstance(hole, bool) or not isinstance(hole, int):
+            raise ConfigError(f"task.yaml demo_sequence[{i}]: hole 은 hole_index 정수입니다 ({hole!r})")
+        steps.append((str(item["slot"]).strip().upper(), int(hole)))
+    return tuple(steps)
 
 
 # ---------------- 파일 사이 검사 (D10 9.3) ----------------
@@ -581,9 +612,40 @@ def check_config(cfg: KittingConfig) -> None:
         problems.append("task.yaml reobserve: 0 < same_height_tol < 1 이어야 합니다")
     if task.reobserve_same_xy_tol_m is not None and task.reobserve_same_xy_tol_m <= 0:
         problems.append("task.yaml reobserve: same_xy_tol_mm은 null 이거나 0보다 커야 합니다")
+    if task.demo_mode:
+        problems += _demo_problems(cfg)
 
     if problems:
         raise ConfigError("설정이 맞지 않습니다:\n  - " + "\n  - ".join(problems))
+
+
+def _demo_problems(cfg: KittingConfig) -> list[str]:
+    """시연 모드 순서표 검사: 상자 종류, 자리 품목, 구멍 번호, 크기, 구멍 중복 (12-02 박봉현)."""
+    task = cfg.task
+    where = "task.yaml demo_sequence"
+    box = cfg.boxes.get(task.demo_box_type)
+    if box is None:
+        return [f"task.yaml demo_box_type '{task.demo_box_type}'가 boxes.yaml에 없습니다"]
+    if not task.demo_sequence:
+        return [f"{where}: demo_mode 가 true 인데 순서가 비어 있습니다"]
+    problems: list[str] = []
+    holes = {hole.hole_index: hole for hole in box.holes}
+    used: set[int] = set()
+    for i, (slot_id, hole_index) in enumerate(task.demo_sequence):
+        product = cfg.product_in_slot(slot_id)
+        hole = holes.get(hole_index)
+        if product is None:
+            problems.append(f"{where}[{i}]: 자리 {slot_id}에 둔 품목이 products.yaml에 없습니다")
+        if hole is None:
+            problems.append(f"{where}[{i}]: {box.box_type}에 구멍 {hole_index}가 없습니다")
+        if product is not None and hole is not None and product.size != hole.hole_size:
+            problems.append(
+                f"{where}[{i}]: {slot_id}({product.size})를 {hole.hole_size} 구멍 {hole_index}에 넣을 수 없습니다"
+            )
+        if hole_index in used:
+            problems.append(f"{where}[{i}]: 구멍 {hole_index}가 두 번 나옵니다")
+        used.add(hole_index)
+    return problems
 
 
 def load_config(config_dir: str) -> KittingConfig:

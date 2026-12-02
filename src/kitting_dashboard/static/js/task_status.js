@@ -132,7 +132,7 @@
     badge.dataset.state = 'RECEIVING';
     badge.querySelector('em').textContent = inventory.full_scan ? '재고 파악 완료' : '수신 중';
     const byItem = Object.fromEntries(inventory.slots.map(slot => [slot.item_code, slot]));
-    document.querySelectorAll('.inventory-product[data-item]').forEach(row => {
+    document.querySelectorAll('.inventory-product[data-item]:not([data-unused])').forEach(row => {
       const slot = byItem[row.dataset.item];
       const value = row.querySelector('dd');
       if (!slot) return;
@@ -147,19 +147,44 @@
     $('#inventory-note').textContent = '작업관리자가 발행한 재고입니다 (확인 전 = 아직 관찰하지 않음).';
   }
 
+  // 관리자 확인 창 (로그 오른쪽 고정 칸, 12-02). 평소엔 안내 한 줄, 멈추면 위치·원인·할 일 + 버튼 4개.
+  // 버튼 4개는 항상 보이고, 이번 정지에서 C 가 허락하지 않은 버튼(prompt.allowed 에 없음)은 회색으로 막는다.
+  const MAIN_BUTTONS = ['RETRY', 'NEXT', 'MANUAL_DONE', 'ABORT'];
+  let lastTask = null;
+
+  function whereText(task) {
+    if (!task) return '—';
+    const parts = [];
+    if (task.current_hole >= 0) parts.push(`구멍 ${task.current_hole}`);
+    if (task.current_item) parts.push(productNames[task.current_item] || task.current_item);
+    const step = STEP_LABEL[task.step] || task.step;
+    if (step) parts.push(step);
+    return parts.join(' · ') || STATE_LABEL[task.state] || '—';
+  }
+
   function renderPrompt(prompt) {
-    const dialog = $('#operator-prompt');
+    const panel = $('#operator-prompt');
+    const body = $('#operator-prompt-body');
+    const idle = $('#operator-prompt-idle');
     if (!prompt || !prompt.active) {
-      dialog.hidden = true;
+      panel.dataset.active = 'false';
+      $('#operator-prompt-title').textContent = '관리자 확인';
+      $('#operator-prompt-code').textContent = '';
+      body.hidden = true;
+      idle.hidden = false;
       shownPrompt = '';
       return;
     }
-    if (prompt.prompt_id === shownPrompt) return;  // 같은 창이면 체크 상태를 지키려고 다시 그리지 않는다
+    $('#operator-prompt-where').textContent = whereText(lastTask);  // 위치는 매초 상태로 갱신
+    if (prompt.prompt_id === shownPrompt) return;  // 같은 창이면 체크 상태를 지키려고 버튼은 다시 그리지 않는다
     shownPrompt = prompt.prompt_id;
+    panel.dataset.active = 'true';
+    $('#operator-prompt-title').textContent = '관리자 확인 필요';
     $('#operator-prompt-code').textContent = prompt.code
-      ? `코드 ${prompt.code} ${CODE_LABEL[prompt.code] || ''}${prompt.case_id ? ` · ${prompt.case_id}` : ''}`
-      : '';
-    $('#operator-prompt-text').textContent = prompt.text;
+      ? `코드 ${prompt.code}${prompt.case_id ? ` · ${prompt.case_id}` : ''}` : '';
+    $('#operator-prompt-cause').textContent = prompt.code
+      ? (CODE_LABEL[prompt.code] || `코드 ${prompt.code}`) : '작업 정지';
+    $('#operator-prompt-text').textContent = prompt.text || '화면의 버튼으로 다음 동작을 고르세요.';
     const area = $('#operator-prompt-area');
     const check = $('#operator-prompt-clear');
     area.hidden = !prompt.need_area_clear_check;
@@ -168,20 +193,21 @@
       ? '' : '로봇 오류가 풀리기를 기다리는 중입니다.';
     const buttons = $('#operator-prompt-buttons');
     buttons.replaceChildren();
-    const sync = () => buttons.querySelectorAll('button').forEach(button => {
-      button.disabled = prompt.need_area_clear_check && !check.checked;
-    });
-    prompt.allowed.forEach(command => {
+    // 기본 4개 + 이번 정지에만 있는 버튼(보충 완료, 정지 해제)
+    const commands = [...MAIN_BUTTONS, ...prompt.allowed.filter(c => !MAIN_BUTTONS.includes(c))];
+    commands.forEach(command => {
       const button = document.createElement('button');
       button.type = 'button';
       button.dataset.command = command;
       button.textContent = BUTTON_LABEL[command] || command;
+      if (!prompt.allowed.includes(command)) button.title = '이번 정지에서는 쓸 수 없는 버튼입니다';
       button.addEventListener('click', () => sendCommand(prompt, command, check.checked, buttons));
       buttons.append(button);
     });
-    check.onchange = sync;
-    sync();
-    dialog.hidden = false;
+    check.onchange = () => enableButtons(prompt, buttons);
+    enableButtons(prompt, buttons);
+    idle.hidden = true;
+    body.hidden = false;
   }
 
   async function sendCommand(prompt, command, areaClear, buttons) {
@@ -203,7 +229,8 @@
   function enableButtons(prompt, buttons) {
     const cleared = $('#operator-prompt-clear').checked;
     buttons.querySelectorAll('button').forEach(button => {
-      button.disabled = prompt.need_area_clear_check && !cleared;
+      button.disabled = !prompt.allowed.includes(button.dataset.command)
+        || (prompt.need_area_clear_check && !cleared);
     });
   }
 
@@ -213,6 +240,7 @@
     try {
       const snapshot = await (await fetch('/api/task', {cache: 'no-store'})).json();
       renderTask(snapshot);
+      lastTask = snapshot.task_manager_alive ? snapshot.state : null;
       renderInventory(snapshot.inventory);
       renderPrompt(snapshot.task_manager_alive ? snapshot.prompt : null);
     } catch {

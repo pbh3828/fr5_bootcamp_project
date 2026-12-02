@@ -76,6 +76,7 @@ from kitting_task_manager.codes import (
     ACTION_PLACE,
     POSE_BOX_STAGE_VIEW,
     POSE_BOX_VIEW,
+    POSE_GRIP_OPEN,
     POSE_HOME,
     POSE_SAFE_LIFT,
     POSE_SHELF_VIEW_ALL,
@@ -934,6 +935,76 @@ def place_ng_tray(node: Any) -> ActionCall:
     return _place(node, "Place(TARGET_NG_TRAY)", fill)
 
 
+# ---------------- 시연 모드 구멍 트리 (12-02 박봉현, 문서 밖 추가) ----------------
+#: 시연 모드에서 쓸 수 있는 재시도 전 동작. 나머지(자리에 되돌려 놓기, 구멍·상자 위에서
+#: 다시 집기)는 카메라가 준 위치가 있어야 해서 시연 모드에서는 하지 않는다.
+DEMO_PRE_ACTIONS = (policy.PRE_PLACE_NG_TRAY,)
+#: 이 단계부터 다시 하라는 재시도는 '집기부터' 한다 (아직 블록을 들지 않음)
+_DEMO_FROM_PICK = (STEP_OBSERVE_SLOT, STEP_PICK)
+#: 이 단계부터 다시 하라는 재시도는 '놓기부터' 한다 (이미 블록을 들었음)
+_DEMO_FROM_PLACE = (STEP_REOBSERVE, STEP_TRANSIT_CHECK, STEP_PLACE, STEP_REINSERT)
+
+
+def demo_steps(start_step: str) -> tuple[str, ...]:
+    """시연 모드 구멍 트리의 단계: (pick, place) 또는 (place,) 또는 () (끼운 뒤 확인부터면 끝)."""
+    if start_step in _DEMO_FROM_PLACE:
+        return (STEP_PLACE,)
+    if start_step == STEP_POST_INSERT_CHECK:
+        return ()
+    return (STEP_PICK, STEP_PLACE)
+
+
+def build_demo_hole_tree(
+    node: Any,
+    job: HoleJob,
+    start_step: str = STEP_PICK,
+    pre_actions: Sequence[str] = (),
+) -> py_trees.composites.Sequence:
+    """시연 모드의 구멍 하나: Pick(SOURCE_SLOT) → 검사 지점 ① → Place(TARGET_HOLE).
+
+    [호출] node.py _start_hole (task.yaml demo_mode: true 일 때)
+    [주의] top_pose·target_pose 를 비워(0) 보낸다. kitting_motion 은 pose 가 비어 있고
+           cell.yaml 에 SLOT_ABOVE_<slot_id>·SLOT_PICK_<slot_id>, HOLE_ABOVE_<n>·HOLE_PLACE_<n> 가
+           있으면 고정 자세로 움직인다 (README 7.2.7). 자리 관찰·재관찰·이송 확인·끼운 뒤 확인은 없다.
+           재시도 단계는 policy 가 정한 그대로 받아, 들기 전이면 집기부터, 든 뒤면 놓기부터 한다.
+    """
+    bb = node.bb
+    children: list[Any] = [
+        _pre_action(node, job, action) for action in pre_actions if action in DEMO_PRE_ACTIONS
+    ]
+    steps = demo_steps(start_step)
+    if STEP_PICK in steps:
+
+        def fill_pick(goal: Any) -> None:
+            goal.source_type = int(PickSource.SLOT)
+            goal.slot_id = job.slot_id
+            goal.item_code = job.item_code
+            # top_pose 는 채우지 않는다 (0). grasp_yaw 도 0: 손목 방향은 SLOT_ABOVE 자세 그대로
+
+        def checkpoint() -> int:
+            grip = bb.data["grip"]
+            code = policy.judge_pick(grip.state, grip.verified)
+            if code == ResultCode.EMPTY_GRASP:
+                bb.order.holding = False
+            return code
+
+        children += [
+            _pick(node, "Pick(SOURCE_SLOT, 고정 자세)", fill_pick, step=STEP_PICK),
+            Check("검사 지점 ①", bb, checkpoint),
+        ]
+    if STEP_PLACE in steps:
+
+        def fill_place(goal: Any) -> None:
+            goal.target_type = int(PlaceTarget.HOLE)
+            goal.hole_index = job.hole_index
+            # target_pose 는 채우지 않는다 (0). yaw 도 0: HOLE_ABOVE 자세 그대로
+
+        children.append(
+            _place(node, "Place(TARGET_HOLE, 고정 자세)", fill_place, step=STEP_PLACE)
+        )
+    return _seq(f"DemoHoleTree({job.hole_index})", children)
+
+
 def build_hole_tree(
     node: Any,
     job: HoleJob,
@@ -1059,7 +1130,12 @@ def build_clear_extra_tree(node: Any, poses: Sequence[Any]) -> py_trees.composit
 
 # ---------------- 정지 뒤 재개와 마무리 (D10 6.3, 6.4) ----------------
 def build_resume_tree(
-    node: Any, *, to_ng_tray: bool = False, go_home: bool = False, relocate_box: bool = False
+    node: Any,
+    *,
+    to_ng_tray: bool = False,
+    go_home: bool = False,
+    relocate_box: bool = False,
+    open_gripper: bool = False,
 ) -> py_trees.composites.Sequence:
     """정지 뒤 첫 동작 묶음: SAFE_LIFT → (든 블록을 NG 트레이에) → (상자 다시 재기) → (HOME).
 
@@ -1070,8 +1146,11 @@ def build_resume_tree(
                          (policy.needs_box_relocate). True 면 GoPose(BOX_VIEW) 와 LocateBox 로
                          HoleJob.target 을 다시 구한다 (D10 6.4의 2번). 관리자가 상자를 바로
                          놓은 뒤 누른다
+           open_gripper: SAFE_LIFT 뒤 그리퍼만 연다 (시연 모드: NG 트레이 대신 사람이 블록을 받음)
     """
     children: list[Any] = [go_pose(node, POSE_SAFE_LIFT)]
+    if open_gripper:
+        children.append(go_pose(node, POSE_GRIP_OPEN))
     if to_ng_tray:
         children.append(place_ng_tray(node))
     if relocate_box:

@@ -412,6 +412,12 @@ def _parse_motion_configuration(cell_config: Dict[str, Any]) -> MotionConfigurat
     )
 
 
+#: GoPose 특수 이름 (cell.yaml poses_deg 가 아님)
+POSE_SAFE_LIFT = "SAFE_LIFT"   # D07 7절: 지금 위치에서 안전 높이로 수직 상승
+POSE_GRIP_OPEN = "GRIP_OPEN"   # 12-02 시연 모드 '다음으로 건너뛰기': 그리퍼만 엶 (문서 밖)
+SPECIAL_POSES = (POSE_SAFE_LIFT, POSE_GRIP_OPEN)
+
+
 class MotionNode(Node):
     """로봇 상태와 명령을 한곳에서 관리하는 실물 모션 노드."""
 
@@ -933,6 +939,32 @@ class MotionNode(Node):
             return ResultCode.ROBOT_FAULT
         return ResultCode.OK
 
+    def _go_special_pose(self, pose_name: str, stop_requested) -> None:
+        """GoPose 특수 이름을 처리한다.
+
+        SAFE_LIFT: 지금 x, y 와 손목 방향 그대로 heights.safe_height_m 까지 수직 MoveL (D09 5.2).
+                   이미 그보다 높으면 움직이지 않는다. task_manager 가 정지 뒤 첫 동작으로 부른다.
+        GRIP_OPEN: 그리퍼만 연다 (12-02 박봉현, 시연 모드의 '다음으로 건너뛰기'. 문서 밖 추가).
+        """
+        if pose_name == POSE_GRIP_OPEN:
+            self._ensure_gripper_active()
+            self.get_logger().info("GoPose(GRIP_OPEN): 그리퍼를 엽니다")
+            self.gripper.open()
+            return
+        cfg = self._pick_place_config
+        if "heights.safe_height_m" in cfg.missing:
+            raise SafetyError("cell.yaml heights.safe_height_m 이 없어 SAFE_LIFT 를 할 수 없습니다")
+        now = self.motion.current_tcp()
+        safe_mm = cfg.safe_height_m * 1000.0
+        if now.z >= safe_mm - 1.0:
+            self.get_logger().info(
+                f"GoPose(SAFE_LIFT): 이미 안전 높이 위 (z {now.z:.1f} >= {safe_mm:.1f} mm)"
+            )
+            return
+        up = PoseMM(now.x, now.y, safe_mm, now.rx, now.ry, now.rz)
+        self.get_logger().info(f"GoPose(SAFE_LIFT): z {now.z:.1f} → {safe_mm:.1f} mm 수직 상승")
+        self.motion.move_linear("SAFE_LIFT", up, cfg.v_slow, stop_requested=stop_requested)
+
     def _execute_go_pose(self, goal_handle) -> GoPose.Result:
         """교시 자세 검증 후 준비된 경우에만 Motion 계층에 실행을 맡긴다."""
         result = GoPose.Result()
@@ -944,7 +976,10 @@ class MotionNode(Node):
                 return result
 
             # 상태 조회나 Command Server 호출 전에 설정 누락을 먼저 거부한다.
-            self.motion.point(pose_name)
+            # SAFE_LIFT(D07 7절 특수 이름)와 GRIP_OPEN(시연 모드용)은 cell.yaml 자세가 아니다
+            special = pose_name in SPECIAL_POSES
+            if not special:
+                self.motion.point(pose_name)
 
             precheck = self._go_pose_precheck()
             if precheck != ResultCode.OK:
@@ -960,13 +995,14 @@ class MotionNode(Node):
             feedback.progress = 0.0
             goal_handle.publish_feedback(feedback)
 
-            self.motion.move_named(
-                pose_name,
-                stop_requested=lambda: (
-                    goal_handle.is_cancel_requested
-                    or self._go_pose_precheck() != ResultCode.OK
-                ),
+            stop_requested = lambda: (  # noqa: E731
+                goal_handle.is_cancel_requested
+                or self._go_pose_precheck() != ResultCode.OK
             )
+            if special:
+                self._go_special_pose(pose_name, stop_requested)
+            else:
+                self.motion.move_named(pose_name, stop_requested=stop_requested)
 
             if goal_handle.is_cancel_requested:
                 self.motion.stop()

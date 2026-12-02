@@ -1,12 +1,13 @@
 """고정 자세 Pick·Place 실행 명령. 로봇은 움직이지 않고 motion_node 에 액션 요청만 보낸다.
 
 [사용] cmd 서버와 motion_node 를 먼저 켠다.
-    ros2 run kitting_motion pick_place --slot S1 --hole 6     # S1 에서 집어 hole 6(T7) 에 놓기
+    ros2 run kitting_motion pick_place --slot S1 --hole 8     # S1 에서 집어 hole_index 8(T7) 에 놓기
     ros2 run kitting_motion pick_place --slot S1              # 집기만
     ros2 run kitting_motion pick_place --hole T7              # 놓기만 (블록을 든 상태)
 
   --slot  S1~S9 또는 1~9
-  --hole  hole_index 0~8 (D07, 0부터) 또는 팀원 표의 T1~T9 (T 번호 = hole_index + 1)
+  --hole  hole_index 0~8 (D07, boxes.yaml, 0부터) 또는 팀원 측정표의 T1~T9
+          T 번호와 hole_index 는 순서가 다르다 (TEAM_T_TO_HOLE, cell.yaml HOLE_ABOVE 줄 끝 # T 주석)
   --item  품목 코드 (생략하면 products.yaml 에서 slot 의 품목을 찾는다. 로그용)
 
 Pick 결과가 0 이 아니면(빈손 103, 이상 104 등) Place 를 보내지 않는다.
@@ -19,6 +20,9 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 PICK_ACTION = "/motion/pick"
+#: 팀원 측정표 T 번호 → hole_index (boxes.yaml). 12-02 문강호 이름 맞바꿈과 같은 짝이다
+#: (cell.yaml HOLE_ABOVE_* / HOLE_PLACE_* 줄 끝 # T 주석). 같은 줄 안에서 좌우가 반대다.
+TEAM_T_TO_HOLE = {1: 1, 2: 0, 3: 3, 4: 2, 5: 5, 6: 4, 7: 8, 8: 7, 9: 6}
 PLACE_ACTION = "/motion/place"
 
 
@@ -33,13 +37,13 @@ def parse_slot(text: str) -> str:
 
 
 def parse_hole(text: str) -> int:
-    """'6' → 6 (hole_index), 'T7' → 6 (팀원 번호 T1 = hole_index 0)."""
+    """'6' → 6 (hole_index 그대로), 'T7' → 8 (팀원 번호는 TEAM_T_TO_HOLE 로 바꾼다)."""
     value = str(text).strip().upper()
     if value.startswith("T"):
         number = value[1:]
-        if not number.isdigit() or int(number) < 1:
-            raise ValueError(f"--hole T 번호는 T1 부터입니다: {text!r}")
-        return int(number) - 1
+        if not number.isdigit() or int(number) not in TEAM_T_TO_HOLE:
+            raise ValueError(f"--hole T 번호는 T1~T9 입니다: {text!r}")
+        return TEAM_T_TO_HOLE[int(number)]
     if not value.isdigit():
         raise ValueError(f"--hole 은 hole_index(0~) 또는 T1~ 입니다: {text!r}")
     index = int(value)
@@ -179,7 +183,8 @@ def main(argv=None) -> int:
             goal.target_type = Place.Goal.TARGET_HOLE
             goal.hole_index = hole
             goal.target_pose = Pose()       # 비워 보내면 motion_node 가 고정 자세로 간다
-            print(f"Place 요청: hole_index={hole} (T{hole + 1})")
+            team = {v: k for k, v in TEAM_T_TO_HOLE.items()}.get(hole)
+            print(f"Place 요청: hole_index={hole}" + (f" (T{team})" if team else ""))
             ok, _ = runner.send(ActionClient(node, Place, PLACE_ACTION), PLACE_ACTION, goal, "Place",
                                     args.server_timeout)
             if not ok:

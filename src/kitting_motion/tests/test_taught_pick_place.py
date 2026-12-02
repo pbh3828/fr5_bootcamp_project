@@ -9,7 +9,7 @@ import yaml
 
 from kitting_motion.motions import (PickPlaceConfigError, hole_taught_names, load_taught_points,
                                     normalize_slot_id, plan_vertical, slot_taught_names)
-from kitting_motion.pick_place_cli import item_for_slot, parse_hole, parse_slot
+from kitting_motion.pick_place_cli import TEAM_T_TO_HOLE, item_for_slot, parse_hole, parse_slot
 from kitting_motion.pose_conv import PoseMM
 
 CONFIG = Path(__file__).resolve().parents[2] / "kitting_bringup" / "config"
@@ -101,11 +101,13 @@ def test_real_cell_yaml_taught_pairs_are_complete_and_vertical():
 def test_cli_slot_and_hole_parsing():
     assert parse_slot("S1") == "S1" and parse_slot("s9") == "S9" and parse_slot("4") == "S4"
     assert parse_hole("6") == 6 and parse_hole("0") == 0
-    assert parse_hole("T7") == 6 and parse_hole("t1") == 0
+    # 팀원 T 번호 → hole_index (cell.yaml HOLE_ABOVE 줄 끝 # T 주석, 12-02 맞바꿈)
+    assert parse_hole("T7") == 8 and parse_hole("t1") == 1 and parse_hole("T2") == 0
+    assert sorted(TEAM_T_TO_HOLE.values()) == list(range(9))
     for bad in ("X1", "S", "S0"):
         with pytest.raises(ValueError):
             parse_slot(bad)
-    for bad in ("T0", "Tx", "-1", "abc"):
+    for bad in ("T0", "T10", "Tx", "-1", "abc"):
         with pytest.raises(ValueError):
             parse_hole(bad)
 
@@ -116,3 +118,14 @@ def test_cli_item_lookup_from_products():
     assert item_for_slot("S4", products) == "2x2_red"
     assert item_for_slot("S9", products) == ""
     assert item_for_slot("S1", None) == ""
+
+
+def test_team_t_map_matches_cell_yaml_comments():
+    """cell.yaml HOLE_ABOVE_<n> 줄 끝 '# T<k>' 주석과 TEAM_T_TO_HOLE 이 같은지 본다."""
+    import re
+    text = (CONFIG / "cell.yaml").read_text(encoding="utf-8")
+    pairs = re.findall(r"^\s*HOLE_ABOVE_(\d+):.*#\s*T(\d+)", text, flags=re.M)
+    if not pairs:
+        pytest.skip("cell.yaml 에 # T 주석이 없습니다")
+    for hole, team in pairs:
+        assert TEAM_T_TO_HOLE[int(team)] == int(hole), (hole, team)

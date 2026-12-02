@@ -187,6 +187,7 @@ from kitting_task_manager.order import (
     STEP_INSPECT,
     STEP_MANUAL_CHECK,
     STEP_OBSERVE_SLOT,
+    STEP_PICK,
     STEP_PLACE,
     STEP_POST_INSERT_CHECK,
     HoleJob,
@@ -400,6 +401,12 @@ class KittingTaskManager(Node):
 
     def _warn_unmeasured(self) -> None:
         """설정에 null 로 남은 실측 값을 시작할 때 한 번 알린다."""
+        if self.cfg.task.demo_mode:
+            order = ", ".join(f"{slot}→{hole}" for slot, hole in self.cfg.task.demo_sequence)
+            self.get_logger().warn(
+                f"[시연 모드] task.yaml demo_mode: true. 주문 내용과 상관없이 "
+                f"{self.cfg.task.demo_box_type} 구멍에 고정 자세로 끼웁니다: {order}"
+            )
         missing = [s for s, spec in self.cfg.slots.items() if spec.floor_z_m is None]
         if missing:
             self.get_logger().warn(
@@ -669,6 +676,8 @@ class KittingTaskManager(Node):
         [호출] 대시보드의 [주문 넣기]. 로봇은 여기서 움직이지 않는다.
         [반환] code: 0 OK / 401 / 402 / 403
         """
+        if self.cfg.task.demo_mode:
+            return self._submit_demo_order(request, response)
         items = [(int(i.hole_index), i.item_code) for i in request.items]
         check = validate_order(
             cell_is_idle=self.machine.is_idle(),
@@ -699,6 +708,56 @@ class KittingTaskManager(Node):
         for text in check.warnings:
             self.emit(EventLevel.WARN, text)
         self._start(STAGE_PLAN, trees.build_plan_tree(self))
+        return response
+
+    def _submit_demo_order(self, request: Any, response: Any) -> Any:
+        """시연 모드의 /order/submit (12-02 박봉현, 문서 밖 추가).
+
+        [순서] 1) 셀이 IDLE 인지만 본다. 주문 내용(세트, 품목)은 기록만 하고 검사하지 않는다
+               2) task.yaml demo_sequence 로 구멍 작업을 만든다. rank 는 순서표 순서다
+               3) 04 순서 계획(CheckReach)·상자 꺼내기·재고 전체 보기를 건너뛰고 첫 구멍을 시작한다
+        [반환] code: 0 OK / 403 BUSY
+        """
+        task = self.cfg.task
+        if not self.machine.is_idle():
+            response.code = int(ResultCode.BUSY)
+            response.reason = "지금은 작업 중이라 주문을 받을 수 없습니다"
+            self.emit(EventLevel.WARN, f"주문 거부: {response.reason}", code=ResultCode.BUSY)
+            return response
+        box = self.cfg.boxes[task.demo_box_type]
+        sizes = {hole.hole_index: hole.hole_size for hole in box.holes}
+        holes: list[HoleJob] = []
+        for rank, (slot_id, hole_index) in enumerate(task.demo_sequence):
+            product = self.cfg.product_in_slot(slot_id)  # check_config 가 있는지 확인했다
+            holes.append(
+                HoleJob(
+                    hole_index=hole_index,
+                    hole_size=sizes[hole_index],
+                    item_code=product.item_code,
+                    slot_id=slot_id,
+                    rank=rank,
+                )
+            )
+        order = OrderContext(
+            order_id=self._next_order_id(),
+            box_type=task.demo_box_type,
+            holes=sorted(holes, key=lambda job: job.hole_index),  # 목록은 hole_index 순서
+            started_at=self.now(),
+        )
+        self.bb.order = order
+        self.bb.job = None
+        self.bb.data.clear()
+        response.code = int(ResultCode.OK)
+        response.reason = ""
+        response.order_id = order.order_id
+        self._go(Event.ORDER_ACCEPTED)  # 전이 5
+        asked = ", ".join(f"{i.hole_index}:{i.item_code}" for i in request.items)
+        self.emit_info(
+            f"주문 {order.order_id} 수락 [시연 모드] 받은 주문({request.box_type}: {asked or '-'}) 대신 "
+            f"고정 순서 {len(holes)}개를 끼웁니다"
+        )
+        order.phase = 5  # 04 순서 계획·상자 꺼내기·재고 전체 보기를 건너뛴다
+        self._next_hole()
         return response
 
     def _on_operator_command(self, request: Any, response: Any) -> Any:
@@ -1140,7 +1199,10 @@ class KittingTaskManager(Node):
         """
         jobs = remaining_jobs(self.bb.order.holes)
         if not jobs:
-            self._start_inspect()
+            if self.cfg.task.demo_mode:
+                self._finish_order()  # 시연 모드: 06 품질검사 없이 바로 08 (보고서, HOME)
+            else:
+                self._start_inspect()
             return
         job = jobs[0]
         rule = policy.repair_rule(job.repair_code) if job.repair_code else None
@@ -1171,7 +1233,12 @@ class KittingTaskManager(Node):
             f"구멍 {job.hole_index} 시작: {job.item_code} ← 자리 {job.slot_id}, "
             f"단계 {start_step}, 시도 {job.attempt}/{policy.attempt_limit(job, self.cfg.task)}"
         )
-        self._start(STAGE_HOLE, trees.build_hole_tree(self, job, start_step, pre_actions))
+        if self.cfg.task.demo_mode:
+            # 시연 모드: 고정 자세 Pick → Place 만 (비전 단계 없음). 재시도 단계는 그대로 넘긴다
+            tree = trees.build_demo_hole_tree(self, job, start_step, pre_actions)
+        else:
+            tree = trees.build_hole_tree(self, job, start_step, pre_actions)
+        self._start(STAGE_HOLE, tree)
 
     def _record_attempt(self, job: HoleJob, step: str, code: int, case_id: str) -> AttemptRecord:
         """시도 하나가 끝날 때 기록을 더한다 (D10 8.1).
@@ -1807,6 +1874,7 @@ class KittingTaskManager(Node):
         to_ng_tray: bool = False,
         go_home: bool = False,
         relocate_box: bool = False,
+        open_gripper: bool = False,
     ) -> None:
         """SAFE_LIFT(와 뒤 동작)를 먼저 하고, 성공하면 then 을 부른다.
 
@@ -1815,7 +1883,11 @@ class KittingTaskManager(Node):
         """
         self._then = then
         tree = trees.build_resume_tree(
-            self, to_ng_tray=to_ng_tray, go_home=go_home, relocate_box=relocate_box
+            self,
+            to_ng_tray=to_ng_tray,
+            go_home=go_home,
+            relocate_box=relocate_box,
+            open_gripper=open_gripper,
         )
         self._start(STAGE_RESUME, tree)
 
@@ -2038,6 +2110,12 @@ class KittingTaskManager(Node):
                             order.job(hole_index).status = HOLE_FAILED
             if not self._go(Event.OP_ABORT):
                 return False
+            if self.cfg.task.demo_mode:
+                # 시연 모드 (12-02 박봉현): 로봇을 더 움직이지 않고 그 자리에서 주문을 끝낸다.
+                # SAFE_LIFT·NG 트레이·HOME 이동이 없다. 든 블록과 로봇 위치는 관리자가 정리한다
+                self.emit(EventLevel.WARN, "[시연 모드] 주문 중단: 로봇은 그 자리에 멈춰 있습니다")
+                self._abort_done()
+                return True
             if from_restock:
                 # 전이 18: 보충 대기 중에는 로봇이 이미 HOME 에 있거나 가는 중이다.
                 # SAFE_LIFT 없이 HOME 도착 뒤 보고서를 낸다 (제안)
@@ -2106,6 +2184,10 @@ class KittingTaskManager(Node):
             )
             return True
 
+        # --- 9-0) 시연 모드의 구멍 작업 정지 (12-02 박봉현, 문서 밖 추가) ---
+        if self.cfg.task.demo_mode:
+            return self._handle_demo_hole_command(command, job, holding)
+
         # --- 9) 05 구멍 작업 중 정지 ---
         if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
             # 다시 시작할 단계는 처음 정지의 코드와 단계, 든 블록으로 정한다 (D10 6.4)
@@ -2130,6 +2212,35 @@ class KittingTaskManager(Node):
             self._resume_then(
                 lambda: self._start_manual_check(job), to_ng_tray=holding, relocate_box=relocate
             )
+            return True
+        return False
+
+    def _handle_demo_hole_command(self, command: str, job: HoleJob, holding: bool) -> bool:
+        """시연 모드에서 구멍 작업이 멈췄을 때의 버튼 (12-02 박봉현, 문서 밖 추가).
+
+        모든 버튼은 SAFE_LIFT(지금 위치에서 안전 높이로 수직 상승) 뒤에 이어 간다.
+          재시도          블록을 들고 있으면 놓기부터, 아니면 집기부터 그 구멍을 다시 한다.
+                          (자리에 되돌려 놓기 같은 카메라 동작은 없다. 사람이 블록을 제자리에 둔 뒤 누른다)
+          다음으로 건너뛰기  그 구멍은 비운다(SKIPPED). 블록을 들고 있으면 그리퍼만 연다
+                          (NG 트레이 대신 사람이 받는다). 그리고 다음 구멍으로 간다.
+          확인 후 계속     사람이 손으로 끼웠다고 보고 카메라 확인 없이 MANUAL 로 둔 뒤 다음 구멍.
+                          블록을 들고 있으면 그리퍼를 연다.
+          주문 중단        위 5)에서 처리한다 (그 자리에서 끝냄).
+        """
+        if command == codes.CMD_RETRY and self._go(Event.OP_RETRY):  # 전이 8
+            step = STEP_PLACE if holding else STEP_PICK
+            self._resume_then(lambda: self._retry_hole(job, step, (), True))
+            return True
+        if command == codes.CMD_NEXT and self._go(Event.OP_NEXT):  # 전이 9
+            job.status = HOLE_SKIPPED
+            self.bb.order.holding = False  # 그리퍼를 열고 사람이 블록을 받는다
+            self._resume_then(self._next_hole, open_gripper=holding)
+            return True
+        if command == codes.CMD_MANUAL_DONE and self._go(Event.OP_MANUAL_DONE):  # 전이 10
+            job.status = HOLE_MANUAL
+            self.bb.order.holding = False
+            self.emit_info(f"[시연 모드] 구멍 {job.hole_index}: 손으로 끼운 것으로 보고 계속합니다")
+            self._resume_then(self._next_hole, open_gripper=holding)
             return True
         return False
 

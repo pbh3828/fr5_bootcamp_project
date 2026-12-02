@@ -65,6 +65,8 @@ def ros(tmp_path_factory, config_dir):
     with open(folder / "task.yaml", encoding="utf-8") as f:
         task = yaml.safe_load(f)
     task["state_file"] = str(folder / "state.json")
+    # 시연 모드(task.yaml demo_mode)는 끄고 원래 흐름을 시험한다. 시연 모드는 아래 시험이 켠다
+    task["demo_mode"] = False
     with open(folder / "task.yaml", "w", encoding="utf-8") as f:
         yaml.safe_dump(task, f, allow_unicode=True)
     # 2) 다른 ROS 프로그램과 섞이지 않게 한 뒤 rclpy 를 켠다
@@ -2017,3 +2019,109 @@ def test_estop_while_robot_fault_window_open_leaves_only_reset(rig):
     rig.tick()
     assert rig.press("RESET") == 0
     assert rig.wait_prompt().allowed == ("RETRY", "NEXT", "ABORT")
+
+
+# ---------------- 시연 모드 (12-02 박봉현, task.yaml demo_mode) ----------------
+def _demo_on(rig):
+    """노드 설정만 시연 모드로 바꾼다 (자가 점검·재고파악은 boot 에서 이미 끝났다)."""
+    from kitting_task_manager.config import load_config
+
+    repo = load_config(rig.node.get_parameter("config_dir").value)
+    rig.node.cfg = replace(rig.node.cfg, task=replace(rig.node.cfg.task, demo_mode=True,
+                                                     demo_box_type=repo.task.demo_box_type,
+                                                     demo_sequence=repo.task.demo_sequence))
+    return rig.node.cfg.task.demo_sequence
+
+
+def test_demo_mode_ignores_order_and_follows_sequence(rig):
+    """시연 모드: 받은 주문과 상관없이 demo_sequence 순서로 Pick(SLOT)·Place(HOLE) 만 하고 끝낸다."""
+    sequence = _demo_on(rig)
+    assert rig.submit().code == 0  # 내용은 BASIC 주문이지만 그대로 수락한다
+    report = rig.wait_report()
+    rig.settle()
+
+    goals = [(name, goal) for name, goal, accepted in rig.cell.goals if accepted]
+    picks = [g for name, g in goals if name == "pick"]
+    places = [g for name, g in goals if name == "place"]
+    assert [g.slot_id for g in picks] == [slot for slot, _ in sequence]
+    assert [g.hole_index for g in places] == [hole for _, hole in sequence]
+    # 좌표를 비워 보낸다 → kitting_motion 이 고정 자세로 간다
+    assert all(g.source_type == action.Pick.Goal.SOURCE_SLOT for g in picks)
+    assert all(g.top_pose.position.z == 0.0 for g in picks)
+    assert all(g.target_type == action.Place.Goal.TARGET_HOLE for g in places)
+    assert all(g.target_pose.position.z == 0.0 for g in places)
+    # 상자 꺼내기(SOURCE_BOX)와 06 검사 없이 COMPLETE, IDLE
+    assert report.result == msg.OrderReport.COMPLETE
+    assert rig.state == S.IDLE
+
+
+def test_demo_mode_rejects_when_busy(rig):
+    """시연 모드도 작업 중에는 주문을 받지 않는다 (403)."""
+    _demo_on(rig)
+    assert rig.submit().code == 0
+    assert rig.submit().code == 403
+
+
+def test_demo_mode_abort_stops_in_place(rig):
+    """시연 모드 주문 중단: SAFE_LIFT·HOME 없이 그 자리에서 주문을 끝낸다."""
+    _demo_on(rig)
+    rig.cell.fail["pick"] = [208]
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.press("ABORT")
+    report = rig.wait_report()
+    rig.settle()
+
+    assert report.result == msg.OrderReport.ABORTED
+    assert rig.cell.goal_names()[before:] == []  # 로봇에 더 보낸 Goal 이 없다
+    assert rig.state == S.IDLE
+
+
+def test_demo_mode_retry_picks_same_slot_again(rig):
+    """시연 모드 재시도: SAFE_LIFT 뒤 같은 자리에서 다시 집는다 (들고 있지 않으므로 집기부터)."""
+    sequence = _demo_on(rig)
+    rig.cell.fail["pick"] = [208]
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.press("RETRY")
+    rig.wait_report()
+
+    after = rig.cell.goals[before:]
+    assert [name if name != "go_pose" else f"go_pose:{g.pose_name}" for name, g, _ in after[:2]] == [
+        "go_pose:SAFE_LIFT",
+        "pick",
+    ]
+    assert after[1][1].slot_id == sequence[0][0]
+
+
+def test_demo_mode_next_opens_gripper_and_skips(rig):
+    """시연 모드 건너뛰기: 든 블록은 그리퍼만 열어 내려놓고(GRIP_OPEN) 그 구멍을 비운 채 다음으로 간다."""
+    sequence = _demo_on(rig)
+    rig.cell.fail["place"] = [208]  # 블록을 든 채 놓기에서 멈췄다
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.press("NEXT")
+    report = rig.wait_report()
+
+    after = rig.cell.goal_names()[before:]
+    assert after[:3] == ["go_pose:SAFE_LIFT", "go_pose:GRIP_OPEN", "pick"]
+    assert sequence[0][1] not in rig.cell.holes  # 첫 구멍은 비어 있다
+    assert report.result != msg.OrderReport.COMPLETE
+
+
+def test_demo_mode_manual_done_continues_without_camera(rig):
+    """시연 모드 확인 후 계속: 카메라 확인 없이 그 구멍을 손으로 끼운 것으로 보고 다음 구멍으로."""
+    _demo_on(rig)
+    rig.cell.fail["pick"] = [208]
+    rig.submit()
+    rig.wait_prompt()
+    before = len(rig.cell.goals)
+    rig.press("MANUAL_DONE")
+    rig.wait_report()
+
+    after = rig.cell.goal_names()[before:]
+    assert after[:2] == ["go_pose:SAFE_LIFT", "pick"]
+    assert "go_pose:BOX_VIEW" not in after  # 끼운 뒤 카메라 확인을 하지 않는다

@@ -53,10 +53,10 @@ Pick·Place 전체 동작은 MoveL 버그 수정 뒤 재시험 중.
 ```bash
 ros2 run kitting_motion pick_place --slot S1 --hole T7   # 집어서 놓기
 ros2 run kitting_motion pick_place --slot S1             # 집기만
-ros2 run kitting_motion pick_place --hole 6              # 놓기만 (hole_index 6 = T7)
+ros2 run kitting_motion pick_place --hole 8              # 놓기만 (hole_index 8 = T7)
 ```
 - 로봇을 직접 움직이지 않고 motion_node 에 액션 요청만 보낸다 (D06 10.1 명령은 한 곳에서만)
-- `--hole` 은 hole_index(0부터) 또는 팀원 번호 T1~T9, `--item` 생략 시 products.yaml 에서 찾음
+- `--hole` 은 hole_index(0부터) 또는 팀원 번호 T1~T9 (T 번호는 `TEAM_T_TO_HOLE` 로 hole_index 로 바꿈. T7 → 8), `--item` 생략 시 products.yaml 에서 찾음
 - Pick 결과가 0 이 아니면 Place 를 보내지 않음, Ctrl+C 는 취소
 
 ### 2.4 버그 수정: MoveL 에서 cmd 서버가 죽던 문제
@@ -139,7 +139,7 @@ cd ~/robot_ws/makingrobot_main_project_03
 6. `ros2 launch realsense2_camera rs_launch.py rgb_camera.color_profile:=640x480x15`
 7. `ros2 run kitting_motion pick_place --slot S1 --hole T7`
 
-S → T 대응: 2x2(S4·S9·S5) → T1·T2 / 1x2(S8·S6·S7) → T3~T6 / 1x1(S3·S1·S2) → T7~T9 (프리미엄 구성)
+S → T 대응: 2x2(S4·S9) → T1·T2 / 1x2(S5·S6·S7·S8) → T3~T6 / 1x1(S1·S2·S3) → T7~T9 (프리미엄 구성, 12-02). T 번호와 hole_index 는 다르다: T1→1, T2→0, T3→3, T4→2, T5→5, T6→4, T7→8, T8→7, T9→6
 
 ---
 

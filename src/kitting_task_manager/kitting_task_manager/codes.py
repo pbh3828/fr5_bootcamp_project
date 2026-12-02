@@ -225,6 +225,8 @@ POSE_SHELF_VIEW_ALL = "SHELF_VIEW_ALL"
 POSE_NG_TRAY_VIEW = "NG_TRAY_VIEW"
 #: 특수 자세: 현재 위치에서 수직으로 안전 높이까지. 정지 뒤 첫 동작 (FR-507, D06 5.3)
 POSE_SAFE_LIFT = "SAFE_LIFT"
+#: GoPose 특수 이름: 그리퍼만 연다 (12-02 박봉현, 시연 모드 '다음으로 건너뛰기'. 문서 밖. kitting_motion 이 처리)
+POSE_GRIP_OPEN = "GRIP_OPEN"
 
 
 def slot_view_pose(slot_id: str) -> str:

@@ -20,6 +20,11 @@ function refreshQuantities() {
       ? `${sum} / ${limit}개 · 선택 완료`
       : `${sum} / ${limit}개 · ${limit - sum}개 더 선택해 주세요`;
     inputs.forEach(input => {
+      if (input.dataset.unused) {  // 사용 안 하는 품목(들기름 2x2_blue, 12-02): 항상 0개, 버튼 막음
+        input.value = '0';
+        input.parentElement.querySelectorAll('button').forEach(button => { button.disabled = true; });
+        return;
+      }
       input.max = String(limit - sum + quantity(input));
       const buttons = input.parentElement.querySelectorAll('button');
       buttons[0].disabled = quantity(input) === 0;
@@ -31,6 +36,7 @@ function refreshQuantities() {
     ? '총 9개 · 구성 선택 완료' : `${total} / 9개 선택`;
 }
 function changeQuantity(input, value) {
+  if (input.dataset.unused) return;
   const group = input.closest('.quantity-group');
   const others = [...group.querySelectorAll('input')]
     .filter(other => other !== input).reduce((sum, other) => sum + quantity(other), 0);
@@ -62,7 +68,7 @@ document.querySelectorAll('input[name="order-set"]').forEach(input => {
       group.dataset.limit = String(config.limits[index]);
       group.querySelector('[data-group-target]').textContent = `총 ${config.limits[index]}개`;
       [...group.querySelectorAll('input')].forEach((field, productIndex) => {
-        field.value = String(savedQuantities[activeSet]?.[index]?.[productIndex] ?? 0);
+        field.value = field.dataset.unused ? '0' : String(savedQuantities[activeSet]?.[index]?.[productIndex] ?? 0);
       });
     });
     refreshQuantities();
@@ -102,7 +108,7 @@ basicOrder.addEventListener('submit', async event => {
     showOrderStatus('지금은 주문을 받을 수 없습니다. 진행 중인 작업이 끝난 뒤 다시 넣으세요.', 'error');
     return;
   }
-  const fields = groups.flatMap(group => [...group.querySelectorAll('input')]);
+  const fields = groups.flatMap(group => [...group.querySelectorAll('input')]).filter(field => !field.dataset.unused);
   const quantities = Object.fromEntries(fields.map(field => [field.dataset.item, quantity(field)]));
   const summary = fields.filter(field => quantity(field) > 0)
     .map(field => `${document.querySelector(`label[for="${field.id}"]`).textContent} ${quantity(field)}개`);

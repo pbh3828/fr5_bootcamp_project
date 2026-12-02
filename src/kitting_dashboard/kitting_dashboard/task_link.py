@@ -49,6 +49,8 @@ def build_order_items(box_type, quantities, boxes, products):
     wanted = {}  # 크기 → 그 크기 품목 코드를 개수만큼 나열한 목록
     for item_code, count in quantities.items():
         if item_code not in size_of:
+            if count == 0:
+                continue  # 화면에만 남은 품목(예: 사용 안 하는 들기름 2x2_blue)이 0개면 무시한다 (12-02)
             raise OrderError(f'없는 품목입니다: {item_code}')
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise OrderError(f'수량이 올바르지 않습니다: {item_code}={count}')
