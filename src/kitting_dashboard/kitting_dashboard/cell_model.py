@@ -3,6 +3,8 @@
 [역할]  팔만 있는 순정 URDF(fairino5_v6.urdf) 문자열에 아래를 고정 관절로 붙여 돌려준다.
         - 손목 끝: 플랜지 면, 그리퍼 몸통·손가락 두 개, 카메라 받침판·D435, TCP 점
         - 셀: 보관 테이블·보관판, 작업대, 상자 지그 자리, 상자 대기 자리, NG 판, 기준 마커
+        - 고정 웹캠(C922): cell.yaml poses_deg.WEBCAM_CHECK 자세의 손가락 끝을 바라보는 자리
+          (12-02 추가. 위치는 참고용 어림, WEBCAM_* 상수)
         값은 모두 cell.yaml·hand_eye.yaml·gripper.yaml 에서 읽는다.
         숫자를 이 파일에 옮겨 적지 않는다.
 [순서]  server.py GET /api/robot-model.urdf → load_model_sources() → build_kitting_urdf()
@@ -66,6 +68,15 @@ NG_BOARD_M = (0.250, 0.300, 0.005)
 #: 테이블을 어림으로 그릴 때 물건 둘레에 더하는 여유 (m)
 TABLE_MARGIN_M = 0.06
 TABLE_THICKNESS_M = 0.03
+#: 고정 웹캠 Logitech C922 몸통 [앞뒤 x, 가로 y, 높이 z] (m, 제품 규격 24 × 95 × 29 mm)
+WEBCAM_BODY_M = (0.024, 0.095, 0.029)
+#: 웹캠이 WEBCAM_CHECK 손가락 끝에서 떨어진 거리 (m, 어림). 로봇 바닥 중심에서 손가락 끝으로 가는
+#: 방향의 바깥쪽(로봇 도달 범위 밖, cell.yaml collision_objects 주석)에 같은 높이로 둔다
+WEBCAM_DISTANCE_M = 0.30
+#: 웹캠 받침대(삼각대) 기둥 길이 (m, 어림)
+WEBCAM_STAND_M = 0.15
+#: 화면 모델의 관절 이름 (순정 URDF). WEBCAM_CHECK 의 J1 ~ J6 순서와 같다
+ARM_JOINTS = ('j1', 'j2', 'j3', 'j4', 'j5', 'j6')
 
 COLORS = {
     'gripper': (0.30, 0.32, 0.36, 1.0),
@@ -82,6 +93,8 @@ COLORS = {
     'ng': (0.85, 0.30, 0.30, 0.7),
     'marker': (0.05, 0.05, 0.05, 1.0),
     'slot': (0.60, 0.60, 0.62, 0.8),
+    'webcam': (0.12, 0.12, 0.13, 1.0),
+    'webcam_view': (0.95, 0.75, 0.20, 0.5),   # 웹캠이 보는 방향 (가는 선)
 }
 
 
@@ -361,6 +374,147 @@ def _add_cell(build: _Builder, sources: Mapping[str, Any], skipped: List[str]) -
         skipped.append('작업대: ref_marker·box_jig·ng_tray 가 모두 null')
 
 
+# =====================================================================
+# 고정 웹캠 (12-02 추가): WEBCAM_CHECK 자세의 손가락 끝을 순정 URDF 로 계산한다
+# =====================================================================
+Matrix = List[List[float]]
+
+
+def _matmul(a: Matrix, b: Matrix) -> Matrix:
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def _apply(rotation: Matrix, vector: Sequence[float]) -> List[float]:
+    return [sum(rotation[i][k] * vector[k] for k in range(3)) for i in range(3)]
+
+
+def _rpy_matrix(roll: float, pitch: float, yaw: float) -> Matrix:
+    """URDF rpy (rad) → 회전 행렬 Rz(yaw)·Ry(pitch)·Rx(roll)."""
+    cr, sr = math.cos(roll), math.sin(roll)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    return [[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+            [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+            [-sp, cp * sr, cp * cr]]
+
+
+def _axis_matrix(axis: Sequence[float], angle: float) -> Matrix:
+    """축 axis(단위 벡터) 둘레로 angle(rad) 돌리는 회전 행렬 (로드리게스 공식)."""
+    x, y, z = axis
+    c, s, t = math.cos(angle), math.sin(angle), 1.0 - math.cos(angle)
+    return [[t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c]]
+
+
+def _compose(pose: Tuple[Matrix, List[float]], rotation: Matrix,
+             offset: Sequence[float]) -> Tuple[Matrix, List[float]]:
+    """pose(회전, 위치) 뒤에 (offset 만큼 옮기고 rotation 만큼 돌리기) 를 잇는다."""
+    base_rotation, base_position = pose
+    moved = _apply(base_rotation, offset)
+    return (_matmul(base_rotation, rotation),
+            [base_position[i] + moved[i] for i in range(3)])
+
+
+def _xyz_rpy(element: Optional[ET.Element]) -> Tuple[List[float], List[float]]:
+    if element is None:
+        return [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
+    xyz = [float(v) for v in element.get('xyz', '0 0 0').split()]
+    rpy = [float(v) for v in element.get('rpy', '0 0 0').split()]
+    return xyz, rpy
+
+
+def link_pose(robot: ET.Element, link: str,
+              joint_deg: Mapping[str, float]) -> Optional[Tuple[Matrix, List[float]]]:
+    """순정 URDF 관절 사슬로 base_link 에서 본 link 의 (회전 행렬, 위치 m) 를 구한다.
+
+    [인자] joint_deg: 관절 이름 → 각도 (도). 없는 관절은 0
+    [반환] 사슬이 base_link 에 닿지 않으면 None
+    """
+    by_child = {}
+    for joint in robot.findall('joint'):
+        child = joint.find('child')
+        if child is not None:
+            by_child[child.get('link')] = joint
+    chain = []
+    current = link
+    while current != 'base_link':
+        joint = by_child.get(current)
+        if joint is None:
+            return None
+        chain.append(joint)
+        current = joint.find('parent').get('link')
+    pose: Tuple[Matrix, List[float]] = (_rpy_matrix(0, 0, 0), [0.0, 0.0, 0.0])
+    for joint in reversed(chain):
+        xyz, rpy = _xyz_rpy(joint.find('origin'))
+        pose = _compose(pose, _rpy_matrix(*rpy), xyz)
+        if joint.get('type') in ('revolute', 'continuous'):
+            axis_element = joint.find('axis')
+            axis = [float(v) for v in (axis_element.get('xyz') if axis_element is not None
+                                       else '1 0 0').split()]
+            angle = math.radians(joint_deg.get(joint.get('name'), 0.0))
+            pose = _compose(pose, _axis_matrix(axis, angle), (0.0, 0.0, 0.0))
+    return pose
+
+
+def webcam_target(robot: ET.Element, cell: Mapping[str, Any]) -> Optional[List[float]]:
+    """WEBCAM_CHECK 자세에서 손가락 끝(TCP) 위치 [x, y, z] (m, base_link). 값이 없으면 None.
+
+    [순서] 순정 URDF 로 wrist3_link → cell.yaml flange (xyz_mm, rpy_deg) → tcp.xyz_mm
+    """
+    joints = _numbers((cell.get('poses_deg') or {}).get('WEBCAM_CHECK'), 6)
+    flange = cell.get('flange') or {}
+    flange_xyz = _numbers(flange.get('xyz_mm'), 3)
+    tcp_xyz = _numbers((cell.get('tcp') or {}).get('xyz_mm'), 3)
+    if joints is None or flange_xyz is None or tcp_xyz is None:
+        return None
+    wrist = link_pose(robot, flange.get('parent_link') or 'wrist3_link',
+                      dict(zip(ARM_JOINTS, joints, strict=True)))
+    if wrist is None:
+        return None
+    flange_rpy = _numbers(flange.get('rpy_deg'), 3) or (0.0, 0.0, 0.0)
+    face = _compose(wrist, _rpy_matrix(*(math.radians(v) for v in flange_rpy)),
+                    [v / 1000.0 for v in flange_xyz])
+    tip = _compose(face, _rpy_matrix(0, 0, 0), [v / 1000.0 for v in tcp_xyz])
+    return tip[1]
+
+
+def _add_webcam(build: _Builder, sources: Mapping[str, Any], skipped: List[str]) -> None:
+    """고정 웹캠 C922: WEBCAM_CHECK 손가락 끝에서 바깥쪽 WEBCAM_DISTANCE_M, 같은 높이.
+
+    몸통·렌즈·받침대와, 렌즈에서 손가락 끝까지 보는 방향을 가는 선으로 그린다.
+    [!] 위치는 참고용 어림이다 (웹캠 실측 위치는 설정 파일에 없음, 12-02 문강호 '위치 참고 용도').
+        WEBCAM_CHECK 를 다시 잡으면 웹캠도 따라 움직인다.
+    """
+    target = webcam_target(build.robot, sources['cell'])
+    if target is None:
+        skipped.append('웹캠: cell.yaml poses_deg.WEBCAM_CHECK·flange·tcp 가 없음')
+        return
+    reach = math.hypot(target[0], target[1])
+    if reach < 1e-6:
+        skipped.append('웹캠: WEBCAM_CHECK 손가락 끝이 로봇 바닥 중심 위라 방향을 정할 수 없음')
+        return
+    out_x, out_y = target[0] / reach, target[1] / reach
+    center = (target[0] + WEBCAM_DISTANCE_M * out_x, target[1] + WEBCAM_DISTANCE_M * out_y,
+              target[2])
+    yaw = math.atan2(-out_y, -out_x)   # 몸통 +x 가 손가락 끝을 본다
+    build.add('kitting_webcam_body', 'base_link', center, (0.0, 0.0, yaw), 'box',
+              WEBCAM_BODY_M, 'webcam')
+    lens_gap = WEBCAM_BODY_M[0] / 2
+    build.add('kitting_webcam_lens', 'base_link',
+              (center[0] - lens_gap * out_x, center[1] - lens_gap * out_y, center[2]),
+              (0.0, 0.0, 0.0), 'sphere', (0.009,), 'lens')
+    build.add('kitting_webcam_stand', 'base_link',
+              (center[0], center[1], center[2] - WEBCAM_BODY_M[2] / 2 - WEBCAM_STAND_M / 2),
+              (0.0, 0.0, 0.0), 'cylinder', (0.006, WEBCAM_STAND_M), 'webcam')
+    view = WEBCAM_DISTANCE_M - lens_gap
+    middle = WEBCAM_DISTANCE_M - lens_gap - view / 2
+    # 원기둥 축(z)을 눕혀(pitch 90°) 보는 방향(yaw)으로 돌린다
+    build.add('kitting_webcam_view', 'base_link',
+              (target[0] + middle * out_x, target[1] + middle * out_y, target[2]),
+              (0.0, math.pi / 2, yaw), 'cylinder', (0.0015, view), 'webcam_view')
+
+
 def build_kitting_urdf(stock_urdf: str, sources: Mapping[str, Any]) -> Tuple[str, List[str]]:
     """순정 URDF 에 손목 끝과 셀 물건을 붙인 URDF 문자열과 건너뛴 물건 목록을 돌려준다.
 
@@ -373,6 +527,7 @@ def build_kitting_urdf(stock_urdf: str, sources: Mapping[str, Any]) -> Tuple[str
     skipped: List[str] = []
     _add_hand(build, sources, skipped)
     _add_cell(build, sources, skipped)
+    _add_webcam(build, sources, skipped)
     made = ', '.join(build.names)
     robot.append(ET.Comment(f' cell_model.py 가 설정 yaml 에서 만든 링크: {made} '))
     if skipped:

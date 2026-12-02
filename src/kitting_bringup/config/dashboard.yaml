@@ -30,8 +30,17 @@ webcam_status_interval_s: 1.0
 # 토픽 이름은 vision.yaml color_topic·info_topic 과 같게 둔다 (11-26 realsense2_camera 4.59.2 실물 확인).
 realsense_color_topic: /camera/camera/color/image_raw
 realsense_info_topic: /camera/camera/color/camera_info
-# [검출 표시 켜기] 를 누르면 보여 줄 A 의 판정 그림 (vision.yaml publish_debug_image: true 일 때만 나온다)
+# A 의 판정 그림 (vision.yaml publish_debug_image: true 일 때만 나온다). 서비스 요청 하나에 한 장이라
+# 정지 화면처럼 보인다. 12-02 부터 화면 버튼은 이 토픽을 쓰지 않는다 (판정 그림은 [실시간 검출] 에
+# 2초 동안 나온다). /api/realsense-config 에는 그대로 실어 둔다
+#! [이력] 12-02 문강호 화면에서 [검출 표시 켜기] 버튼을 [실시간 검출] 로 바꿈
 realsense_debug_topic: /vision/debug_image
+# [실시간 검출] 을 누르면 보여 줄 A 의 실시간 검출 영상. 컬러 영상(보통 15 장/s)마다 색 블록 상자,
+# 상자 마커와 구멍 경계, 기준 마커 표시를 얹는다. 표시는 vision.yaml processing.live_view_hz
+# (보통 2 Hz) 로 새로 고쳐진다 (kitting_vision live_view.py). 서비스가 끝나면 그 판정 그림도
+# 2초 동안 이 토픽으로 나온다
+#! [이력] 12-02 문강호 키 추가 (리얼센스 칸 보기 버튼: 원본 / 실시간 검출)
+realsense_live_topic: /vision/live_image
 # 이 시간 넘게 camera_info 가 안 오면 끊김 (초). D11 3절: 2초
 realsense_timeout_s: 2.0
 realsense_jpeg_quality: 70

@@ -449,6 +449,8 @@ th { background: rgba(255,255,255,.3); white-space: nowrap; }
 .stream-mode-button { padding: 4px 10px; border: 1px solid #bdc9d6; border-radius: 6px; background: #f4f7fb; color: #26394f; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: background .15s, color .15s; }
 .stream-mode-button:hover { background: #fff; }
 .stream-mode-button[aria-pressed="true"] { border-color: #1f3550; background: #1f3550; color: #fff; }
+/* 리얼센스 칸 보기 버튼 (원본 / 실시간 검출, 12-02 문강호 추가) */
+.stream-mode-group { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* ---------------- 수동 운전 박스 (camera, 11-30 디자인만. 기능은 통신 연결 후) ---------------- */
 .md-panel { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 8px; padding: 10px 14px 12px; overflow: hidden; text-align: left; color: #1d2f44; }

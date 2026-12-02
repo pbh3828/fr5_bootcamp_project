@@ -67,3 +67,33 @@ def test_all_null_cell_still_builds():
     joints, _ = _joints(text)
     assert 'kitting_worktable_joint' not in joints
     assert any('작업대' in line for line in skipped)
+
+
+def test_webcam_follows_webcam_check():
+    """웹캠은 WEBCAM_CHECK 손가락 끝을 바라보고, 자세를 바꾸면 따라 움직인다. 없으면 건너뛴다.
+
+    [이력] 12-02 문강호 추가 (화면 모델에 고정 웹캠 C922)
+    """
+    from kitting_dashboard.cell_model import WEBCAM_DISTANCE_M, webcam_target
+
+    sources = load_model_sources([CONFIG])
+    cell = sources['cell']
+    stock = STOCK.read_text(encoding='utf-8')
+    # 순정 FR5 는 관절 0 이면 팔이 -x 로 누운 자세다 (손가락 끝 x 약 -0.82 m)
+    cell['poses_deg']['WEBCAM_CHECK'] = [0.0] * 6
+    lying = webcam_target(_joints(build_kitting_urdf(stock, sources)[0])[1], cell)
+    assert lying is not None and lying[0] < -0.7
+    cell['poses_deg']['WEBCAM_CHECK'] = [-158.902, -74.329, 85.019, -100.773, -89.306, 8.017]
+    text, skipped = build_kitting_urdf(stock, sources)
+    joints, robot = _joints(text)
+    target = webcam_target(robot, cell)
+    # 12-02 값의 손가락 끝 (WebApp 플랜지 527, 314, 388 mm - 손가락 155 mm). 5 mm 안
+    assert all(abs(a - b) < 0.005 for a, b in zip(target, (0.527, 0.315, 0.233), strict=True))
+    body = _xyz(joints['kitting_webcam_body_joint'])
+    assert math.isclose(math.dist(body[:2], target[:2]), WEBCAM_DISTANCE_M, abs_tol=1e-6)
+    assert math.isclose(body[2], target[2], abs_tol=1e-6)
+    assert not any('웹캠' in line for line in skipped)
+    cell['poses_deg']['WEBCAM_CHECK'] = None
+    text, skipped = build_kitting_urdf(stock, sources)
+    assert 'kitting_webcam_body_joint' not in _joints(text)[0]
+    assert any('웹캠' in line for line in skipped)
