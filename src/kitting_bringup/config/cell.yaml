@@ -317,9 +317,17 @@ poses_deg:
   # TODO: [실측 필요] WebApp(Tool 0)으로 잡는다. 상자는 대기 자리·지그의 테이프 두 변에 붙여 늘 같은
   #       자리·방향에 둔다 (교시 좌표는 상자가 그 자리에 있을 때만 맞다)
   #! [이력] 12-02 문강호 새 키 추가 (문서에 없는 칸, 시연용. D09 5.3·5.4 는 LocateBox 좌표 방식)
+  #! [이력] 12-02 문강호 BOX_ABOVE_PREMIUM·JIG_ABOVE null -> 계산값 (실물 확인 전, 교시로 바꿀 것)
+  #         BOX_ABOVE_PREMIUM: Tool 0 flange (-222.0, -446.0, 250 mm), rx 179.965, ry 0.277, rz -177.236 (SLOT 과 같은 손목 방향,
+  #           손가락이 base x 로 닫혀 긴 벽을 가로지름). 손잡이 xy 는 대기 자리 사진 추정이라 ±2 ~ 3 cm.
+  #         JIG_ABOVE: Tool 0 flange (-218.9, 484.0, 250 mm), rz 93.964 (대기 자리에서 손목 -88.8° = 상자 yaw -90 → -178.8).
+  #           box_jig(교시 점으로 맞춘 값) 기준이라 ±5 mm.
+  #         관절 값은 SLOT_VIEW 와 같은 FR5 DH 역기구학. 손끝(Tool 1) 높이 약 95 mm.
+  #         [!] 처음에는 저속으로 BOX_ABOVE_PREMIUM 에 보내 두 손가락이 손잡이 판을 사이에 두는지 보고,
+  #             어긋나면 WebApp 조그로 맞춘 뒤 그 관절 값·Tool 0 x, y 로 이 줄과 BOX_PICK_PREMIUM 을 바꾼다.
   BOX_ABOVE_BASIC: null
-  BOX_ABOVE_PREMIUM: null
-  JIG_ABOVE: null
+  BOX_ABOVE_PREMIUM: [51.686, -81.847, 116.312, -124.257, -89.814, -41.079]
+  JIG_ABOVE: [-76.737, -77.720, 111.214, -123.215, -89.990, -80.701]
 
 # ---------------- 고정 좌표 시연용 집기·놓기 점 (문서에 없는 칸, 임시) ----------------
 # 팀원 측정표(pick_and_place.xlsx) 값. [x, y, z] mm, base_link, Tool 0 / User 0.
@@ -366,9 +374,14 @@ taught_points_mm:
   #                   종류마다 따로 재면 JIG_PLACE_BASIC·JIG_PLACE_PREMIUM (BASIC 벽이 2 mm 높다)
   # 값은 [x, y, z] mm, base_link, Tool 0 / User 0 (위 HOLE_PLACE 와 같은 방식).
   #! [이력] 12-02 문강호 새 키 추가 (위 BOX_ABOVE_·JIG_ABOVE 와 짝)
+  #! [이력] 12-02 문강호 BOX_PICK_PREMIUM·JIG_PLACE null -> 계산값 (실물 확인 전, 교시로 바꿀 것)
+  #         BOX_PICK_PREMIUM: 대기 자리 PREMIUM 상자의 로봇 쪽(base +x) 긴 벽 가운데 손잡이. 손가락 끝 z -29 mm
+  #           (벽 윗면 -22 보다 7 mm 아래, 가이드 벽 윗면 -34 보다 5 mm 위) + 155 = 126.
+  #         JIG_PLACE: box_jig 에서 같은 손잡이 (box_jig + yaw -178.8 방향 상자 y 75 mm). 상자 바닥이 지그 면 위 약 1.5 mm.
+  #         위 BOX_ABOVE_PREMIUM·JIG_ABOVE 와 x, y 가 같다 (하강 124 mm, 80 mm).
   BOX_PICK_BASIC: null
-  BOX_PICK_PREMIUM: null
-  JIG_PLACE: null
+  BOX_PICK_PREMIUM: [-222.0, -446.0, 126.0]
+  JIG_PLACE: [-218.9, 484.0, 170.5]
 
 # ---------------- 보관 자리 S1~S9 (D12 3.1, 4.2, 5.5) ----------------
 # products.yaml 의 slot_id 와 같은 이름이다. 자리마다:
@@ -411,7 +424,15 @@ slots:
 #   floor_z_m    트레이 바닥 높이 (m, base_link z). 이 위 release_above_ng_mm 에서 놓는다
 # null 이면 Place(TARGET_NG_TRAY)는 208로 끝난다.
 # TODO(B): [실측 필요] 바닥 중심에 TCP 끝을 맞춰 읽는다 (D13 8.2의 4번)
-ng_tray: {center_xy_m: [null, null], floor_z_m: null}
+#! [이력] 12-02 문강호 null -> 사진 추정값. 트레이 대신 작업대의 캘리브레이션 판 자리에 떨어뜨린다.
+#         xy: 작업대 사진(자 눈금, 지그 테이프)으로 잡은 판 중심 (±2 ~ 3 cm).
+#             NG_TRAY_VIEW 카메라가 보는 점 (0.223, 0.389) 과 2.5 cm 차이.
+#         [!] floor_z_m 0.125 는 실제 판 윗면(약 -0.030)이 아니라 Tool 0 보정값이다 (-0.030 + 손가락 155 mm).
+#             robot.tool_num 이 0 이라 좌표 Place 는 플랜지를 목표점으로 보낸다. 실제 높이 -0.030 을 넣으면
+#             손가락 끝이 작업대를 약 12 cm 파고든다. tool_num 을 1 로 바꾸면 이 값도 -0.030 으로 되돌린다.
+#         실측: WebApp Tool 0 으로 손가락 끝이 판 위 3 cm 일 때 x, y, z (mm) 를 읽어
+#               center_xy_m = [x, y] / 1000, floor_z_m = z / 1000 - 0.030.
+ng_tray: {center_xy_m: [0.21, 0.41], floor_z_m: 0.125}
 
 # ---------------- 상자 대기 자리와 지그 (D09 9.1, 5.3, 5.4) ----------------
 # 로봇이 05 처음에 대기 자리의 빈 상자를 집어 지그에 놓는다 (11/24 확정). 키 이름은 제안이다.
@@ -426,9 +447,14 @@ ng_tray: {center_xy_m: [null, null], floor_z_m: null}
 #         작업대 쪽이라 대기 자리(보관 테이블, 로봇 앞)의 값이 아니다.
 #         TODO(B): [실측 필요] 두 상자를 대기 자리에 두고 BOX_STAGE_VIEW 에서 locate_box(종류별)로
 #                  상자 자세(m, 도)를 읽어 적는다. 로봇이 상자를 꺼내지 않는 시연이면 null 로 둔다.
+#! [이력] 12-02 문강호 null -> 사진 추정값 (보관 테이블 사진 2장: 9자리 블록과 자 눈금으로 평면을 맞춤, xy ±2 ~ 3 cm)
+#         xyz = 마커 중심. z = 보관 테이블 -0.074 + 바닥판 4 mm + 받침판 25 mm.
+#         yaw -90 = 두 상자 모두 상자 x(1x1 쪽)가 base -y 를 향함.
+#         [!] 상자 집기는 BOX_ABOVE·BOX_PICK 교시 값으로 가므로, 이 값은 locate_box 의 대기 자리/지그 판단과
+#             04 CheckReach 에만 쓰인다. BOX_STAGE_VIEW 에서 locate_box(종류별) box_pose 로 바꾼다.
 box_stage:
-  BASIC:   {xyz_m: [null, null, null], yaw_deg: null}
-  PREMIUM: {xyz_m: [null, null, null], yaw_deg: null}
+  BASIC:   {xyz_m: [-0.34, -0.63, -0.045], yaw_deg: -90.0}
+  PREMIUM: {xyz_m: [-0.30, -0.45, -0.045], yaw_deg: -90.0}
 # 작업대 지그: Place(TARGET_JIG)와 04 CheckReach의 상자 기준 자세
 #! [이력] 12-02 문강호 null -> 계산값 (교시 점에서 맞춘 추정값, 실물 확인 전)
 #         taught_points_mm HOLE_PLACE_2 ~ 8 (1x2·1x1 구멍, Tool 0)을 손가락 끝(Tool 1, 155 mm)으로 옮기고
