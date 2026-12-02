@@ -10,6 +10,14 @@
 - 고정 자세 Pick·Place: Pick(SOURCE_SLOT, slot_id) 와 Place(TARGET_HOLE, hole_index) 를 좌표(pose)를
   비워서 보내고 cell.yaml 에 SLOT_ABOVE_/SLOT_PICK_, HOLE_ABOVE_/HOLE_PLACE_ 가 있으면, 교시한 위 자세로
   MoveJ 한 뒤 수직 MoveL 로 집고 놓는다 (카메라 없이 시연용). 좌표를 주면 위의 좌표 방식으로 간다.
+- 상자 꺼내기·지그에 놓기 (12-02 문강호 추가): Pick(SOURCE_BOX) 는 cell.yaml BOX_ABOVE_<상자 종류>·
+  BOX_PICK_<상자 종류>, Place(TARGET_JIG) 는 JIG_ABOVE·JIG_PLACE(종류 전용 _<종류> 가 있으면 그쪽)로
+  블록 고정 자세와 같은 순서로 움직인다. top_pose(LocateBox 상자 자세)는 쓰지 않는다.
+  상자는 느린 구간(heights.box_slow_zone_mm)을 쓰고, 간격은 상자 벽 두께로 판정한다
+  (motions.box_grip_state).
+  지그로 갈 때는 TRANSIT 자세가 있으면 거쳐 간다 (블록이 보관 자리 → 상자로 갈 때와 같은 길).
+  [설계서와의 차이] D09 5.3·5.4 는 LocateBox 상자 자세로 잡을 곳을 계산한다. 시연은 교시 좌표로 한다
+                    (팀 합의).
 
 설정은 kitting_bringup/config의 cell.yaml과 gripper.yaml에서 읽는다.
 실행 중에는 별도의 `state_bridge` 노드를 같이 실행하지 않는다.
@@ -42,7 +50,12 @@ from .motions import (
     PickPlaceConfigError,
     SafetyError,
     TaughtPoint,
+    box_grip_state,
+    box_slow_zone_mm,
+    box_taught_names,
     hole_taught_names,
+    interpolate_width_mm,
+    jig_taught_candidates,
     load_pick_place_config,
     load_taught_points,
     pick_result_code,
@@ -156,6 +169,19 @@ def _optional_number(config: Dict[str, Any], key: str, where: str) -> Optional[f
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(f"{where}.{key}: 숫자 또는 null이 필요함")
+    return float(value)
+
+
+def _box_wall_thickness_mm(boxes_config: Optional[Dict[str, Any]]) -> Optional[float]:
+    """boxes.yaml structure.grip.wall_thickness_mm (상자 긴 벽 두께, mm).
+
+    없거나 null 이면 None 이다. [이력] 12-02 문강호 추가 (상자 벽 간격 판정에 쓴다)
+    """
+    structure = (boxes_config or {}).get("structure") if isinstance(boxes_config, dict) else None
+    grip = structure.get("grip") if isinstance(structure, dict) else None
+    value = grip.get("wall_thickness_mm") if isinstance(grip, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0.0:
+        return None
     return float(value)
 
 
@@ -485,6 +511,19 @@ class MotionNode(Node):
             raise ConfigError("gripper.yaml: release_partial_percent 는 0~100 이어야 함")
         self._release_partial_pct: Optional[int] = (
             None if release_partial is None else int(round(release_partial)))
+        # ---- 상자 꺼내기·지그에 놓기 (12-02 추가) ----
+        # 빈손으로 끝까지 닫았을 때 간격 (mm). 상자 벽 간격 판정의 빈손 기준에 쓴다
+        # (motions.box_grip_state)
+        self._closed_width_mm = interpolate_width_mm(gripper_calibration, close_percent)
+        # 벽 두께와 이만큼까지 다르면 상자를 잡은 것으로 본다 (gripper.yaml width_tolerance_mm 를
+        # 같이 쓴다)
+        self._box_width_tolerance_mm = width_tolerance_mm
+        # Goal 의 expected_width_mm 가 0 일 때 쓰는 벽 두께 (boxes.yaml
+        # structure.grip.wall_thickness_mm, mm)
+        self._box_wall_mm = _box_wall_thickness_mm(self._boxes_config)
+        # 바로 전 Pick(SOURCE_BOX) 로 든 상자 종류. Place(TARGET_JIG) 가 JIG_*_<종류> 를 찾을 때
+        # 쓴다. Place.action Goal 에 상자 종류가 없어서다. 지그에 놓으면 None 으로 지운다
+        self._held_box_type: Optional[str] = None
 
         self._safety_lock = threading.Lock()
         self._goal_lock = threading.Lock()
@@ -1107,10 +1146,26 @@ class MotionNode(Node):
             self.get_logger().info(
                 f"고정 자세 Pick 가능 자리: {', '.join(slots) or '없음'} / "
                 f"Place 가능 hole_index: {', '.join(str(h) for h in holes) or '없음'}")
+        # 상자 꺼내기·지그에 놓기 (12-02 추가): 교시가 끝난 짝만 알린다.
+        # 짝이 없으면 상자 Pick·Place 는 208 로 끝난다
+        boxes = sorted(
+            name[len("BOX_PICK_"):] for name in self._taught_points if name.startswith("BOX_PICK_")
+            and self._taught_pair("BOX_ABOVE_" + name[len("BOX_PICK_"):], name))
+        jigs = sorted(
+            name for name in self._taught_points if name.startswith("JIG_PLACE")
+            and self._taught_pair("JIG_ABOVE" + name[len("JIG_PLACE"):], name))
+        self.get_logger().info(
+            "고정 자세 상자 꺼내기 가능 종류: "
+            f"{', '.join(boxes) or '없음 (BOX_ABOVE_·BOX_PICK_ 교시 전)'} / "
+            f"지그 놓기: {', '.join(jigs) or '없음 (JIG_ABOVE·JIG_PLACE 교시 전)'}")
 
     def _taught_vertical(self, above_name: str, point_name: str,
-                         stage_down: str, stage_up: str):
-        """위 자세에 도착한 뒤 부른다. 지금 TCP 에서 목표 점까지 수직 하강·상승 목록을 만든다."""
+                         stage_down: str, stage_up: str, slow_zone_mm: Optional[float] = None):
+        """위 자세에 도착한 뒤 부른다. 지금 TCP 에서 목표 점까지 수직 하강·상승 목록을 만든다.
+
+        [인자] slow_zone_mm: 목표 위 느린 구간 (mm). None 이면 heights.slow_zone_mm.
+               상자는 box_slow_zone_mm 를 넘긴다 (12-02 추가)
+        """
         require_taught_speeds(self._pick_place_config)
         point = self._taught_points[point_name]
         if self.motion.dry_run:
@@ -1121,9 +1176,10 @@ class MotionNode(Node):
         else:
             above = self.motion.current_tcp()
         cfg = self._pick_place_config
+        slow = cfg.slow_zone_m * 1000.0 if slow_zone_mm is None else float(slow_zone_mm)
         return plan_vertical(
             above, point,
-            slow_zone_mm=cfg.slow_zone_m * 1000.0, v_fast=cfg.v_fast, v_slow=cfg.v_slow,
+            slow_zone_mm=slow, v_fast=cfg.v_fast, v_slow=cfg.v_slow,
             stage_down=stage_down, stage_up=stage_up, check_xy=not self.motion.dry_run)
 
     def _move_to_above(self, goal_handle, feedback, stage: str, above_name: str, label: str) -> None:
@@ -1219,6 +1275,173 @@ class MotionNode(Node):
         self.get_logger().info("Place 끝(고정 자세): code=0")
         return result
 
+    # ---------------- 상자 꺼내기·지그에 놓기 (고정 자세, 12-02 추가) ----------------
+    def _box_wall_for(self, expected_width_mm: float) -> Optional[float]:
+        """간격 판정에 쓸 벽 두께 (mm).
+
+        Goal 의 expected_width_mm 가 0보다 크면 그 값, 아니면 boxes.yaml 값 (없으면 None).
+        """
+        value = float(expected_width_mm)
+        return value if value > 0.0 else self._box_wall_mm
+
+    def _read_box_grip(self, msg, wall_mm: Optional[float]) -> None:
+        """그리퍼 간격을 읽어 상자 벽 기준으로 판정하고 결과 메시지와 /robot/status 에 넣는다.
+
+        [!] gripper.read_state() 의 판정은 블록(25 mm) 기준이라 상자 손잡이(8 mm)를 맞게 가리지
+            못한다. 간격 값만 쓰고 판정은 motions.box_grip_state 로 다시 한다.
+        """
+        reading = self.gripper.read_state()
+        state = box_grip_state(reading.width_mm, reading.verified, wall_mm,
+                               self._closed_width_mm, self._box_width_tolerance_mm)
+        msg.width_mm = reading.width_mm
+        msg.state = state
+        msg.verified = reading.verified
+        self.state_bridge.set_grip(reading.width_mm, state, reading.verified)
+
+    def _execute_taught_box_pick(self, goal_handle, result) -> Pick.Result:
+        """상자 꺼내기 (고정 자세).
+
+        BOX_ABOVE_<종류> MoveJ → 수직 하강 → 닫기 → 천천히 상승 → 간격 확인.
+
+        [호출] _execute_pick (source_type == SOURCE_BOX). 예외는 _execute_pick 이 결과 코드로
+               바꾼다.
+        [순서] 1) 상자 종류(goal.item_code)로 이름을 만든다. 교시 짝이 없으면 움직이지 않고 208
+               2) 그리퍼를 연다 → 위 자세로 MoveJ (stage approach)
+               3) 벽을 잡는 점까지 수직 하강 (stage descend). 느린 구간은 box_slow_zone_mm
+               4) 닫기 (stage close) → 위 자세 높이로 수직 상승 (stage lift, 벽이 다 빠질 때까지
+                  느리게)
+               5) 간격을 상자 벽 기준으로 판정 → 0 / 103 / 104 (C 가 103·104 를 204 K3 로 바꾼다)
+        [주의] 상자는 대기 자리 테이프 두 변에 붙여 늘 같은 자리·방향에 있어야 한다 (교시 좌표
+               전제).
+        """
+        goal = goal_handle.request
+        label = "Pick(상자)"
+        box_type = str(goal.item_code).strip().upper()
+        above_name, point_name = box_taught_names(box_type)
+        if not self._taught_pair(above_name, point_name):
+            raise PickPlaceConfigError(
+                f"상자 꺼내기 교시 좌표가 없습니다: cell.yaml poses_deg.{above_name} 와 "
+                f"taught_points_mm.{point_name} 를 채워야 합니다")
+        wall_mm = self._box_wall_for(goal.expected_width_mm)
+        self.get_logger().info(
+            f"{label} 시작(고정 자세): {box_type} {above_name} → {point_name} "
+            f"{self._taught_points[point_name]} mm, "
+            f"벽 두께 {wall_mm if wall_mm is not None else '-'} mm")
+        feedback = Pick.Feedback()
+        slow_zone = box_slow_zone_mm(self._pick_place_config)
+
+        self._ensure_gripper_active()
+        self.gripper.open()
+        self._move_to_above(goal_handle, feedback, "approach", above_name, label)
+        down, up = self._taught_vertical(above_name, point_name, "descend", "lift", slow_zone)
+        self._run_stage(goal_handle, feedback, "descend", down, label)
+
+        feedback.stage = "close"
+        goal_handle.publish_feedback(feedback)
+        if self._stop_requested(goal_handle):
+            raise MotionInterrupted(f"{label} close 전 정지 요청")
+        self.gripper.close()
+        # 닫은 뒤부터는 상자를 들고 있다고 본다. 빈손(103)으로 판정되면 아래에서 지운다
+        self._held_box_type = box_type
+
+        self._run_stage(goal_handle, feedback, "lift", up, label)
+        self._read_box_grip(result.grip, wall_mm)  # 검사 지점 ① 들어 올린 직후 위
+
+        result.code = pick_result_code(result.grip.state, result.grip.verified)
+        if result.code == ResultCode.EMPTY_GRASP:
+            self._held_box_type = None
+        if result.code == ResultCode.OK:
+            goal_handle.succeed()
+        else:
+            goal_handle.abort()
+        self.get_logger().info(
+            f"{label} 끝(고정 자세): code={result.code}, 간격 {result.grip.width_mm:.1f} mm, "
+            f"state={result.grip.state}, verified={result.grip.verified}")
+        return result
+
+    def _jig_pair(self) -> Tuple[str, str]:
+        """지그의 (위 자세, 놓는 점) 이름.
+
+        종류 전용 → 공용 순서로 교시된 짝을 찾는다. 없으면 PickPlaceConfigError (208).
+        """
+        candidates = jig_taught_candidates(self._held_box_type)
+        for above_name, point_name in candidates:
+            if self._taught_pair(above_name, point_name):
+                return above_name, point_name
+        names = " 또는 ".join(f"{above}·{point}" for above, point in candidates)
+        raise PickPlaceConfigError(
+            "지그 놓기 교시 좌표가 없습니다: "
+            f"cell.yaml poses_deg·taught_points_mm 에 {names} 를 채워야 합니다")
+
+    def _execute_taught_box_place(self, goal_handle, result) -> Place.Result:
+        """지그에 놓기 (고정 자세).
+
+        (TRANSIT) → JIG_ABOVE MoveJ → 간격 확인 → 천천히 하강 → 열기 → 상승.
+
+        [호출] _execute_place (target_type == TARGET_JIG). 예외는 _execute_place 가 결과 코드로
+               바꾼다.
+        [순서] 1) 지그 짝 이름을 찾는다 (바로 전 Pick 의 상자 종류 전용 → 공용). 없으면 움직이지
+                  않고 208
+               2) cell.yaml 에 TRANSIT 이 있으면 먼저 MoveJ (보관 쪽 → 작업대, 블록과 같은 길),
+                  그 뒤 지그 위 자세로 MoveJ (stage transit)
+               3) 검사 지점 ③: 간격이 빈손이면 내려가지 않고 203 (stage above_target)
+               4) 놓는 점까지 수직 하강 (stage descend, 느린 구간 box_slow_zone_mm)
+               5) 그리퍼 열기 (stage release). release_partial_percent 가 있으면 조금만 열고
+                  위 자세 높이로 올라온 뒤 다 연다 (블록 고정 자세 Place 와 같다)
+        """
+        goal = goal_handle.request
+        label = "Place(지그)"
+        above_name, point_name = self._jig_pair()
+        wall_mm = self._box_wall_for(goal.expected_width_mm)
+        self.get_logger().info(
+            f"{label} 시작(고정 자세): 상자 {self._held_box_type or '-'} "
+            f"{above_name} → {point_name} {self._taught_points[point_name]} mm")
+        feedback = Place.Feedback()
+        slow_zone = box_slow_zone_mm(self._pick_place_config)
+
+        if "TRANSIT" in self.motion.configured_pose_names:
+            self._move_to_above(goal_handle, feedback, "transit", "TRANSIT", label)
+        self._move_to_above(goal_handle, feedback, "transit", above_name, label)
+
+        # 검사 지점 ③ 지그 위: 상자를 놓쳤으면 내려가지 않는다 (D09 5.4, 203)
+        feedback.stage = "above_target"
+        goal_handle.publish_feedback(feedback)
+        self._read_box_grip(result.grip_above_target, wall_mm)
+        if result.grip_above_target.verified and result.grip_above_target.state == EMPTY:
+            self.get_logger().error(
+                f"{label}: 지그 위에서 그리퍼가 비어 있음 → 203 DROPPED_UNKNOWN")
+            self._held_box_type = None
+            goal_handle.abort()
+            result.code = ResultCode.DROPPED_UNKNOWN
+            return result
+
+        down, up = self._taught_vertical(above_name, point_name, "descend", "retreat", slow_zone)
+        self._run_stage(goal_handle, feedback, "descend", down, label)
+
+        feedback.stage = "release"
+        goal_handle.publish_feedback(feedback)
+        if self._stop_requested(goal_handle):
+            raise MotionInterrupted(f"{label} release 전 정지 요청")
+        self._ensure_gripper_active()
+        partial = self._release_partial_pct
+        if partial is not None:
+            self.get_logger().info(f"{label}[release] 그리퍼 {partial}% 로 조금 열기")
+            self.gripper.move_percent(partial)
+        else:
+            self.gripper.open()
+        self._held_box_type = None  # 연 뒤에는 상자가 지그 위에 있다
+
+        self._run_stage(goal_handle, feedback, "retreat", up, label)
+        if partial is not None:
+            if self._stop_requested(goal_handle):
+                raise MotionInterrupted(f"{label} 완전 열기 전 정지 요청")
+            self.get_logger().info(f"{label}[retreat] 위 자세에서 그리퍼 완전히 열기")
+            self.gripper.open()
+        goal_handle.succeed()
+        result.code = ResultCode.OK
+        self.get_logger().info(f"{label} 끝(고정 자세): code=0")
+        return result
+
     @staticmethod
     def _is_zero_position(position) -> bool:
         return position.x == 0.0 and position.y == 0.0 and position.z == 0.0
@@ -1241,6 +1464,11 @@ class MotionNode(Node):
                 goal_handle.abort()
                 result.code = precheck
                 return result
+
+            # 상자 꺼내기는 늘 고정 자세(BOX_ABOVE_·BOX_PICK_)로 간다. top_pose 는 쓰지 않는다
+            # (12-02 추가)
+            if int(goal.source_type) == Pick.Goal.SOURCE_BOX:
+                return self._execute_taught_box_pick(goal_handle, result)
 
             # top_pose 를 비워 보내면 고정 자세로 간다. 카메라가 top_pose 를 주면 아래 좌표 방식 그대로다.
             if (int(goal.source_type) == Pick.Goal.SOURCE_SLOT and str(goal.slot_id).strip()
@@ -1318,6 +1546,10 @@ class MotionNode(Node):
                 goal_handle.abort()
                 result.code = precheck
                 return result
+
+            # 지그에 놓기는 늘 고정 자세(JIG_ABOVE·JIG_PLACE)로 간다 (12-02 추가)
+            if int(goal.target_type) == Place.Goal.TARGET_JIG:
+                return self._execute_taught_box_place(goal_handle, result)
 
             # target_pose 를 비워 보내면 고정 자세로 간다. 좌표를 주면 아래 좌표 방식 그대로다.
             if (int(goal.target_type) == Place.Goal.TARGET_HOLE and int(goal.hole_index) >= 0
