@@ -52,6 +52,75 @@ IkFunction = Callable[
     [Sequence[float], Sequence[float], Sequence[float]], IkResult
 ]
 
+#추가
+class CollisionScene:
+    """cell.yaml의 충돌 상자를 MoveIt 계획 장면에 넣는다.
+
+    ``/apply_planning_scene`` 서비스(move_group 제공)를 사용한다. 장면에 들어간
+    물체는 ``MoveItIK``의 ``avoid_collisions=True`` IK 검사에 반영된다.
+    """
+
+    def __init__(self, node, *, service_timeout_s=2.0, callback_group=None):
+        from moveit_msgs.srv import ApplyPlanningScene
+
+        self._node = node
+        self._service_timeout_s = float(service_timeout_s)
+        self._client = node.create_client(
+            ApplyPlanningScene,
+            "/apply_planning_scene",
+            callback_group=callback_group,
+        )
+
+    def ready(self, wait_s=0.0):
+        return self._client.wait_for_service(timeout_sec=float(wait_s))
+
+    def add_box(self, name, size_m, xyz_m, yaw_rad=0.0, frame_id="base_link"):
+        """상자 하나를 장면에 넣고 (성공 여부, 사유)를 반환한다."""
+        from geometry_msgs.msg import Pose
+        from moveit_msgs.msg import CollisionObject, PlanningScene
+        from moveit_msgs.srv import ApplyPlanningScene
+        from shape_msgs.msg import SolidPrimitive
+
+        obj = CollisionObject()
+        obj.header.frame_id = frame_id
+        obj.id = name
+        obj.operation = CollisionObject.ADD
+
+        box = SolidPrimitive()
+        box.type = SolidPrimitive.BOX
+        box.dimensions = [float(v) for v in size_m]
+        obj.primitives.append(box)
+
+        pose = Pose()
+        pose.position.x = float(xyz_m[0])
+        pose.position.y = float(xyz_m[1])
+        pose.position.z = float(xyz_m[2])
+        pose.orientation.z = math.sin(float(yaw_rad) / 2.0)
+        pose.orientation.w = math.cos(float(yaw_rad) / 2.0)
+        obj.primitive_poses.append(pose)
+
+        scene = PlanningScene()
+        scene.is_diff = True
+        scene.world.collision_objects.append(obj)
+
+        request = ApplyPlanningScene.Request()
+        request.scene = scene
+
+        future = self._client.call_async(request)
+        started = time.monotonic()
+        while not future.done():
+            if time.monotonic() - started > self._service_timeout_s:
+                future.cancel()
+                return False, "timeout"
+            time.sleep(0.005)
+
+        response = future.result()
+        if response is None:
+            return False, "no_result"
+        if not response.success:
+            return False, "apply_failed"
+        return True, ""
+    
 
 def tcp_quaternion_for_yaw(yaw_rad: float) -> Quaternion:
     """TCP z축이 아래를 향하도록 한 뒤 base z축 기준 yaw를 적용한다."""

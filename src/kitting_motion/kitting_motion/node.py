@@ -43,6 +43,7 @@ from .reach import (
     NO_CONFIG,
     NO_MOVEIT,
     NO_STATE,
+    CollisionScene,
     MoveItIK,
     ReachConfig,
     check_targets,
@@ -396,6 +397,44 @@ def _parse_motion_configuration(cell_config: Dict[str, Any]) -> MotionConfigurat
     )
 
 
+def _parse_collision_objects(cell_config: Dict[str, Any]) -> list:
+    # cell.yaml collision_objects 중 실측이 끝난(null 없는) 상자만 골라 반환한다.
+    raw = cell_config.get("collision_objects")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ConfigError("cell.yaml: collision_objects는 목록이어야 함")
+
+    objects = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict) or not item.get("name"):
+            raise ConfigError(
+                f"cell.yaml: collision_objects[{index}]에 name이 필요함"
+            )
+        size = item.get("size_m")
+        xyz = item.get("xyz_m")
+        if (
+            size is None
+            or xyz is None
+            or any(value is None for value in list(size) + list(xyz))
+        ):
+            continue  # 실측 전(null)은 장면에 넣지 않는다
+        if len(size) != 3 or len(xyz) != 3:
+            raise ConfigError(
+                f"cell.yaml: collision_objects[{index}] 크기·위치는 3개여야 함"
+            )
+        objects.append(
+            {
+                "name": str(item["name"]),
+                "size_m": [float(value) for value in size],
+                "xyz_m": [float(value) for value in xyz],
+                "yaw_deg": float(item.get("yaw_deg") or 0.0),
+                "attach": item.get("attach"),
+            }
+        )
+    return objects
+
+
 class MotionNode(Node):
     """로봇 상태와 명령을 한곳에서 관리하는 실물 모션 노드."""
 
@@ -501,6 +540,19 @@ class MotionNode(Node):
                     "CheckReach 비활성: MoveIt 메시지 패키지를 "
                     f"불러올 수 없음: {exc}"
                 )
+
+        # 충돌 물체 등록 준비. 실제 등록은 executor가 돈 뒤 타이머에서 한 번만 한다.
+        self.collision_scene = CollisionScene(
+            self,
+            service_timeout_s=2.0,
+            callback_group=self._reach_group,
+        )
+        self.collision_objects = _parse_collision_objects(self._cell_config)
+        self._scene_timer = self.create_timer(
+            2.0,
+            self._load_collision_objects,
+            callback_group=self._reach_group,
+        )
 
         self.robot_io = RobotIO(
             self,
@@ -625,6 +677,37 @@ class MotionNode(Node):
         if not config_dir.is_dir():
             raise ConfigError(f"설정 폴더가 없음: {config_dir}")
         return config_dir
+
+    def _load_collision_objects(self) -> None:
+        # executor가 돈 뒤 한 번만 충돌 물체를 MoveIt 장면에 넣는다.
+        self._scene_timer.cancel()
+        if not self.collision_objects:
+            self.get_logger().warn("장면에 넣을 충돌 물체가 없음 (모두 null)")
+            return
+        if not self.collision_scene.ready(wait_s=1.0):
+            self.get_logger().warn(
+                "ApplyPlanningScene 서비스 없음: 장애물 회피 미적용"
+            )
+            return
+        for obj in self.collision_objects:
+            if obj["attach"] is not None:
+                self.get_logger().warn(
+                    f"{obj['name']}: attach 물체는 아직 미지원, 건너뜀"
+                )
+                continue
+            ok, reason = self.collision_scene.add_box(
+                name=obj["name"],
+                size_m=obj["size_m"],
+                xyz_m=obj["xyz_m"],
+                yaw_rad=math.radians(obj["yaw_deg"]),
+                frame_id=self._reach_config.base_frame,
+            )
+            if ok:
+                self.get_logger().info(f"장애물 추가: {obj['name']}")
+            else:
+                self.get_logger().warn(
+                    f"장애물 추가 실패: {obj['name']} ({reason})"
+                )
 
     def _gripper_motion_done(self) -> Optional[bool]:
         """마지막 FAIRINO 상태의 그리퍼 완료 값을 반환한다."""
