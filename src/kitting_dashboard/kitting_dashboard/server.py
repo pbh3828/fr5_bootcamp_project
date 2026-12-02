@@ -11,6 +11,9 @@
   GET  /api/robot-model.urdf  화면 모델: 순정 URDF + 그리퍼·카메라·셀 물건
                               (cell_model.py, 12-02 추가)
 [!] 대시보드는 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 B 에 시킨다.
+[!] 정적 파일(html, js, css)에는 Cache-Control: no-cache 를 붙인다 (FreshStaticFiles, 12-02 추가).
+    붙이지 않으면 브라우저가 예전 camera.html·js 를 몇 시간씩 재검사 없이 다시 써서, 파일을 바꾸고
+    대시보드를 다시 켜도 새 화면이 안 나온다 (12-02 문강호 확인: 새로 넣은 [실시간 검출] 버튼이 안 보임).
 """
 import argparse
 import asyncio
@@ -119,6 +122,24 @@ def same_origin(headers):
 
 
 FOREIGN_ORIGIN = dict(ok=False, code=None, message='다른 사이트에서 보낸 요청은 받지 않습니다.')
+
+
+class FreshStaticFiles(StaticFiles):
+    """정적 파일마다 Cache-Control: no-cache 를 붙이는 StaticFiles (12-02 추가).
+
+    [이유] 응답에 캐시 지시가 없으면 브라우저는 Last-Modified 로 '얼마 동안 그냥 써도 되는지'를
+           스스로 어림한다 (보통 파일 나이의 10 %). 며칠 묵은 파일이면 몇 시간 동안 서버에 묻지 않고
+           예전 파일을 쓴다.
+    [동작] no-cache 는 '저장은 하되 쓸 때마다 서버에 바뀌었는지 묻기'다. 안 바뀌었으면 서버가
+           304(본문 없음)로 답하므로 느려지지 않는다 (ETag, Last-Modified 는 StaticFiles 가 이미 붙임).
+    [호출] create_app 의 app.mount('/', ...)
+    """
+
+    async def get_response(self, path, scope):
+        """StaticFiles 가 만든 응답(200, 304, 404)에 Cache-Control 을 더한다."""
+        response = await super().get_response(path, scope)
+        response.headers.setdefault('Cache-Control', 'no-cache')
+        return response
 
 
 class OrderRequest(BaseModel):
@@ -267,7 +288,7 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     async def home():
         return RedirectResponse('/index.html')
 
-    app.mount('/', StaticFiles(directory=static, html=True), name='static')
+    app.mount('/', FreshStaticFiles(directory=static, html=True), name='static')
     return app
 
 

@@ -32,7 +32,13 @@ def test_static_health_and_websocket():
     store.set_ros_status('SUBSCRIBED')
     with TestClient(create_app(config, store, enable_ros=False)) as client:
         assert client.get('/').status_code == 200
-        assert client.get('/camera.html').status_code == 200
+        page = client.get('/camera.html')
+        assert page.status_code == 200
+        # 브라우저가 예전 화면 파일을 쓰지 않도록 매번 재검사시킨다 (12-02 FreshStaticFiles)
+        assert page.headers['cache-control'] == 'no-cache'
+        assert client.get('/js/realsense.js').headers['cache-control'] == 'no-cache'
+        again = client.get('/camera.html', headers={'If-None-Match': page.headers['etag']})
+        assert again.status_code == 304
         assert client.get('/api/health').json()['state'] == 'WAITING'
         viewer = client.get('/api/viewer-config').json()
         assert client.get(viewer['model_url']).status_code == 200
