@@ -52,11 +52,11 @@ state_period_s: 1.0
 # 모두 초기값이며 실측 뒤 조정한다 (제안, D07 9절 10번).
 # [실측 필요] M2~M3에서 동작별 걸린 시간을 재서 평균의 약 2배로 고친다 (V5, 담당 C)
 timeouts_s:
-  vision: 5      # 비전 서비스 한 번 (A의 목표는 1~3초, D08 2.3)
-  go_pose: 60    # GoPose 한 번
+  vision: 60      # 비전 서비스 한 번 (A의 목표는 1~3초, D08 2.3)
+  go_pose: 120    # GoPose 한 번
   pick: 120      # Pick 한 번
   place: 120      # Place 한 번
-  scan: 120      # 재고 스캔 전체
+  scan: 300     # 재고 스캔 전체
 
 # RobotStatus.connected 가 이 시간 넘게 false면 즉시 정지한다 (초). default: 1.0
 # 제안 (D06 8절 5번, D07 9절 6번 미정)
