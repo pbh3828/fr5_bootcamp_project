@@ -34,6 +34,11 @@ config.py (kitting_vision)
        예시에 있었지만 저장소 파일에 빠져 있어 다음 단계에서 더한다 (키 추가, 4명 알림).
     3) camera.exposure·gain·white_balance 는 읽지 않는다. launch 가 드라이버에 넘긴다
        (README 7.2.5).
+    4) 기대 품목과 본 블록은 item_code 가 아니라 '<크기>_<색>'(block_kind)으로 견준다.
+       같은 크기·색을 두 자리에 두면(12-02 S5 1x2_yellow_2, S6 1x2_yellow) item_code 가 달라도
+       같은 블록이기 때문이다. products.yaml 에 같은 item_code 가 두 번 나오면 시작하지 않는다
+       (C 노드와 같은 규칙).
+       [이력] 12-02 문강호 PREMIUM 9구멍 마일스톤 (S5 2x2_blue -> 1x2_yellow_2)
 [이름 풀이] 바깥 패키지가 정한 이름, 짧게 둔 이름과 기호 (한 줄에 하나)
   ArUco: 흑백 칸 무늬로 번호를 나타내는 정사각 인식 마커 (OpenCV aruco 모듈)
   CORNER_REFINE_*: 마커 모서리 위치를 픽셀보다 잘게 다듬는 방법 (cornerRefinementMethod 인자)
@@ -401,7 +406,7 @@ class BoxStructure:
 class ProductSpecification:
     """품목 하나 (products.yaml products)."""
 
-    #: <크기>_<색>. 예: 1x1_yellow
+    #: <크기>_<색>. 예: 1x1_yellow. 같은 크기·색을 두 자리에 둘 때만 뒤에 _2 (예: 1x2_yellow_2)
     item_code: str
     size: str
     color: str
@@ -409,6 +414,11 @@ class ProductSpecification:
     capacity: int
     #: 블록 높이 (m). 2x2 는 손잡이까지 50 mm (D08 4.4)
     stack_height_m: float
+
+    @property
+    def block_kind(self) -> str:
+        """비전이 보는 블록 이름 '<크기>_<색>'. 예: 1x2_yellow_2 → 1x2_yellow (12-02)."""
+        return f"{self.size}_{self.color}"
 
 
 @dataclass(frozen=True)
@@ -456,6 +466,22 @@ class VisionConfig:
             if product.slot_id == slot_id:
                 return product
         return None
+
+    def block_kind_of(self, item_code: str) -> str:
+        """품목 코드 → 비전이 보는 블록 이름 '<크기>_<색>'. products.yaml 에 없는 코드는 그대로.
+
+        [호출] stock.detect_block·stock_of_view 가 기대 품목과 본 블록을 견줄 때
+        [!] item_code 가 달라도 크기·색이 같으면 같은 블록이다 (S5 1x2_yellow_2 = 1x2_yellow, 12-02)
+        """
+        product = self.products.get(item_code)
+        return product.block_kind if product else item_code
+
+    def known_block_kinds(self) -> frozenset[str]:
+        """products.yaml 에 있는 블록 이름 '<크기>_<색>' 모음.
+
+        [호출] block_analyzer.find_blocks 가 본 블록에 이름을 붙일 때 (없는 조합이면 "")
+        """
+        return frozenset(product.block_kind for product in self.products.values())
 
     def box_by_marker(self, marker_id: int) -> BoxSpecification | None:
         """마커 번호로 상자 종류를 찾는다. 상자 마커가 아니면 None."""
@@ -997,6 +1023,9 @@ def parse_products(data: Mapping[str, Any], colors: Mapping[str, ColorRange]) ->
             raise VisionConfigError(f"{here}: size 는 {SIZES} 중 하나 (지금 {size})")
         if color not in colors:
             raise VisionConfigError(f"{here}: 색 {color} 가 {VISION_FILE} colors 에 없습니다")
+        if code in products:
+            # 사전이라 그냥 두면 뒤 줄이 앞 줄을 덮어 한 자리가 품목 없음이 된다 (12-02)
+            raise VisionConfigError(f"{here}: item_code 가 두 번 나옵니다 (품목 하나에 자리 하나)")
         products[code] = ProductSpecification(
             item_code=code,
             size=size,
