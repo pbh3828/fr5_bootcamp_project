@@ -8,6 +8,8 @@ test_stock.py (kitting_vision)
 [사용] cd src/kitting_vision && python3 -m pytest -q test/test_stock.py
 [근거] D08 4.1 ~ 4.4 (색, 윗면, 크기, 개수), D08 5.2 (판정 순서 101 → 301 → 101 → 201 → 102 → OK),
        D08 5.3 (재고, LEVEL_EMPTY·LEVEL_UNKNOWN, 자리 밖 블록), D02 7절 P1 ~ P4
+[이력] 12-02 문강호 보관대 전체 세기(stock.count_whole_shelf) 시험 추가. 같은 장면을 예전 방식
+       (자리 영역만)과 새 방식으로 각각 잰다. 자리 밖 블록은 보관대를 완전히 벗어난 곳으로 옮겼다
 [주의] 자리 위치·방향은 cell.yaml 실측 전이라 시험 값을 넣는다 (SLOTS_ONE_ROW 등).
        블록 색은 vision.yaml 색 범위의 한가운데로 만든다 (synth_scene.color_for). 그래서 색 범위를
        실측 값으로 바꿔도 이 시험은 그대로 맞아야 한다. 틀리면 두 색 범위가 너무 가깝다는 뜻이다.
@@ -35,7 +37,7 @@ import pytest
 from synth_scene import Scene, color_for
 
 from kitting_vision import codes, color_segmentation, debug_view, stock
-from kitting_vision.config import SlotSpecification
+from kitting_vision.config import GuideRules, SlotSpecification
 
 #: 블록 한 변 (m)
 UNIT_M = 0.025
@@ -204,22 +206,41 @@ def test_detect_slot_not_measured(vision_config):
 ROW_X = [0.30, 0.375, 0.45, 0.525, 0.60]
 
 
-@pytest.fixture(scope="module")
-def shelf(vision_config):
-    """보관 테이블 전체 장면 하나를 만들고 estimate_stock 결과를 돌려준다 (모듈에서 한 번).
+#: 시험 장면의 가이드 빼기 기준 (높이 25 mm, 여유 1 mm). vision.yaml 값과 상관없이 고정한다
+SCENE_GUIDES = GuideRules(height_m=0.025, inner_margin_m=0.001)
+#: 자리 밖 1x2 주황 블록 (x, y). 보관대 범위(y 0.13 까지)를 완전히 벗어난 곳 (12-02 옮김)
+STRAY_XY = (0.45, 0.145)
 
-    S1 노랑 1x1 3개(하나는 겹침), S2 보라 1x1 1개, S3 비어 있음, S4 빨강 2x2 2개 겹침,
-    S5 노랑 1x2 1개(품목 1x2_yellow_2, 12-02), S6 노랑 1x2 2개(15 mm 간격 → 손가락이 못 들어감),
-    S7 보라 1x2 2개 겹침, (12-02 전에는 S5 파랑 2x2 1개)
-    S8 주황 자리에 노랑 1x2(틀림), S9 초록 2x2 1개, 그리고 자리 밖에 주황 1x2 하나.
-    S1 ~ S3 에는 자리 가이드(높이 20 mm)를 세운다.
-    """
+
+def _shelf_slots(vision_config):
+    """자리 아홉 개 (S1 ~ S5 는 y 0, S6 ~ S9 는 y 0.07)."""
     slots = dict(vision_config.slots)
     for index, slot_id in enumerate(["S1", "S2", "S3", "S4", "S5"]):
         slots[slot_id] = SlotSpecification(slot_id, (ROW_X[index], 0.0), 0.0, 0.0, "-y")
     for index, slot_id in enumerate(["S6", "S7", "S8", "S9"]):
         slots[slot_id] = SlotSpecification(slot_id, (ROW_X[index], 0.07), 0.0, 0.0, "+y")
-    config = dataclasses.replace(vision_config, slots=slots)
+    return slots
+
+
+def _by_slot(config):
+    """예전 방식(자리 영역 안 블록만 그 자리에 셈)으로 바꾼 설정."""
+    return dataclasses.replace(
+        config, stock=dataclasses.replace(config.stock, count_whole_shelf=False)
+    )
+
+
+@pytest.fixture(scope="module")
+def shelf_scene(vision_config):
+    """보관 테이블 전체 장면 하나 (모듈에서 한 번). (영상 묶음, 색 라벨, 설정) 을 돌려준다.
+
+    S1 노랑 1x1 3개(하나는 겹침), S2 보라 1x1 1개, S3 비어 있음, S4 빨강 2x2 2개 겹침,
+    S5 노랑 1x2 1개(품목 1x2_yellow_2, 12-02), S6 노랑 1x2 2개(15 mm 간격 → 손가락이 못 들어감),
+    S7 보라 1x2 2개 겹침, (12-02 전에는 S5 파랑 2x2 1개)
+    S8 주황 자리에 노랑 1x2(틀림), S9 초록 2x2 1개, 그리고 보관대 밖에 주황 1x2 하나.
+    S1 ~ S3 에는 자리 가이드(높이 20 mm)를 세운다 (가이드 빼기 기준은 SCENE_GUIDES).
+    """
+    slots = _shelf_slots(vision_config)
+    config = dataclasses.replace(vision_config, slots=slots, guides=SCENE_GUIDES)
     colors_bgr = {color_name: color_for(config, color_name) for color_name in config.colors}
     scene = Scene((0.22, 0.68), (-0.09, 0.16), resolution=0.0004)
     guide_bgr = (200, 205, 210)
@@ -255,10 +276,38 @@ def shelf(vision_config):
     scene.add_block(x, yellow_bgr, 0.0, (UNIT_M, 2 * UNIT_M), 0.0, colors_bgr["yellow"])
     x, yellow_bgr = at("S9")
     scene.add_2x2(x, yellow_bgr, 0.0, 0.0, colors_bgr["green"])
-    scene.add_block(0.66, 0.13, 0.5, (UNIT_M, 2 * UNIT_M), 0.0, colors_bgr["orange"])  # 자리 밖
+    #! [이력] 12-02 문강호 자리 밖 블록을 (0.66, 0.13, yaw 0.5) 에서 STRAY_XY 로 옮김.
+    #         예전 자리는 보관대 범위 모서리라 보관대 전체 세기에서 안·밖이 애매했다
+    scene.add_block(*STRAY_XY, 0.0, (2 * UNIT_M, UNIT_M), 0.0, colors_bgr["orange"])  # 보관대 밖
     bundle = scene.render((0.45, 0.035, 0.50))
     labels = color_segmentation.label_image(bundle.color_bgr, config.colors)
-    return stock.estimate_stock(bundle, labels, config, [])
+    return bundle, labels, config
+
+
+@pytest.fixture(scope="module")
+def shelf(shelf_scene):
+    """보관대 전체 세기(기본, 12-02)로 잰 결과."""
+    return stock.estimate_stock(*shelf_scene, [])
+
+
+@pytest.fixture(scope="module")
+def shelf_by_slot(shelf_scene):
+    """예전 방식(stock.count_whole_shelf: false)으로 잰 결과."""
+    bundle, labels, config = shelf_scene
+    return stock.estimate_stock(bundle, labels, _by_slot(config), [])
+
+
+def _check_rows(result, slot_id, level, count, matches, detected):
+    """한 자리의 (단계, 개수, 품목 일치, 다른 품목) 을 견준다. 기울어진 블록은 없어야 한다."""
+    assert result.code == codes.OK
+    row = {slot.slot_id: slot for slot in result.slots}[slot_id]
+    assert (row.level, row.count, row.item_matches, row.detected_item) == (
+        level,
+        count,
+        matches,
+        detected,
+    ), row.detail
+    assert not row.tilted
 
 
 @pytest.mark.parametrize(
@@ -275,32 +324,203 @@ def shelf(vision_config):
         ("S9", codes.LEVEL_OK, 1, True, ""),
     ],
 )
+def test_shelf_slot_by_slot(shelf_by_slot, slot_id, level, count, matches, detected):
+    """예전 방식: 자리마다 개수·단계·품목 일치를 맞게 잰다 (가이드는 판정에서 빠진다).
+
+    S8 자리의 노랑 1x2 는 '다른 품목'(item_matches false)으로 알린다 (C 가 S8 을 UNKNOWN 으로 둠).
+    """
+    _check_rows(shelf_by_slot, slot_id, level, count, matches, detected)
+
+
+@pytest.mark.parametrize(
+    "slot_id, level, count, matches, detected",
+    [
+        ("S1", codes.LEVEL_OK, 3, True, ""),
+        ("S2", codes.LEVEL_OK, 1, True, ""),
+        ("S3", codes.LEVEL_EMPTY, 0, True, ""),
+        ("S4", codes.LEVEL_OK, 2, True, ""),
+        ("S5", codes.LEVEL_OK, 1, True, ""),
+        ("S6", codes.LEVEL_OK, 3, True, ""),
+        ("S7", codes.LEVEL_OK, 2, True, ""),
+        ("S8", codes.LEVEL_EMPTY, 0, True, ""),
+        ("S9", codes.LEVEL_OK, 1, True, ""),
+    ],
+)
 def test_shelf_slot(shelf, slot_id, level, count, matches, detected):
-    """자리마다 개수·단계·품목 일치를 맞게 잰다 (가이드는 판정에서 빠진다)."""
-    assert shelf.code == codes.OK
-    row = {slot.slot_id: slot for slot in shelf.slots}[slot_id]
-    assert (row.level, row.count, row.item_matches, row.detected_item) == (
-        level,
-        count,
-        matches,
-        detected,
-    ), row.detail
-    assert not row.tilted
+    """보관대 전체 세기: S8 자리의 노랑 1x2 는 같은 종류 자리 중 가까운 S6 에 센다 (12-02).
+
+    S5(1x2_yellow_2)와 S6(1x2_yellow)은 같은 노랑 1x2 다. S8 블록 (0.45, 0.07) 은
+    S6 (0.30, 0.07) 까지 0.15 m, S5 (0.60, 0.0) 까지 0.166 m 라 S6 에 센다.
+    S8 은 비었다(EMPTY)고 알리고 '다른 품목'으로 보내지 않는다 (detail 에만 적음).
+    """
+    _check_rows(shelf, slot_id, level, count, matches, detected)
+    if slot_id == "S8":
+        row = {slot.slot_id: slot for slot in shelf.slots}["S8"]
+        assert "다른 품목: 1x2_yellow" in row.detail
 
 
-def test_shelf_heights(shelf):
+@pytest.mark.parametrize("mode", ["shelf", "shelf_by_slot"])
+def test_shelf_heights(request, mode):
     """top_height 는 가장 높은 윗면 (m): S4 2x2 두 개 = 100 mm, S3 빈 자리 = 바닥 0."""
-    rows = {slot.slot_id: slot for slot in shelf.slots}
+    rows = {slot.slot_id: slot for slot in request.getfixturevalue(mode).slots}
     assert rows["S4"].top_height == pytest.approx(0.100, abs=0.002)
     assert rows["S7"].top_height == pytest.approx(0.050, abs=0.002)
     assert rows["S3"].top_height == pytest.approx(0.0, abs=0.002)
 
 
-def test_shelf_stray(shelf):
-    """자리 밖에 떨어진 블록 하나를 stray_blocks 로 알려 준다."""
-    assert len(shelf.strays) == 1
-    pose = shelf.strays[0]
-    assert (pose.x, pose.y, pose.z) == pytest.approx((0.66, 0.13, 0.025), abs=0.003)
+@pytest.mark.parametrize("mode", ["shelf", "shelf_by_slot"])
+def test_shelf_stray(request, mode):
+    """보관대 밖에 떨어진 블록 하나를 stray_blocks 로 알려 준다 (두 방식 모두)."""
+    strays = request.getfixturevalue(mode).strays
+    assert len(strays) == 1
+    pose = strays[0]
+    assert (pose.x, pose.y, pose.z) == pytest.approx((*STRAY_XY, 0.025), abs=0.003)
+
+
+# ---------------- 보관대 전체 세기 (12-02) ----------------
+@pytest.fixture(scope="module")
+def misplaced_scene(vision_config):
+    """블록이 제 자리를 벗어난 장면 (가이드 없음, 실물 보관대처럼 guides 높이 0).
+
+    - 노랑 1x1 (S1 품목) 이 S6 자리 영역 안에 있음      → S1 에 1개
+    - 보라 1x1 (S2 품목) 이 자리 영역 밖, 보관대 여유 안 → S2 에 1개
+      (가장자리 2.5 mm 가 S3 자리 영역에 걸친다 → S3 을 '윗면 못 찾음'으로 보지 않아야 함)
+    - 주황 1x1 (S3 품목) 이 S9 자리 한가운데에 있음      → S3 에 1개
+    - 빨강 1x1 (1x1 허용 색 아님) 이 S1 자리에 있음      → 세지 않고 자리 밖 블록으로 알림
+    - 파랑 2x2 (자리가 없는 종류) 가 S4 자리에 있음      → 세지 않고 자리 밖 블록으로 알림
+    - 주황 1x2 가 보관대 밖(STRAY_XY)에 있음             → 자리 밖 블록
+    """
+    slots = _shelf_slots(vision_config)
+    config = dataclasses.replace(
+        vision_config, slots=slots, guides=GuideRules(height_m=0.0, inner_margin_m=0.001)
+    )
+    colors_bgr = {color_name: color_for(config, color_name) for color_name in config.colors}
+    scene = Scene((0.22, 0.68), (-0.09, 0.16), resolution=0.0004)
+    one = (UNIT_M, UNIT_M)
+    scene.add_block(0.30, 0.095, 0.0, one, 0.0, colors_bgr["yellow"])  # S6 영역 (y 0.03 ~ 0.11)
+    scene.add_block(0.45, -0.05, 0.0, one, 0.0, colors_bgr["purple"])  # 보관대 여유 (y -0.06 ~)
+    scene.add_block(0.525, 0.07, 0.0, one, 0.0, colors_bgr["orange"])  # S9 한가운데
+    scene.add_block(0.30, 0.0, 0.0, one, 0.0, colors_bgr["red"])  # S1, 허용 색 아님
+    scene.add_2x2(0.525, 0.0, 0.0, 0.0, colors_bgr["blue"])  # S4, 자리 없는 종류
+    scene.add_block(*STRAY_XY, 0.0, (2 * UNIT_M, UNIT_M), 0.0, colors_bgr["orange"])  # 보관대 밖
+    bundle = scene.render((0.45, 0.035, 0.50))
+    labels = color_segmentation.label_image(bundle.color_bgr, config.colors)
+    return bundle, labels, config
+
+
+@pytest.fixture(scope="module")
+def misplaced(misplaced_scene):
+    """보관대 전체 세기로 잰 결과."""
+    return stock.estimate_stock(*misplaced_scene, [])
+
+
+@pytest.mark.parametrize(
+    "slot_id, level, count",
+    [
+        ("S1", codes.LEVEL_OK, 1),  # S6 영역의 노랑 1x1
+        ("S2", codes.LEVEL_OK, 1),  # 보관대 여유의 보라 1x1
+        ("S3", codes.LEVEL_OK, 1),  # S9 한가운데의 주황 1x1
+        ("S4", codes.LEVEL_EMPTY, 0),  # 파랑 2x2 는 세지 않음
+        ("S6", codes.LEVEL_EMPTY, 0),
+        ("S9", codes.LEVEL_EMPTY, 0),
+    ],
+)
+def test_misplaced_counted_for_own_item(misplaced, slot_id, level, count):
+    """허용 색 블록은 보관대 어디에 있든 그 품목 자리에 센다 (12-02 문강호 요청)."""
+    _check_rows(misplaced, slot_id, level, count, True, "")
+
+
+def test_misplaced_offset_reported(misplaced):
+    """제 자리를 벗어난 만큼 offset_mm 으로 알린다 (C 가 경고. 시연 집기는 고정 좌표라서)."""
+    rows = {slot.slot_id: slot for slot in misplaced.slots}
+    # S3 (0.45, 0) 영역 끝 x 0.49 에서 S9 한가운데 주황 1x1 의 먼 모서리 x 0.5375 까지 47.5 mm
+    assert rows["S3"].offset_mm == pytest.approx(47.5, abs=3.0)
+    # S2 (0.375, 0) 영역 끝 x 0.415 에서 보라 1x1 의 먼 모서리 x 0.4625 까지 47.5 mm
+    assert rows["S2"].offset_mm == pytest.approx(47.5, abs=3.0)
+
+
+def test_misplaced_strays(misplaced):
+    """허용 색이 아닌 블록·자리가 없는 종류·보관대 밖 블록을 자리 밖 블록으로 알린다."""
+    expected = [(0.30, 0.0), (0.525, 0.0), STRAY_XY]  # 빨강 1x1, 파랑 2x2, 보관대 밖 주황 1x2
+    assert len(misplaced.strays) == len(expected)
+    for x, y in expected:
+        assert any(math.hypot(pose.x - x, pose.y - y) < 0.005 for pose in misplaced.strays), (x, y)
+    assert "1x1_red" in misplaced.detail and "2x2_blue" in misplaced.detail
+
+
+def test_misplaced_by_slot(misplaced_scene):
+    """같은 장면을 예전 방식으로 재면: 제 자리 밖 블록은 안 세고, 자리 안이면 색을 안 가린다."""
+    bundle, labels, config = misplaced_scene
+    result = stock.estimate_stock(bundle, labels, _by_slot(config), [])
+    rows = {slot.slot_id: slot for slot in result.slots}
+    assert rows["S3"].count == 0  # S9 에 있는 주황 1x1 을 세지 않음
+    assert rows["S3"].level == codes.LEVEL_UNKNOWN  # 보라 1x1 가장자리만 걸침 → 윗면 못 찾음
+    assert (rows["S9"].item_matches, rows["S9"].detected_item) == (False, "1x1_orange")
+    # S6 영역의 노랑 1x1 은 세지 않고, S1 자리의 빨강 1x1(허용 색 아님)을 1개로 센다
+    assert rows["S1"].count == 1 and "1x1_red" in rows["S1"].detail
+
+
+def _shelf_only(vision_config, build):
+    """build(scene, 색 BGR 사전) 로 만든 장면을 보관대 전체 세기(가이드 없음)로 잰다."""
+    config = dataclasses.replace(
+        vision_config,
+        slots=_shelf_slots(vision_config),
+        guides=GuideRules(height_m=0.0, inner_margin_m=0.001),
+    )
+    colors_bgr = {color_name: color_for(config, color_name) for color_name in config.colors}
+    scene = Scene((0.22, 0.68), (-0.09, 0.16), resolution=0.0004)
+    build(scene, colors_bgr)
+    bundle = scene.render((0.45, 0.035, 0.50))
+    labels = color_segmentation.label_image(bundle.color_bgr, config.colors)
+    result = stock.estimate_stock(bundle, labels, config, [])
+    return {slot.slot_id: slot for slot in result.slots}, result
+
+
+def test_2x2_base_not_counted_apart(vision_config):
+    """2x2 바탕(1층)은 따로 세지 않는다: 붙은 2x2 두 개 = 2, 1x1 자리로 간 2x2 = 1 (12-02).
+
+    붙은 두 바탕은 100 × 50 한 덩어리로 보이지만 손잡이 블록 바로 아래라 빠진다.
+    """
+
+    def build(scene, colors_bgr):
+        scene.add_2x2(0.50, 0.0, 0.0, 0.0, colors_bgr["red"])  # S4 (0.525, 0) 에 붙은 두 개
+        scene.add_2x2(0.55, 0.0, 0.0, 0.0, colors_bgr["red"])
+        scene.add_2x2(0.30, 0.07, 0.4, 0.0, colors_bgr["green"])  # S6 자리(1x2)로 간 초록 2x2
+
+    rows, result = _shelf_only(vision_config, build)
+    assert (rows["S4"].level, rows["S4"].count) == (codes.LEVEL_OK, 2), rows["S4"].detail
+    assert (rows["S9"].level, rows["S9"].count) == (codes.LEVEL_OK, 1), rows["S9"].detail
+    assert rows["S6"].count == 0 and not result.strays
+
+
+def test_2x2_handle_only_counted(vision_config):
+    """바탕 둘레 깊이가 비어 손잡이가 1x1 빨강으로 읽혀도 S4 2x2 빨강 1개로 센다 (12-02).
+
+    1단 1x1 빨강(바닥 + 25 mm)은 그대로 허용 색이 아닌 블록이다 (test_misplaced_strays).
+    """
+
+    def build(scene, colors_bgr):
+        scene.add_2x2(0.525, 0.0, 0.0, 0.0, colors_bgr["red"])
+        # 바탕 둘레 4분의 3 을 깊이 없음으로 (비스듬히 볼 때 손잡이 그림자처럼)
+        ring = scene.rectangle(0.525, 0.0, 0.0, 0.050, 0.050) & ~scene.rectangle(
+            0.525, 0.0, 0.0, 0.026, 0.026
+        )
+        scene.z[ring & ~scene.rectangle(0.5375, 0.0, 0.0, 0.025, 0.050)] = np.nan
+
+    rows, result = _shelf_only(vision_config, build)
+    assert (rows["S4"].level, rows["S4"].count) == (codes.LEVEL_OK, 1), rows["S4"].detail
+    assert not result.strays
+
+
+def test_shelf_area_default_margin(shelf_scene):
+    """보관대 범위 = 자리 영역(중심 ± roi_half_size) 을 감싼 사각형 + shelf_margin (기본 20 mm)."""
+    _, _, config = shelf_scene
+    area = stock.shelf_area(config)
+    half = config.processing.roi_half_size_m
+    margin = config.stock.shelf_margin_m
+    assert area.center_xy == pytest.approx((0.45, 0.035))
+    assert area.half_x == pytest.approx((0.60 - 0.30) / 2.0 + half + margin)
+    assert area.half_y == pytest.approx(0.07 / 2.0 + half + margin)
 
 
 # ---------------- debug_image 그림 ----------------
