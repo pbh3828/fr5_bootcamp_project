@@ -224,15 +224,15 @@ poses_deg:
   # NG 트레이를 내려다보는 자세
   NG_TRAY_VIEW: null
   # 자리 하나를 가까이 보는 자세. 카메라가 가장 높은 더미 윗면에서 0.25 ~ 0.35 m (D12 3.3)
-  SLOT_VIEW_S1: null
-  SLOT_VIEW_S2: null
-  SLOT_VIEW_S3: null
-  SLOT_VIEW_S4: null
-  SLOT_VIEW_S5: null
-  SLOT_VIEW_S6: null
-  SLOT_VIEW_S7: null
-  SLOT_VIEW_S8: null
-  SLOT_VIEW_S9: null
+  SLOT_VIEW_S1: null    # 1x1_yellow
+  SLOT_VIEW_S2: null    # 1x1_purple
+  SLOT_VIEW_S3: null    # 1x1_orange
+  SLOT_VIEW_S4: null    # 2x2_red
+  SLOT_VIEW_S5: null    # 2x2_blue
+  SLOT_VIEW_S6: null    # 1x2_yellow
+  SLOT_VIEW_S7: null    # 1x2_purple
+  SLOT_VIEW_S8: null    # 1x2_orange
+  SLOT_VIEW_S9: null    # 2x2_green
 
     # [이력] 12-01 박봉현 팀원 측정표(pick_and_place.xlsx, Tool 0) 위 자세 추가. 고정 자세 Pick·Place 용
   # 이름은 SLOT_VIEW_<slot_id> 규칙을 따른다 (D07 GoPose, 자세 이름 목록은 D07 9절 19번 미정)
