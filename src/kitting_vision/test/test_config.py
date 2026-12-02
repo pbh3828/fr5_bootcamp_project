@@ -312,3 +312,51 @@ def test_calibration_check_switch(config_dir, tmp_path):
     _edit(config_copy / VISION_FILE, text_value)
     with pytest.raises(VisionConfigError, match="check_enabled"):
         load_vision_config(str(config_copy))
+
+
+def test_stock_shelf_keys(config_dir, tmp_path):
+    """stock.count_whole_shelf·shelf_margin_mm·allowed_colors: 저장소 값, 키가 없을 때 기본값.
+
+    [이력] 12-02 문강호 추가 (보관대 전체 세기)
+    """
+    stock_rules = load_vision_config(config_dir).stock
+    assert stock_rules.count_whole_shelf is True
+    assert stock_rules.shelf_margin_m == pytest.approx(0.020)
+    assert dict(stock_rules.allowed_colors) == {
+        "1x1": ("yellow", "orange", "purple"),
+        "1x2": ("yellow", "orange", "purple"),
+        "2x2": ("red", "green", "blue"),
+    }
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def drop(data):
+        for key in ("count_whole_shelf", "shelf_margin_mm", "allowed_colors"):
+            data["stock"].pop(key, None)
+
+    _edit(config_copy / VISION_FILE, drop)
+    defaults = load_vision_config(str(config_copy)).stock
+    assert defaults.count_whole_shelf is True
+    assert defaults.shelf_margin_m == pytest.approx(0.020)
+    assert dict(defaults.allowed_colors) == dict(stock_rules.allowed_colors)
+
+
+@pytest.mark.parametrize(
+    "key, value, words",
+    [
+        ("count_whole_shelf", "false", "count_whole_shelf"),  # 따옴표 문자열
+        ("shelf_margin_mm", 500, "shelf_margin_mm"),  # 0 ~ 200 밖
+        ("allowed_colors", {"3x3": ["red"]}, "모르는 크기"),
+        ("allowed_colors", {"1x1": ["pink"]}, "colors 에 없는 색"),
+        ("allowed_colors", ["yellow"], "allowed_colors"),  # 크기별 사전이 아님
+    ],
+)
+def test_stock_shelf_keys_rejected(config_dir, tmp_path, key, value, words):
+    """보관대 전체 세기 키가 틀리면 시작하지 않는다 (12-02 추가)."""
+    config_copy = _copy_config(config_dir, tmp_path)
+
+    def bad(data):
+        data["stock"][key] = value
+
+    _edit(config_copy / VISION_FILE, bad)
+    with pytest.raises(VisionConfigError, match=words):
+        load_vision_config(str(config_copy))

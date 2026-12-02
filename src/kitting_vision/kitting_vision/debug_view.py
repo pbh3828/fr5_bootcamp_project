@@ -237,8 +237,27 @@ def draw_detect(
 
 
 def draw_stock(bundle: FrameBundle, config: VisionConfig, result: StockResult) -> np.ndarray:
-    """estimate_stock: 자리마다 영역과 '개수 / 단계', 자리 밖 블록."""
+    """estimate_stock: 자리마다 영역과 '개수 / 단계', 자리 밖 블록.
+
+    보관대 전체 세기(vision.yaml stock.count_whole_shelf)이면 보관대 범위도 얇은 흰 선으로 그린다.
+    이 선 밖으로 윗면 중심이 나간 블록만 자리 밖 블록이다.
+    [이력] 12-02 문강호 보관대 범위 선 추가
+    """
     image = bundle.color_bgr.copy()
+    if result.shelf is not None:
+        shelf = result.shelf
+        draw_base_rectangle(
+            image,
+            bundle,
+            shelf.center_xy,
+            shelf.floor_z,
+            0.0,
+            shelf.half_x,
+            shelf.half_y,
+            WHITE,
+            "shelf",
+            1,
+        )
     level_name = {codes.LEVEL_OK: "ok", codes.LEVEL_EMPTY: "empty", codes.LEVEL_UNKNOWN: "?"}
     for slot in result.slots:
         if slot.level == codes.LEVEL_UNKNOWN:
