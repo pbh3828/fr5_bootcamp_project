@@ -4,6 +4,9 @@
 # 기본으로 run_dashboard.sh를 실행해 전용 가상환경(<저장소>/.venv-dashboard)에서 띄운다.
 #   use_venv:=true  (기본) run_dashboard.sh → .venv-dashboard의 Python으로 실행
 #   use_venv:=false        설치된 dashboard 실행 파일(시스템 Python)로 실행
+#   record_data_dir:=<폴더> record 페이지가 읽을 kitting_recorder 기록 폴더 (default: ~/kitting_data).
+#                           환경 변수 KITTING_RECORD_DIR 로 서버에 넘긴다 (12-03 추가).
+#                           kitting.launch.py 는 recorder_data_dir 값을 그대로 넘긴다.
 from pathlib import Path
 
 from launch import LaunchDescription
@@ -30,12 +33,15 @@ def _find_run_script():
 
 def _launch_setup(context):
     use_venv = LaunchConfiguration('use_venv').perform(context).lower() == 'true'
+    # 12-03 추가: record 페이지가 recorder 와 같은 기록 폴더를 읽게 한다
+    record_env = {'KITTING_RECORD_DIR': LaunchConfiguration('record_data_dir').perform(context)}
     if use_venv:
         script = _find_run_script()
         if script is not None:
             return [
                 LogInfo(msg=f'[DASHBOARD] 전용 가상환경으로 실행: {script}'),
-                ExecuteProcess(cmd=['bash', str(script)], output='screen'),
+                ExecuteProcess(cmd=['bash', str(script)], output='screen',
+                               additional_env=record_env),
             ]
         message = ('[DASHBOARD][경고] run_dashboard.sh를 찾지 못해 시스템 Python으로 실행합니다. '
                    'fastapi가 없으면 실패합니다.')
@@ -43,7 +49,8 @@ def _launch_setup(context):
         message = '[DASHBOARD] use_venv:=false — 시스템 Python으로 실행합니다.'
 
     executable = Path(FindPackagePrefix('kitting_dashboard').perform(context)) / 'lib' / 'kitting_dashboard' / 'dashboard'
-    return [LogInfo(msg=message), ExecuteProcess(cmd=[str(executable)], output='screen')]
+    return [LogInfo(msg=message),
+            ExecuteProcess(cmd=[str(executable)], output='screen', additional_env=record_env)]
 
 
 def generate_launch_description():
@@ -51,5 +58,8 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'use_venv', default_value='true',
             description='true면 run_dashboard.sh(.venv-dashboard)로, false면 시스템 Python으로 실행'),
+        DeclareLaunchArgument(
+            'record_data_dir', default_value='~/kitting_data',
+            description='record 페이지가 읽을 kitting_recorder 기록 폴더 (12-03 추가)'),
         OpaqueFunction(function=_launch_setup),
     ])

@@ -10,6 +10,10 @@
   <exec_depend>rclpy</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>kitting_interfaces</exec_depend>
+  <!-- 12-03 추가: 실패·검사·구멍 완료 순간 영상 저장 (image_capture.py) -->
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
 

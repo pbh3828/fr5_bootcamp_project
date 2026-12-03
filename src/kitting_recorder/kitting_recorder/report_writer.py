@@ -43,6 +43,11 @@ class ReportWriter:
         output["attempts"] = [dict(row) for row in report["attempts"]]
         for attempt in output["attempts"]:
             attempt["stamp"] = utc_to_kst_text(attempt["stamp"])
+        # 12-03 추가: 주문 중에 저장한 카메라 영상 목록 (image_capture.py). 없으면 빈 목록이다.
+        # path 는 data_dir 기준 상대 경로라 보고서 폴더를 옮겨도 data_dir 만 알면 찾을 수 있다.
+        output["images"] = [dict(row) for row in report.get("images", [])]
+        for image in output["images"]:
+            image["stamp"] = utc_to_kst_text(image["stamp"])
 
         #jSON 파일 생성
         #json.dumps()는 Python 딕셔너리를 JSON 형식의 문자열로 변환하는 함수
