@@ -44,9 +44,10 @@ robot:
   speed_scale_percent: 10
 
   # MoveJ 속도 (%). 위 비율이 한 번 더 곱해진다. 범위 1 ~ 100 (default: 30, 제안 D09 5.1)
-  v_movej: 30
+  # 강사님 제안 빠르게 하라고하십니다.
+  v_movej: 100
   # MoveL 속도 (%): 접근·후퇴·이송. 범위 1 ~ 100 (default: 20, 제안)
-  v_movel_fast: 20
+  v_movel_fast: 80
   # MoveL 속도 (%): 내리기·끼우기. 범위 1 ~ 100 (default: 5, 제안)
   v_movel_slow: 5
 

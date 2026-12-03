@@ -13,7 +13,7 @@
 <ul class="connections" aria-label="서버 및 관절 수신 상태">
 <li id="server-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">서버</span></li><li id="joint-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">관절 대기</span></li><li id="realsense-connection" data-state="WAITING"><span class="status-dot"></span>리얼센스</li><li id="webcam-connection" data-state="WAITING"><span class="status-dot"></span>cctv</li>
 </ul>
-<button class="estop" type="button" disabled title="화면 시안: 정지 명령 미연결">E-stop</button>
+<button class="estop" type="button" title="로봇 정지 (화면 E-stop)">E-stop</button>
 </header>
 <!-- 서버 연결 전에는 배치와 페이지 이동만 제공한다. -->
 <main class="dashboard" aria-label="Main 대시보드"><div class="panels"><section class="panel order-panel">
@@ -84,5 +84,6 @@
 <script src="./js/task_log.js?v=2" defer></script>
 <script src="./js/order.js?v=2" defer></script>
 <script src="./js/connection_status.js" defer></script>
+<script src="./js/estop.js" defer></script>
 </body>
 </html>

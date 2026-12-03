@@ -265,6 +265,22 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
                     message='버튼을 전달했습니다.' if response.code == 0
                     else f'버튼을 받을 수 없습니다: {response.reason or response.code}')
 
+    @app.post('/api/estop')
+    async def emergency_stop(request: Request):
+        """화면 E-stop: B 의 /motion/emergency_stop 을 부른다 (12-03 박봉현, 문서 밖 추가).
+
+        확인 창 없이 바로 보낸다. 해제는 정지 창의 [정지 해제] 버튼(C → /motion/reset_stop)으로 한다.
+        """
+        if not same_origin(request.headers):
+            return FOREIGN_ORIGIN
+        if not enable_ros:
+            return dict(ok=False, message='ROS 연동이 꺼져 있습니다. 본체 비상정지를 누르세요.')
+        response, error = await asyncio.to_thread(bridge.emergency_stop)
+        if response is None:
+            return dict(ok=False, message=('모션 노드가 2초 안에 답하지 않았습니다. 본체 비상정지를 누르세요.'
+                                           if error == 'timeout' else error))
+        return dict(ok=bool(response.success), message=response.message)
+
     @app.websocket('/ws/joint-states')
     async def joint_states(socket: WebSocket):
         # 같은 서버의 화면과 Origin이 없는 ROS 검증 클라이언트만 허용한다.

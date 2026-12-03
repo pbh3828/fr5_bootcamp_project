@@ -4,7 +4,10 @@
         D435 color/camera_info (손목 카메라 수신 상태. 영상 자체는 web_video_server 가 보낸다)
         /task/state, /task/prompt, /task/event, /inventory/state (C 작업관리자, D07 5.2)
 [호출]  /order/submit, /operator/command (C 작업관리자, D07 6.4)
+        /motion/emergency_stop (B 모션, std_srvs/Trigger. 화면 E-stop 버튼, 12-03 박봉현)
 [!] 로봇을 직접 움직이는 서비스·액션은 부르지 않는다. 작업은 C 를 통해서만 시킨다 (D06, D11 2절).
+    예외는 정지 하나다: 화면 E-stop 은 D 가 B 를 직접 부른다 (11/19 확정, C node.py 주석).
+    정지 해제(/motion/reset_stop)는 C 만 부른다 ([정지 해제] 버튼 → /operator/command RESET).
 kitting_interfaces 를 불러올 수 없으면 작업 연동만 끄고 관절·영상 표시는 그대로 한다.
 """
 import logging
@@ -68,6 +71,19 @@ class RosBridge:
         node.get_logger().info('작업관리자 연동: /task/*, /inventory/state 구독, '
                                '/order/submit, /operator/command 클라이언트')
 
+    def _setup_emergency_stop(self, node):
+        """화면 E-stop 용 /motion/emergency_stop 클라이언트를 연다 (12-03 박봉현, 문서 밖 추가).
+
+        kitting_interfaces 가 없어도 쓸 수 있게 std_srvs/Trigger 만 쓴다.
+        """
+        try:
+            from std_srvs.srv import Trigger
+        except ImportError as exc:
+            node.get_logger().warning(f'화면 E-stop 비활성: std_srvs 를 불러올 수 없다 ({exc}).')
+            return
+        self.clients['emergency_stop'] = node.create_client(Trigger, '/motion/emergency_stop')
+        node.get_logger().info('화면 E-stop: /motion/emergency_stop 클라이언트')
+
     def _run(self):
         context = node = executor = None
         try:
@@ -95,6 +111,7 @@ class RosBridge:
                                          self.realsense.receive, qos_profile_sensor_data)
                 node.get_logger().info(f'D435 수신 상태를 구독한다: {self.realsense_info_topic}')
             self._setup_task_link(node)
+            self._setup_emergency_stop(node)
             self.store.set_ros_status('SUBSCRIBED')
             node.get_logger().info(f'화면 표시용 관절 토픽을 구독한다: {self.topic}')
             while not self.stop_event.is_set() and context.ok():
@@ -153,6 +170,20 @@ class RosBridge:
         request.command = command
         request.area_clear_confirmed = bool(area_clear_confirmed)
         return self._call('operator_command', request, timeout_s)
+
+    def emergency_stop(self, timeout_s=2.0):
+        """/motion/emergency_stop 호출 (화면 E-stop). 반환: (응답 또는 None, 실패 이유).
+
+        B 가 소프트 잠금을 켜고 cmd 서버에 StopMotion 을 보낸다. 진행 중 동작은 210 으로 끝나고,
+        C 가 '화면 E-STOP' 정지 창([정지 해제])을 연다. 기다림을 짧게(2초) 둔 것은 버튼을 누른
+        사람이 결과를 빨리 알아야 해서다 (정지 명령은 응답과 상관없이 이미 나갔을 수 있다).
+        """
+        client = self.clients.get('emergency_stop')
+        if client is None:
+            return None, '화면 E-stop 을 쓸 수 없습니다 (ROS·std_srvs 확인). 본체 비상정지를 누르세요.'
+        if not client.service_is_ready():
+            return None, '모션 노드(/motion/emergency_stop)가 실행 중이 아닙니다. 본체 비상정지를 누르세요.'
+        return self._call('emergency_stop', client.srv_type.Request(), timeout_s)
 
     def stop(self):
         self.stop_event.set()

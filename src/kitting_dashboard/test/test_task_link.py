@@ -65,6 +65,10 @@ class FakeBridge:
         self.calls.append((prompt_id, command, area_clear))
         return self.response, self.error
 
+    def emergency_stop(self):
+        self.calls.append('estop')
+        return self.response, self.error
+
 
 def _client(bridge, tasks=None):
     return TestClient(create_app(CONFIG, enable_ros=True, tasks=tasks, bridge=bridge))
@@ -110,3 +114,19 @@ def test_task_snapshot_and_operator_command():
     assert [event['text'] for event in snapshot['events']] == ['second', 'first']
     assert reply['ok'] and bridge.calls[0] == ('P1', 'RETRY', True)
     assert config['ready'] and len(config['boxes']['BASIC']) == 9
+
+
+def test_emergency_stop_calls_motion():
+    """화면 E-stop: /api/estop → B /motion/emergency_stop (12-03 박봉현)."""
+    bridge = FakeBridge(SimpleNamespace(success=True, message='로봇 정지 명령 전송 및 소프트 잠금 완료'))
+    with _client(bridge) as client:
+        reply = client.post('/api/estop').json()
+    assert reply['ok'] and bridge.calls == ['estop']
+
+    failed = FakeBridge(None, 'timeout')
+    with _client(failed) as client:
+        reply = client.post('/api/estop').json()
+    assert not reply['ok'] and '본체 비상정지' in reply['message']
+
+    with TestClient(create_app(CONFIG, enable_ros=False)) as client:
+        assert not client.post('/api/estop').json()['ok']

@@ -13,7 +13,15 @@ body { margin: 0; padding: clamp(20px,3vh,36px) clamp(16px,1.71875vw,33px); min-
 .connections li { display: flex; align-items: center; gap: 20px; white-space: nowrap; font-size: 20px; }
 .status-dot { width: 30px; height: 30px; border-radius: 50%; background: #00f52b; flex-shrink: 0; }
 /* 실제 정지 기능은 미연결 상태로 유지한다. */
-.estop { justify-self: end; width: 180px; height: 68px; border: 1px solid #ff8a8a; border-bottom: 5px solid #8f111b; border-radius: 13px; background: linear-gradient(160deg,#ff4b4b,#e32232 55%,#bf1225); color: #fff; font: inherit; font-size: 30px; font-weight: 700; letter-spacing: .02em; box-shadow: inset 0 1px 0 rgba(255,255,255,.35),0 6px 16px rgba(120,10,25,.28); text-shadow: 0 1px 2px rgba(90,0,0,.25); opacity: 1; cursor: not-allowed; }
+.estop { justify-self: end; width: 180px; height: 68px; border: 1px solid #ff8a8a; border-bottom: 5px solid #8f111b; border-radius: 13px; background: linear-gradient(160deg,#ff4b4b,#e32232 55%,#bf1225); color: #fff; font: inherit; font-size: 30px; font-weight: 700; letter-spacing: .02em; box-shadow: inset 0 1px 0 rgba(255,255,255,.35),0 6px 16px rgba(120,10,25,.28); text-shadow: 0 1px 2px rgba(90,0,0,.25); opacity: 1; cursor: pointer; }
+/* 화면 E-stop 연결 (12-03): 누르면 눌린 느낌, 보내는 중·실패 표시, 알림 띠 */
+.estop:active { transform: translateY(3px); border-bottom-width: 2px; }
+.estop[data-state="sending"] { filter: brightness(.85); }
+.estop[data-state="fail"] { outline: 4px solid #ffd24a; outline-offset: 3px; }
+.estop-toast { position: fixed; top: 16px; left: 50%; z-index: 1000; max-width: min(720px, 92vw); padding: 12px 20px; border-radius: 10px; transform: translateX(-50%); background: #26394f; color: #fff; font-size: 15px; font-weight: 700; line-height: 1.4; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+.estop-toast[data-state="ok"] { background: #b3261e; }
+.estop-toast[data-state="fail"] { background: #7a4d00; }
+.estop-toast[hidden] { display: none; }
 .dashboard { margin-top: clamp(20px,3vh,36px); }
 .panels { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: var(--gap); }
 .panel { min-width: 0; min-height: clamp(280px,37.13vh,401px); padding: 42px 16px 24px; text-align: center; }
