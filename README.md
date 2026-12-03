@@ -1,82 +1,291 @@
 # makingrobot_main_project_03
-MakingRobot팀의 Fairino FR5 매니퓰레이터 프로젝트 진행에 사용되는 저장소입니다.
+MakingRobot 팀의 FAIRINO FR5 매니퓰레이터 프로젝트 저장소이다.
+[GitHub 저장소 이동](https://github.com/unitydt-ros2-class2-2026/makingrobot_main_project_03)
 
-## 프로젝트: 무인 선물 세트 키팅 로봇
+![시연 중 대시보드 camera 페이지](docs/visuals/MakingRobot_261203_demo_camera_page.gif) <br />
+> ***무인 선물 세트 키팅 로봇 시연:*** <br />
+  *대시보드 camera 페이지. 왼쪽은 손목 카메라의 실시간 검출, 가운데는 `cell.yaml`로 만든 3D 셀 모델, 오른쪽은 고정 웹캠이다. 보관대에서 블록 하나를 집어 상자 구멍에 넣고 돌아오는 한 번의 동작이다 (실제 시간의 약 12배속).*
 
-사람이 상주하지 않는 작업 공간에서, 운영자가 화면에서 선물 세트를 고르면 FR5가 주문한 빈 상자를 상자 대기 자리에서 꺼내 지그에 놓고, 손목 D435로 보관 테이블의 블록을 찾아 집어 상자의 맞는 구멍에 떨어뜨려 넣은 뒤 검사·복구·기록한다.
+| 항목 | 내용 |
+|---|---|
+| 프로젝트 | 무인 선물 세트 키팅 로봇 |
+| 팀 | MakingRobot (문강호, 임현진, 박준영, 박봉현) |
+| 기간 | 2026-11-18 ~ 2026-12-04 (기능 마감 12-03, 발표 12-04) |
+| 로봇 | FAIRINO FR5 + DH PGEA-100-40 그리퍼 + RealSense D435 손목 카메라 + Logitech C922 고정 웹캠 |
+| 환경 | Ubuntu 22.04, ROS 2 Humble, Python 3.10 |
+| 상태 표기 | ● 구현 · ○ 미구현 |
 
-- 기간: 2026-11-18 ~ 2026-12-03 (기능 동결 12-02)
-- 팀: MakingRobot 4명
+---
+# 목차
+> [1. 프로젝트 소개](#1-프로젝트-소개) <br />
+  [2. 서비스 시나리오](#2-서비스-시나리오) <br />
+  [3. 일정과 마일스톤](#3-일정과-마일스톤) <br />
+  [4. 하드웨어 구성](#4-하드웨어-구성) <br />
+  [5. 소프트웨어 구성](#5-소프트웨어-구성) <br />
+  [6. 시스템 아키텍처](#6-시스템-아키텍처) <br />
+  [7. ROS 2 패키지 구조](#7-ros-2-패키지-구조) <br />
+  [8. Topic / Service / Action](#8-topic--service--action) <br />
+  [9. 작업 흐름과 셀 상태](#9-작업-흐름과-셀-상태) <br />
+  [10. 비전](#10-비전) <br />
+  [11. 로봇 제어](#11-로봇-제어) <br />
+  [12. 작업 관리와 기록](#12-작업-관리와-기록) <br />
+  [13. 화면](#13-화면) <br />
+  [14. 안전](#14-안전) <br />
+  [15. 캘리브레이션](#15-캘리브레이션) <br />
+  [16. 설치 방법](#16-설치-방법) <br />
+  [17. Build 방법](#17-build-방법) <br />
+  [18. 실행 방법](#18-실행-방법) <br />
+  [19. 시험 결과](#19-시험-결과) <br />
+  [20. 알려진 문제와 향후 개선](#20-알려진-문제와-향후-개선) <br />
+  [21. 설계 문서](#21-설계-문서) <br />
+  [22. 팀원 및 역할](#22-팀원-및-역할) <br />
+  [23. 시연 영상](#23-시연-영상) <br />
 
-## 팀
+---
+# 1. 프로젝트 소개
 
-| 파트 | 담당 | 역할 |
+## 1-1. 개요
+사람이 상주하지 않는 작업 공간에서, 운영자가 화면에서 선물 세트를 주문하면 FR5가 빈 상자를 상자 대기 자리에서 꺼내 지그에 놓고, 보관대의 나무 블록(상품)을 집어 상자 구멍에 떨어뜨려 넣은 뒤 보고서를 남긴다. 손목 카메라(RealSense D435)로 블록·상자·재고를 판정하고, 결과 코드 하나로 재시도와 정지를 가른다.
+
+![셀 전경](docs/visuals/MakingRobot_261203_cell_photo.jpg) <br />
+> ***셀 전경:*** <br />
+  *FR5와 작업대, 보관 테이블. 보관대(테이프 테두리 420 × 260 mm) 안에 블록 9자리가 있고, 오른쪽에 PREMIUM 상자가 있다.*
+
+| 블록 크기 | 상품 (색) | 상자 구멍 |
 |---|---|---|
-| A | 문강호 | 비전 |
-| B | 임현진 | 모션 |
-| C | 박준영 | 작업 흐름·복구 |
-| D | 박봉현 | 화면·데이터, 고정 웹캠 |
+| 1x1 (25 × 25 mm) | 참치 3종: 살코기 (노랑), 고추 (보라), 야채 (주황) | 1x1 구멍 |
+| 1x2 (25 × 50 mm) | 햄 3종: 오리지널 (노랑), 저염 (보라), 치즈 (주황) | 1x2 구멍 |
+| 2x2 (50 × 50 mm, 손잡이 달림) | 기름: 참기름 (빨강), 식용유 (초록) | 2x2 구멍 |
 
-## 기술
+## 1-2. 목표
+- 화면 주문 한 건으로 빈 상자 꺼내기부터 구멍 9개 채우기, 보고서까지 사람 손 없이 한 번에 끝낸다.
+- 손목 카메라(Eye-in-Hand)와 ArUco 마커, 색·깊이 영상으로 블록 종류·위치, 상자 종류·자세, 보관대 재고를 판정한다.
+- 모든 실패를 결과 코드 하나로 나타내고, 백의 자리로 재시도 · 즉시 정지 · 보충 대기 · 요청 거부를 가른다. 사람이 누르는 버튼은 그 상황에서 쓸 수 있는 것만 보여 준다.
+- 로봇과 카메라 없이도 가짜 노드와 오류 주입으로 같은 작업 흐름을 시험한다.
+- 주문, 시도, 이벤트, 재고, 판정 영상을 SQLite에 남기고 화면에서 조회한다.
 
-- Ubuntu 22.04, ROS 2 Humble, Python 3.10
-- FAIRINO FR5 + Command Server (`ros2_cmd_server`)
-- RealSense D435 (손목 카메라)
-- MoveIt 2: 시뮬레이션과 도달·충돌 확인에만 쓴다
+## 1-3. 실물에서 도는 범위
+> 시연 모드(`task.yaml` `demo_mode: true`)로 PREMIUM 상자를 교시 자세로 꺼내 지그에 놓고, 보관대의 블록 9개를 정해진 순서로 구멍 9개에 넣은 뒤 보고서를 남긴다 ([9-2](#9-2-시연-흐름-지금-설정)). 작업 중에는 화면 E-STOP과 웹캠 사람 감지 정지가 로봇을 멈출 수 있다. 주문 내용대로 계획하고 카메라 판정, 품질검사, 복구까지 하는 정상 흐름([9-3](#9-3-정상-흐름-demo_mode-false))은 코드로 구현되어 가짜 노드로 시험했고, 실물에서는 돌리지 않았다.
 
-## 목차
+[▲ 목차](#목차)
 
-🟢 확정 · 🟡 제안 · 🔴 미정
+---
+# 2. 서비스 시나리오
 
-1. [일정과 마일스톤](#1-일정과-마일스톤)
-2. [시스템 아키텍처](#2-시스템-아키텍처)
-3. [주문 1건 처리 흐름](#3-주문-1건-처리-흐름)
-4. [셀 상태](#4-셀-상태)
-5. [화면 E-STOP과 정지 해제](#5-화면-e-stop과-정지-해제)
-6. [공통 규칙](#6-공통-규칙)
-7. [설계 문서](#7-설계-문서)
-8. [파트 담당에게 넘긴 것](#8-파트-담당에게-넘긴-것)
-9. [실행 순서](#9-실행-순서)
+## 2-1. 시연 시나리오 (실물)
+1. **켜기와 자가 점검**:
+   - Command Server와 `kitting.launch.py`를 켜면 작업 관리 노드가 00 자가 점검을 한다. 로봇 연결(`/robot/status`)을 확인하고 BOX_VIEW 자세로 가서 보정 상태를 본다.
+   - 이어서 SHELF_VIEW_ALL 자세에서 보관대 한 장을 찍어 자리별 재고를 세고(시작 재고 스캔), 주문 대기(IDLE)가 된다.
+2. **주문**:
+   - 운영자가 main 페이지에서 Premium 세트와 상품별 수량(합 9개)을 고르고 [선택 완료] → [OK]를 누른다.
+   - 작업 관리 노드가 주문 번호(`ORD-0001` 형식)를 붙여 접수한다. 시연 모드에서는 주문 내용은 기록만 하고 정해진 순서로 채운다.
+3. **상자 꺼내기**: 상자 대기 자리의 PREMIUM 상자를 긴 벽 가운데 손잡이 판으로 잡아 지그에 놓는다 (교시 자세).
+4. **구멍 9개 채우기**: `demo_sequence`의 자리 → 구멍 순서대로 블록을 집고, 구멍 위에서 그리퍼를 75 % 열어 떨어뜨려 넣은 뒤 올라가 완전히 연다.
+5. **보고서와 대기**: 08 단계에서 주문 보고서를 내고 HOME으로 돌아가 DONE → IDLE이 된다. 기록은 record 페이지에서 본다.
+6. **사람이 하는 일**: 완성 상자 꺼내기, 상자 대기 자리에 빈 상자 놓기, 보관대 보충, 관리자 확인 버튼 누르기.
 
-## 1. 일정과 마일스톤
+## 2-2. 정상 시나리오 (설계, 가짜 노드로 시험)
+- 주문 내용을 검사(상자 종류, 구멍 크기, 품목, 재고)하고 통과하면 구멍 순서를 계획한다.
+- 상자 대기 자리를 보고(LocateBox) 상자를 꺼내 지그에 놓은 뒤 다시 확인한다.
+- 구멍마다 자리 관찰(DetectBlock) → 집기와 그리퍼 간격 확인 → 자리 다시 보기 → 이송 → 떨어뜨려 넣기 → 끼운 직후 확인(InspectBox)을 한다.
+- 모든 구멍을 채우면 06 완성 상자 검사(최대 3번)와 07 복구(NG 판에 버리고 다시 넣기)를 거쳐 08 보고서로 끝낸다.
 
-착수 11/18, 기능 동결 12/2, 발표·마감 12/3 (🟢 11/18 확정). 마일스톤 날짜는 🟢 확정이며 M1·M2는 11/23에 바꿨습니다 (M1 11/19 → 11/23, M2 11/23 → 11/24). 완료 기준은 M2만 🟢 11/23 확정이고 나머지는 🟡 제안입니다 (D01 6절, D03 8.2, D04).
+## 2-3. 예외 시나리오
+- **자동 재시도 (1xx)**: 블록을 못 찾음, 틈이 없음, 빈손, 폭 이상, 놓침, 덜 끼워짐, 다른 블록, 빈 구멍. 구멍마다 처음 1번 + 재시도 2번까지 스스로 다시 한다.
+- **즉시 정지 (2xx)**: 자리 품목 다름, 낙하, 상자 문제, 노드 응답 없음, 로봇 오류, 이동 실패, 화면 E-STOP, 보정 점검 실패. 로봇을 세우고 관리자 확인 창에 그 상황에서 쓸 수 있는 버튼(재시도 · 다음으로 건너뛰기 · 확인 후 계속 · 주문 중단)만 띄운다.
+- **보충 대기 (3xx)**: 자리가 비면 WAITING_RESTOCK으로 기다리고, 사람이 채운 뒤 [보충 완료]를 누르면 그 자리만 다시 보고 멈춘 구멍부터 이어 간다.
+- **요청 거부 (4xx)**: 잘못된 주문, 재고 0, 작업 중 주문, 지금 쓸 수 없는 버튼은 로봇을 움직이지 않고 거절한다.
+- **화면 E-STOP**: 화면 오른쪽 위 [E-stop]을 누르면 확인 창 없이 로봇이 멈추고(소프트 잠금 + `StopMotion`), 관리자 확인 칸의 [정지 해제]로 푼다.
+- **사람 감지 정지**: 주문을 처리하는 동안 고정 웹캠에 사람이 작업 영역 안에 연속으로 보이면 화면 E-STOP과 같은 정지를 건다. 자동으로 풀리지 않는다.
+- **상자 꺼내기 실패 (K1~K3)**: 상자·마커 없음, 마커와 2x2 구멍 수 다름, 잡기·놓기 실패는 재시도 없이 204로 멈춘다.
+
+자세한 처리 순서는 [9-4. 예외 처리](#9-4-예외-처리), 코드 목록은 [8-4. 결과 코드](#8-4-결과-코드)에 있다.
+
+[▲ 목차](#목차)
+
+---
+# 3. 일정과 마일스톤
+착수 2026-11-18, 기능 마감 2026-12-03, 발표 2026-12-04이다. 마일스톤 날짜는 계획 기준선이고, 달성일은 실물에서 완료 기준을 처음 만족한 날이다 (D03 8.2, D04 '마일스톤' 시트).
+
+![마일스톤 계획일과 달성일](docs/visuals/MakingRobot_261203_milestones.png) <br />
+> ***마일스톤:*** <br />
+  *빈 동그라미는 계획일, 채운 동그라미는 달성일이다. M4·M5는 시연 모드 범위 밖이라 달성하지 못했다.*
 
 ```mermaid
 gantt
     title MakingRobot 일정 (2026)
     dateFormat YYYY-MM-DD
     axisFormat %m/%d
-    todayMarker stroke-width:3px,stroke:#C62828
-    section 마일스톤
-    M0 기반                 :milestone, m0, 2026-11-18, 0d
-    M1 Hand-Eye             :milestone, m1, 2026-11-23, 0d
-    M2 단일 품목            :milestone, m2, 2026-11-24, 0d
-    M3 주문 1건             :milestone, m3, 2026-11-25, 0d
-    M4 검사·복구·기록       :milestone, m4, 2026-11-27, 0d
-    M5 시연 준비            :milestone, m5, 2026-12-01, 0d
+    todayMarker off
+    section 계획
+    M0 그리퍼·TCP           :milestone, p0, 2026-11-18, 0d
+    M1 Hand-Eye             :milestone, p1, 2026-11-23, 0d
+    M2 블록 하나            :milestone, p2, 2026-11-24, 0d
+    M3 주문 하나            :milestone, p3, 2026-11-25, 0d
+    M4 검사·복구·기록       :milestone, p4, 2026-11-27, 0d
+    M5 시연 준비            :milestone, p5, 2026-12-01, 0d
+    section 달성
+    M0 달성                 :done, milestone, a0, 2026-11-26, 0d
+    M1 달성                 :done, milestone, a1, 2026-11-29, 0d
+    M2·M3 달성 (시연 흐름)  :done, milestone, a2, 2026-12-02, 0d
     section 개발
-    구현과 시험             :dev, 2026-11-18, 2026-12-02
-    기능 동결               :milestone, ff, 2026-12-02, 0d
+    설계 문서와 골격         :done, doc, 2026-11-18, 2026-11-22
+    구현과 실물 시험         :done, dev, 2026-11-22, 2026-12-03
+    기능 마감               :milestone, ff, 2026-12-03, 0d
     section 발표
-    발표·마감               :milestone, pr, 2026-12-03, 0d
+    발표                    :milestone, pr, 2026-12-04, 0d
 ```
 
-| 마일스톤 | 목표일 | 완료 기준 |
+| 마일스톤 | 목표일 | 완료 기준 | 결과 | 달성일 | 상태 |
+|---|---|---|---|---|---|
+| M0 그리퍼·TCP | 11-18 | 그리퍼 열기·닫기 10번 연속 오판정 없음, % ↔ mm 표 실측, Tool(TCP) 등록 | 대응표 0 % 1.09 mm, 100 % 41.79 mm (CT-1 차 0.31 mm 이하). Tool 1 = 플랜지 + 155 mm | 11-26 | ● 구현 |
+| M1 Hand-Eye | 11-23 | 작업대 기준 마커 위치 오차 3 mm 이내 | 자세 30개로 보정, 기준 마커 위치 오차 1.2 mm (VT-4) | 11-29 | ● 구현 |
+| M2 블록 하나 | 11-24 | 한 자리에서 1개 집어 지그 상자 구멍에 끼우기, 로봇 속도 10 % | 교시 자세로 집기·끼우기. 집기 전 관찰(DetectBlock)은 9자리 모두 통과 | 12-02 | ● 구현 |
+| M3 주문 하나 | 11-25 | 화면 주문부터 상자 꺼내기와 상자 완성까지 (01~05) | 시연 모드로 PREMIUM 상자 꺼내기와 9구멍 채우기 | 12-02 | ● 구현 |
+| M4 검사·복구·기록 | 11-27 | 06~08, 재고 경고와 보충 대기, 재고파악 모드, 틀린 품목 회수 | 08 보고서와 기록, 시작 재고파악은 돈다. 06 검사와 07 복구는 시연 모드에 없어 실물에서 하지 않았다 | - | ○ 미구현 |
+| M5 시연 준비 | 12-01 | 연속 주문, 오류 약 20번 주입해 자동 복구율 측정 | 오류 주입 시험과 복구율 측정은 하지 않았다 | - | ○ 미구현 |
+
+작업 70개의 일별 진행과 담당은 WBS(D04, Excel)에 있다.
+
+[▲ 목차](#목차)
+
+---
+# 4. 하드웨어 구성
+| 구성 요소 | 모델 | 역할 |
 |---|---|---|
-| M0 기반 | 11/18 | 🟡 그리퍼 열기·닫기 10회 연속 오판정 없음, % ↔ mm 표 실측, Tool(TCP) 등록 |
-| M1 Hand-Eye | 11/23 | 🟡 작업대 마커 위 50 mm로 TCP를 보냈을 때 오차 3 mm 이내 |
-| M2 단일 품목 | 11/24 | 🟢 한 자리에서 1개 집어 지그 상자 구멍에 끼우기, 로봇 속도 10%에서 5회 중 5회 (11/23 확정) |
-| M3 주문 1건 | 11/25 | 🟡 UI 주문부터 상자 꺼내기와 상자 완성까지 (01~05) |
-| M4 검사·복구·기록 | 11/27 | 🟡 06~08, 보충 요청, 틀린 품목 회수 |
-| M5 시연 준비 | 12/1 | 🟡 연속 주문, 오류 약 20회 주입해 자동 복구율 측정 |
+| 협동 로봇 | FAIRINO FR5 (V6.0, 제어 SW V3.9.7, 컨트롤러 IP 192.168.57.2) | 6축 팔. 도달 약 0.92 m, 시연 속도 10 % |
+| 그리퍼 | DH PGEA-100-40 (행정 40 mm) | 블록 25 mm 폭과 상자 손잡이 판 8 mm를 잡는다. 손가락 끝 TCP = 플랜지 + 155 mm |
+| 손목 카메라 | Intel RealSense D435 | 그리퍼 옆 L 브래킷에 매단 Eye-in-Hand. 컬러 1280 × 720, 정렬된 깊이 |
+| 고정 웹캠 | Logitech C922 | 로봇 앞쪽 높은 곳에서 셀 전체를 본다. 화면 영상, 기록 영상, 사람 감지 |
+| 작업대 | 지그(테이프 자리), 기준 마커 ID 0 (40 mm), 캘리브레이션 판 | 상자를 놓고 채우는 곳 |
+| 보관 테이블 | 보관대(테이프 테두리 420 × 260 mm, 3 × 3 자리), 상자 대기 자리 | 블록과 빈 상자를 두는 곳 |
+| 상자 | BASIC (마커 ID 10), PREMIUM (마커 ID 11), 250 × 150 mm, 구멍 9개 | 블록을 끼우는 선물 세트 상자 |
+| 블록 | 나무 블록 1x1 · 1x2 · 2x2 (손잡이 달린 2x2), 6색 | 상품 |
+| PC | Ubuntu 22.04 (유선 192.168.57.x) | ROS 2 노드 전부와 웹 대시보드 |
 
-## 2. 시스템 아키텍처
+## 4-1. 로봇과 셀 사진
+![FR5와 그리퍼, 손목 카메라](docs/visuals/MakingRobot_261203_robot_photo.jpg) <br />
+> ***FR5와 손목 장치:*** <br />
+  *PGEA 그리퍼 옆면의 흰 L 브래킷 판 아래에 D435가 매달려 있다. 뒤쪽 작업대에 지그와 상자가 놓인다.*
 
-파트마다 패키지 하나를 맡고, C(kitting_task_manager)가 흐름을 지휘합니다. 화면(D)은 C하고만 주고받으며, **화면 E-STOP 하나만 B를 바로 부릅니다** (🟢 11/19 확정, 빨간 굵은 선). 화면 서버는 FastAPI 안에 rclpy 노드를 둔 안 2입니다 (🟢 11/23).
+![3D 셀 모델](docs/visuals/MakingRobot_261202_cell_model_3d.png) <br />
+> ***3D 셀 모델:*** <br />
+  *대시보드가 순정 URDF에 `cell.yaml`의 그리퍼, 손목 카메라, 테이블, 보관 자리, 상자 대기 자리, 지그, NG 판, 웹캠 위치를 붙여 만든 모델이다. 실측 값을 바꾸면 모델이 따라 바뀐다.*
 
-### 2.1 시스템 설계도
+## 4-2. 셀 배치
+로봇 `base_link` 기준으로 +y 쪽에 작업대(지그, 기준 마커, NG 판으로 쓰는 캘리브레이션 판 자리), −y 쪽에 보관 테이블(보관대 420 × 260, 상자 대기 자리)이 있다. 상자 대기 자리는 보관 테이블 위, 보관대의 1x1 줄 옆이고 로봇 앞에는 테이블이 없다. HOME은 두 테이블 사이에서 앞을 향하는 자세이고, 고정 웹캠은 로봇 앞쪽 높은 곳에서 셀 전체를 본다.
 
+![셀 배치](docs/visuals/MakingRobot_261203_cell_layout.png) <br />
+> ***셀 배치도:*** <br />
+  *로봇 base_link 기준 위에서 본 배치이다.*
+
+| 위치 (`cell.yaml`) | 값 (base_link) | 근거 | 상태 |
+|---|---|---|---|
+| 보관 자리 `slots.S1~S9` | 중심은 측정표, 바닥 `floor_z_m` −0.074 m | 팀원 측정표, detect_block 실측 | ● 구현 |
+| 지그 `box_jig` | [−0.2205, 0.5590, −0.002] m, yaw −178.8° | 교시 점에서 계산 | ● 구현 |
+| 상자 대기 자리 `box_stage` | PREMIUM [−0.30, −0.45, −0.045], BASIC [−0.34, −0.63, −0.045] m, yaw −90° | 사진 추정 ±2~3 cm | ● 구현 |
+| 기준 마커 `ref_marker` (ID 0, 40 mm) | [−0.0934, 0.6539, −0.0354] m | TCP로 짚어 잼. 마커가 떨어져 다시 재야 함 | ● 구현 |
+| NG 판 `ng_tray` | 중심 [0.21, 0.41] m, `floor_z_m` 0.125 (Tool 0 기준) | 캘리브레이션 판 자리, 사진 추정 | ● 구현 |
+| 충돌 물체 `collision_objects` | 크기·위치 null (`box_jig` 크기만 0.26 × 0.16 × 0.056 m) | 실측 안 함 | ○ 미구현 |
+
+## 4-3. 그리퍼와 손목 카메라
+카메라는 손가락이 닫히는 방향과 직각 쪽으로 나와 있고, 그리퍼 몸체 옆면에 붙은 흰 L 브래킷의 판 아래에 매달려 있다. 그림에 축척은 없다.
+
+![그리퍼·손목 카메라 실측 치수](docs/visuals/MakingRobot_261125_gripper_dims.png) <br />
+> ***그리퍼와 손목 카메라 실측 치수***
+
+| 기호 | 재는 곳 | 실측 (mm) | 쓰는 곳 |
+|---|---|---|---|
+| G1 | 손가락 두께 (닫히는 방향) | 14.6 | `vision.yaml` `block.finger_thickness_mm` 14 |
+| G2 | 손가락 폭 (G1과 직각) | 17 | 보관대 줄 간격 |
+| G3 | TCP 축에서 흰 판 바깥 끝까지 (카메라 쪽) | 80 | 보관대 열 간격, 블록 고르기 |
+| G4 | TCP 축에서 반대쪽 몸체 면까지 | 17 | 보관대 열 간격 |
+| G5 | 손가락 끝에서 카메라 아랫면 / 몸체 아랫면까지 | 38 / 25 | 상자 벽 여유 |
+| G6 | 브래킷과 카메라 덩어리 | 흰 판 106 × 64 × 9, 카메라 85 × 22 × 26, 받침 높이 64 | `cell.yaml` `collision_objects.wrist_camera` [0.106, 0.064, 0.035] m |
+| TCP | 플랜지 면에서 닫은 손가락 끝 | [0, 0, 155] (부품 합 153) | `cell.yaml` `tcp`, WebApp Tool 1 |
+
+| 그리퍼 (`gripper.yaml`) | 값 | 상태 |
+|---|---|---|
+| % ↔ mm 대응 `percent_to_mm` | 0 % 1.09 mm, 100 % 41.79 mm (CT-1: 20/59/80 % → 8.98/25.09/33.34 mm, 차 0.31 mm 이하) | ● 구현 |
+| 놓을 때 조금 열기 `release_partial_percent` | 75 % (약 31.6 mm) 연 뒤 올라가 다 엶 | ● 구현 |
+| 잡음 판정 | 간격 22~28 mm HOLDING, 5 mm 아래 EMPTY. 상자 손잡이는 약 4.5 mm 이하 빈손, 5~11 mm 잡음 | ● 구현 |
+| 판정 사용 `verified` | false (V3 시험 전). GripState UNKNOWN, 103·104 판정 안 함 | ○ 미구현 |
+
+**지킬 점**: 브래킷은 몸체 옆면의 세로로 긴 나사 구멍으로 고정되어 있다. 나사가 풀리면 카메라 높이가 바뀌어 Hand-Eye 보정을 다시 해야 하므로, 보정 전에 나사를 조이고 위치를 표시해 둔다.
+
+## 4-4. 보관대
+보관대는 판과 가이드 없이 보관 테이블 위에 420 × 260 mm 테두리를 테이프로 표시하고(두께 0), 그 안에 자리 9개를 3 × 3으로 둔다. 긴 변 420이 로봇에서 멀어지는 쪽이다. 줄은 크기(뒤부터 2x2 / 1x2 / 1x1, 1x1이 상자 쪽), 열은 색이다. S5는 2x2 파랑 대신 1x2 노랑을 하나 더 둔 자리이다 (`1x2_yellow_2`, `products.yaml`의 `2x2_blue` 줄은 주석으로 남김). 그림은 축척대로이고, 상자 위치만 사진으로 본 대략이다.
+
+![보관대 배치](docs/visuals/MakingRobot_261203_storage_layout.png) <br />
+> ***보관대 배치:*** <br />
+  *테이프 테두리 안의 자리 9개와 판 좌표(mm).*
+
+| 자리 | 품목 (`products.yaml`) | 상품 | 판 좌표 (mm, 로봇 쪽 선에서, 뒤 선에서) |
+|---|---|---|---|
+| S4 · S9 · S5 | `2x2_red` · `2x2_green` · `1x2_yellow_2` | 참기름 · 식용유 · 오리지널 햄 2 | 57, 56 · 208, 59 · 363, 56 |
+| S8 · S6 · S7 | `1x2_orange` · `1x2_yellow` · `1x2_purple` | 치즈 햄 · 오리지널 햄 · 저염 햄 | 58, 135 · 209, 134 · 359, 136 |
+| S3 · S1 · S2 | `1x1_orange` · `1x1_yellow` · `1x1_purple` | 야채 참치 · 살코기 참치 · 고추참치 | 47, 214 · 211, 213 · 375, 222 |
+
+- 판 좌표는 카메라 화면에서 잰 값(±5 mm)이다. `cell.yaml` `slots`에는 base_link 값을 쓰고, 로봇은 자리마다 교시한 `SLOT_PICK_Sn` 점으로 집는다.
+- 테두리 바깥 눈금(긴 변 135·285 mm, 짧은 변 95·165 mm)은 칸 경계이다. 블록은 칸 가운데에 둔다.
+- 용량: 1x1·1x2는 자리마다 4개(경고 2, 위험 1), 2x2는 2개(경고 1, 위험 1).
+
+**지킬 점**
+
+1. **1x2 방향**: 1x2는 긴 쪽이 420 방향이다. 손가락은 앞뒤(260 방향)로 닫혀 25 mm 폭을 잡는다.
+2. **가이드가 없다**: 블록이 밀려도 잡아 줄 벽이 없다. 채울 때 칸 가운데에 맞춰 반듯하게 쌓는다. 모든 자리의 바닥은 테이블 윗면 하나이고, `vision.yaml` `guides.height_mm`은 0이다.
+3. **판 위에 두지 않을 것**: 쇠자처럼 광택 있는 물건은 시험·시연 때 테두리 안팎에서 치운다. 깊이 점이 튀거나 빠진다. 테이프 색은 판정에 쓰지 않는다.
+
+## 4-5. 상자
+상자 두 개(BASIC, PREMIUM)는 바깥 250 × 150 mm, 구멍 9개이고, 받침판과 가이드 벽 구조가 같다. 높이는 모두 받침판 윗면(= 마커 면)을 0으로 잰다. 상자 손잡이는 긴 벽 가운데의 덧댄 판이다 (바깥 벽 4 + 판 4 = 8 mm).
+
+![손목 카메라로 본 PREMIUM 상자와 마커·구멍 인식](docs/visuals/MakingRobot_261202_box_view_detect.jpg) <br />
+> ***BOX_VIEW 자세에서 본 PREMIUM 상자와 인식 결과:*** <br />
+  *분홍 사각형은 ArUco 마커(ID 11, 15 mm) 검출 결과이고 빨간 변이 마커 +x 방향이다. 초록 사각형은 마커 자세에 붙인 방향 180°를 더하고 `boxes.yaml` 구멍 표를 놓아 계산한 구멍 9개(0·1 2x2, 2~5 1x2, 6~8 1x1)로, `locate_box` 디버그 화면과 같은 색과 모양으로 원영상 위에 그렸다. 사각형 크기는 구멍에 드는 블록 윗면이다.*
+
+![상자 단면과 잡기 판정](docs/visuals/MakingRobot_261203_box_section.png) <br />
+> ***상자 단면과 잡기 판정:*** <br />
+  *높이는 축척대로이고 가로는 대략이다.*
+
+| 높이 (받침판 윗면 = 0) | 실측 (mm) | `boxes.yaml` |
+|---|---|---|
+| 상자 안 바닥 (2x2가 놓이는 면) | −25 (BASIC은 4 mm 판 윗면) | `structure.plate_above_floor_mm` 25.0 |
+| 가이드 벽 윗면 | +11 | `structure.guide_wall_mm` 11.0 |
+| 가이드 벽 윗면에서 블록이 놓이는 면까지 | 1x1·1x2 11, 2x2 36 | `structure.depth_by_size_mm` |
+| 끼운 블록 윗면 (2x2 손잡이 윗면 포함) | 세 크기 모두 +25 | `structure.seated_top_by_size_mm` |
+| 바깥 벽 윗면 | BASIC 24·25, PREMIUM 21·23 | 상자마다 `wall_top_mm` 25.0 / 23.0 |
+| 책상 면 (바닥판 아랫면) | −29. 바깥 높이 평균 54, 낮은 곳 52 | `cell.yaml` `box_jig` 높이 0.056 m |
+
+| 상자 | 마커 | 구멍 | 상태 |
+|---|---|---|---|
+| PREMIUM | ID 11, 15 mm, 가운데 띠, 180° 돌려 붙음 (`box_marker_yaw_deg` 11: 180) | 0·1 2x2, 2~5 1x2, 6~8 1x1. 시연은 교시 `HOLE_PLACE_n`을 써서 설계 xy를 쓰지 않음 | ● 구현 |
+| BASIC | ID 10, 15 mm, 2x2 구멍과 모퉁이 사이 | 0 2x2, 1·2 1x2, 3~8 1x1. 구멍 xy는 설계값이라 마커 자리와 맞지 않음 | ○ 미구현 (실측 전) |
+
+**지킬 점**: 상자를 새로 만들면 2x2 손잡이 윗면이 옆 1x1 윗면과 같은지 먼저 본다. BASIC 구멍을 실측하기 전에는 실물 BASIC 주문을 하지 않는다 (가짜 모드는 그대로 써도 된다).
+
+[▲ 목차](#목차)
+
+---
+# 5. 소프트웨어 구성
+| 계층 | 패키지 및 구성 요소 | 역할 |
+|---|---|---|
+| 운영체제 · 미들웨어 | Ubuntu 22.04 LTS <br /> ROS 2 Humble | 전체 노드 실행 환경과 노드 사이 통신(DDS) |
+| 작업 흐름 | `kitting_task_manager` (py_trees) | 주문 검사, 순서 계획, 행동 트리로 단계 00~08 진행, 결과 코드 처리, 재고 표, 관리자 버튼 창, 보고서, 시연 모드 |
+| 비전 | `kitting_vision` (OpenCV, ArUco `DICT_4X4_50`) | 요청이 올 때 손목 카메라 영상으로 블록·상자·재고 판정, Hand-Eye 정적 TF, 실시간 검출 영상 |
+| 로봇 제어 | `kitting_motion` | Command Server 문자열 명령으로 FR5와 그리퍼 제어, 교시 경로 Pick·Place, 상자 꺼내기, 정지와 해제, 로봇 상태·관절 발행 |
+| 화면 · 데이터 | `kitting_dashboard` (FastAPI + rclpy, Three.js) <br /> `kitting_recorder` (SQLite) | 웹 대시보드(main · camera · record), 3D 셀 모델, 화면 E-STOP <br /> 주문·시도·이벤트·재고·영상 기록과 보고서 파일 |
+| 웹캠 · 안전 | `kitting_webcam` (OpenCV, YOLO11n) | 고정 웹캠 영상 발행, 사람 감지 정지(person_guard) |
+| 시험 | `kitting_fake` | 가짜 비전·모션·웹캠과 오류 주입 (로봇 없이 흐름 시험) |
+| 공통 | `kitting_interfaces` <br /> `kitting_bringup` | msg 14 · srv 11 · action 3, 결과 코드 <br /> `kitting.launch.py`, 설정 YAML 9개, 가짜 시나리오, URDF |
+| 외부 | `fairino_hardware_v3_9_7` (`ros2_cmd_server`), `realsense2_camera`, `web_video_server`, `robot_state_publisher` | 로봇 명령 서버, 카메라 드라이버, MJPEG 영상 서버, 관절 TF |
+
+[▲ 목차](#목차)
+
+---
+# 6. 시스템 아키텍처
+패키지마다 노드 하나를 두고, 작업 관리 노드(`kitting_task_manager`)가 흐름을 지휘한다. 대시보드는 작업 관리 노드하고만 주고받고, 로봇 명령은 모션 노드(`kitting_motion`)만 보낸다. 예외는 정지 두 가지이다. 화면 E-STOP 버튼과 웹캠의 사람 감지 정지는 모션 노드의 `/motion/emergency_stop`을 바로 부른다. 실행은 `kitting.launch.py` 하나로 하고 `mode:=real` / `mode:=fake`로 실물과 가짜 노드를 바꾼다.
+
+## 6-1. 시스템 설계도
 ```mermaid
 flowchart TB
     classDef pa fill:#E0F2EF,stroke:#0F766E,color:#1F2937
@@ -86,112 +295,339 @@ flowchart TB
     classDef pw fill:#ECEDEF,stroke:#4B5563,color:#1F2937
     classDef px fill:#F5F7FA,stroke:#6B7280,color:#1F2937
     classDef stop fill:#FBEBEB,stroke:#C62828,color:#7F1D1D
+    classDef todo fill:#F3F4F6,stroke:#9CA3AF,color:#6B7280,stroke-dasharray:4 3
 
-    subgraph UI["화면 · 브라우저"]
-        estop["E-STOP 버튼 🟢<br/>모든 화면 같은 자리"]
-        browser["주문 · 작업 현황 · 재고<br/>기록 탭 · 버튼 창<br/>재고 위험 팝업"]
+    subgraph UI["브라우저"]
+        estop["E-STOP 버튼"]
+        browser["main · camera · record<br/>주문 · 작업 현황 · 버튼 창<br/>재고 · 카메라 · 3D 모델 · 기록"]
     end
 
-    subgraph PD["D · kitting_dashboard"]
-        dash["kitting_dashboard<br/>FastAPI + rclpy 🟢"]
-        vid["web_video_server<br/>D435 · 웹캠 영상"]
+    subgraph PD["화면 · 데이터"]
+        dash["kitting_dashboard<br/>FastAPI + rclpy :8000"]
+        vid["web_video_server<br/>영상 :8080"]
+        rec["kitting_recorder<br/>SQLite · JSON · CSV · 영상"]
     end
 
-    subgraph PC["C · kitting_task_manager"]
-        tm["kitting_task_manager<br/>주문 검사 · 순서 계획<br/>행동 트리 · 재시도 판단<br/>재고 표 · 보고서"]
+    subgraph PC["작업 흐름"]
+        tm["kitting_task_manager<br/>py_trees 행동 트리<br/>단계 00~08 · 시연 모드"]
     end
 
-    subgraph PA["A · kitting_vision"]
-        vis["kitting_vision<br/>서비스 5종<br/>Hand-Eye 정적 TF"]
+    subgraph PA["비전"]
+        vis["kitting_vision<br/>서비스 5개 · Hand-Eye TF<br/>실시간 검출 영상"]
     end
 
-    subgraph PB["B · kitting_motion"]
-        mot["kitting_motion<br/>액션 3 · 서비스 4<br/>로봇 명령은 여기서만"]
+    subgraph PB["모션"]
+        mot["kitting_motion<br/>액션 3 · 서비스 4<br/>교시 경로 · 좌표 계획"]
     end
 
-    subgraph PW["W · 담당 D"]
-        web["kitting_webcam<br/>웹캠 영상 발행<br/>이송 확인 M3까지 끔 🟢"]
+    subgraph PW["웹캠"]
+        web["kitting_webcam<br/>/webcam/image_raw"]
+        guard["person_guard<br/>YOLO 사람 감지"]
     end
 
-    subgraph PR["D · 기록"]
-        rec["kitting_recorder<br/>기록은 이 노드만"]
-        db[("kitting.db<br/>보고서 JSON · CSV")]
-    end
-
-    subgraph EXT["공식 패키지 · 장치"]
+    subgraph EXT["외부 패키지 · 장치"]
         rs["realsense2_camera<br/>D435 손목 카메라"]
-        cmd["ros2_cmd_server<br/>FR5 + PGEA-100-40"]
-        mg["move_group<br/>IK · 충돌 확인만"]
-        usb["USB 웹캠 C922 🟢"]
+        cmd["ros2_cmd_server<br/>FR5 + PGEA-100-40<br/>따로 실행"]
+        mg["move_group ○<br/>실행 구성에 없음"]
+        usb["Logitech C922"]
     end
 
-    subgraph COM["공통 패키지"]
-        itf["kitting_interfaces<br/>msg 14 · srv 11 · action 3"]
-        bring["kitting_bringup<br/>mode:=real · fake<br/>config YAML 8개"]
-        fake["kitting_fake<br/>가짜 노드 · 오류 주입"]
-    end
-
-    browser <-->|"HTTP · WebSocket :8000"| dash
-    estop ==>|"화면 E-STOP"| dash
-    browser <-.->|"MJPEG :8080"| vid
-    dash <-->|"srv 주문 · 버튼 · 재고파악<br/>topic 상태 · 안내 · 보고서"| tm
-    tm <-->|"srv 5종"| vis
-    tm <-->|"action 3 · srv 3<br/>/robot/status 10 Hz"| mot
-    dash ==>|"/motion/emergency_stop<br/>C를 거치지 않음"| mot
+    browser <-->|"HTTP · WebSocket"| dash
+    estop -->|"/api/estop"| dash
+    browser <-.->|"MJPEG"| vid
+    dash <-->|"주문 · 버튼<br/>상태 · 안내 · 재고"| tm
+    tm <-->|"서비스 5개"| vis
+    tm <-->|"액션 3 · 서비스 3<br/>/robot/status 10 Hz"| mot
+    dash -->|"/motion/emergency_stop"| mot
+    guard -->|"/motion/emergency_stop"| mot
     tm -->|"보고서 · 이벤트 · 재고"| rec
-    rec -->|"쓰기"| db
-    dash -.->|"읽기 전용"| db
-    tm -.->|"check_held_block"| web
-    vis ---|"컬러 · 깊이 구독"| rs
+    tm -.->|"○ check_held_block"| web
+    vis ---|"컬러 · 깊이"| rs
     mot <-->|"명령 · 상태"| cmd
-    mot -->|"/joint_states"| mg
+    mot -.->|"○ /compute_ik"| mg
     web --- usb
-    rs ~~~ itf
-    cmd ~~~ bring
-    mg ~~~ fake
+    web -->|"영상"| guard
+    vis -->|"/vision/live_image"| dash
+    vis -->|"판정 그림"| rec
+    web -->|"웹캠 영상"| rec
+    dash -->|"kitting.db 읽기 (record)"| rec
 
-    class browser,dash,rec,db,vid pd
-    class estop stop
+    class browser,dash,rec,vid pd
+    class estop,guard stop
+    class mg todo
     class tm pc
     class vis pa
     class mot pb
     class web,usb pw
-    class rs,cmd,mg,itf,bring,fake px
+    class rs,cmd px
     style UI fill:transparent,stroke:#7E22CE
     style PD fill:transparent,stroke:#7E22CE
-    style PR fill:transparent,stroke:#7E22CE
     style PC fill:transparent,stroke:#1D4ED8
     style PA fill:transparent,stroke:#0F766E
     style PB fill:transparent,stroke:#C2410C
     style PW fill:transparent,stroke:#4B5563
     style EXT fill:transparent,stroke:#9CA3AF
-    style COM fill:transparent,stroke:#9CA3AF
-    linkStyle 1,6 stroke:#C62828,stroke-width:3px
+    linkStyle 1,6,7 stroke:#C62828,stroke-width:2px
+```
+> *빨간 선은 정지 경로이다. 점선과 ○는 설계에는 있으나 실행 구성에 없는 연결이다. 공통 패키지 `kitting_interfaces`, `kitting_bringup`, `kitting_fake`는 그림에서 뺐다.*
+
+## 6-2. 시스템 구성도
+장치, ROS 2 노드, 화면을 한 장에 그린 구성도이다 (D05, D07과 같은 그림).
+
+![시스템 구성도](docs/visuals/MakingRobot_261203_system_diagram.png) <br />
+> ***시스템 구성도***
+
+[▲ 목차](#목차)
+
+---
+# 7. ROS 2 패키지 구조
+저장소 폴더가 곧 colcon 작업 공간이다. 팀이 만든 패키지는 모두 `kitting_` 접두를 쓰고, FAIRINO 공식 패키지(`frcobot_ros2`)는 다른 작업 공간에서 빌드해 `source`로 겹쳐 쓴다 ([16-2](#16-2-fairino-ros-2-패키지-frcobot_ros2)).
+
+## 7-1. 테이블 요약
+| 패키지 | 빌드 | 담당 | 하는 일 | 규모 (Python 줄 · 시험 함수) | 상태 |
+|---|---|---|---|---|---|
+| `kitting_task_manager` | ament_python | 박준영 | 주문 검사, 순서 계획, py_trees 행동 트리, 결과 코드 처리, 재고 표, 보고서, 시연 모드 | 12,584 · 246 | ● 구현 |
+| `kitting_vision` | ament_python | 문강호 | 서비스 5개(`check_calibration`, `detect_block`, `estimate_stock`, `locate_box`, `inspect_box`), Hand-Eye 정적 TF, 판정 그림 `/vision/debug_image`, 실시간 검출 영상 `/vision/live_image` | 8,605 · 87 | ● 구현. YOLO 보조 검출은 ○ 미구현 (머지하지 않음) |
+| `kitting_motion` | ament_python | 임현진 | 액션 `go_pose`·`pick`·`place`, 서비스 `get_grip_state`·`emergency_stop`·`reset_stop`·`check_reach`, `/robot/status` 10 Hz, `/joint_states`, TCP TF, 교시 경로 집기·놓기와 상자 꺼내기, `pick_place` 시험 명령 | 5,603 · 111 | ● 구현. CheckReach(move_group 없음)와 충돌 물체는 ○ 미구현 |
+| `kitting_dashboard` | ament_python | 박봉현 | FastAPI + rclpy 화면 서버. 주문, 작업 현황과 버튼 창, 재고, 로그, 카메라 화면, 3D 셀 모델, 기록 조회, 화면 E-STOP | 약 2,230 + JS 1,320 · 22 | ● 구현. 수동 운전, 재고파악 버튼은 ○ 미구현 |
+| `kitting_recorder` | ament_python | 박봉현 | SQLite 표 6개와 주문별 JSON·CSV, 실패·06 검사·구멍 완료 순간의 판정 그림과 웹캠 영상(JPEG) | 1,338 · 14 | ● 구현 |
+| `kitting_webcam` | ament_python | 박봉현 | 고정 웹캠 영상 발행(`/webcam/image_raw`), 끊기면 다시 연결, 사람 감지 정지(`person_guard`) | 약 780 · 7 | ● 구현. 든 블록 확인(CheckHeldBlock)은 ○ 미구현 |
+| `kitting_fake` | ament_python | 박준영 | 가짜 비전·모션·웹캠과 오류 주입 | 4,393 · 52 | ● 구현. `fake_cmd_server`는 실행 구성에 없음 (○) |
+| `kitting_bringup` | ament_cmake | 공통 | `kitting.launch.py`, 설정 YAML 9개, 가짜 시나리오, URDF | 519 · 0 | ● 구현 |
+| `kitting_interfaces` | ament_cmake | 공통 | msg 14, srv 11, action 3, 결과 코드 | 30파일 | ● 구현 |
+
+## 7-2. 트리 구조 (핵심 파일)
+```text
+📦makingrobot_main_project_03
+ ┣ 📂src
+ ┃ ┣ 📂kitting_bringup                     # 통합 실행과 셀 설정 (모든 노드가 여기 값을 읽는다)
+ ┃ ┃ ┣ 📂launch
+ ┃ ┃ ┃ ┗ 📜kitting.launch.py               # mode:=real|fake 하나로 전체 실행, 카메라·웹캠·사람 감지·대시보드 인자
+ ┃ ┃ ┣ 📂config
+ ┃ ┃ ┃ ┣ 📜cell.yaml                       # 셀 위치, 교시 자세(poses_deg), 교시 점(taught_points_mm), 플랜지·TCP
+ ┃ ┃ ┃ ┣ 📜boxes.yaml                      # BASIC·PREMIUM 상자 구멍과 높이 구조
+ ┃ ┃ ┃ ┣ 📜products.yaml                   # 품목 코드, 화면 이름, 자리
+ ┃ ┃ ┃ ┣ 📜task.yaml                       # 시도 횟수, 시연 모드(demo_mode, demo_sequence)
+ ┃ ┃ ┃ ┣ 📜vision.yaml                     # 카메라 값, HSV 6색, 판정 기준, 실시간 검출
+ ┃ ┃ ┃ ┣ 📜hand_eye.yaml                   # flange → camera_link 보정 결과
+ ┃ ┃ ┃ ┣ 📜gripper.yaml                    # % ↔ mm 대응표, 잡음 판정
+ ┃ ┃ ┃ ┣ 📜webcam.yaml                     # C922 영상, 사람 감지 정지(kitting_person_guard)
+ ┃ ┃ ┃ ┗ 📜dashboard.yaml                  # 화면 토픽, 기록 폴더
+ ┃ ┃ ┣ 📂fake_scenarios                    # basic_ok, premium_ok (가짜 모드 시나리오)
+ ┃ ┃ ┗ 📂urdf
+ ┃ ┃   ┗ 📜kitting_model.urdf
+ ┃ ┣ 📂kitting_task_manager                # 작업 흐름 (지휘 노드)
+ ┃ ┃ ┗ 📂kitting_task_manager
+ ┃ ┃   ┣ 📜node.py                         # 주문 접수, 서비스·액션 호출, 상태·안내 발행
+ ┃ ┃   ┣ 📜order.py · validate.py          # 주문 검사 (4xx 거부)
+ ┃ ┃   ┣ 📜planner.py                      # 구멍 순서 계획
+ ┃ ┃   ┣ 📜policy.py · codes.py            # 결과 코드 → 재시도·정지·보충 대기 결정
+ ┃ ┃   ┣ 📜prompt.py                       # 관리자 버튼 창 (상황별 허용 버튼)
+ ┃ ┃   ┣ 📜inventory.py                    # 자리별 재고 표, 경고·위험
+ ┃ ┃   ┣ 📜cell_state.py                   # 셀 상태 7개와 전이
+ ┃ ┃   ┣ 📜report.py                       # 주문 보고서
+ ┃ ┃   ┗ 📂tree                            # py_trees 행동 트리 (trees.py, behaviours.py)
+ ┃ ┣ 📂kitting_vision                      # 비전 (요청이 올 때만 판정)
+ ┃ ┃ ┗ 📂kitting_vision
+ ┃ ┃   ┣ 📜node.py                         # 서비스 5개, Hand-Eye 정적 TF
+ ┃ ┃   ┣ 📜frame_source.py                 # 컬러·깊이·camera_info 묶음, TF 조회
+ ┃ ┃   ┣ 📜color_segmentation.py           # HSV 6색 분할
+ ┃ ┃   ┣ 📜block_analyzer.py               # 블록 크기·자세·집기 위치
+ ┃ ┃   ┣ 📜stock.py                        # 보관대 한 장으로 재고 세기
+ ┃ ┃   ┣ 📜marker.py                       # ArUco 마커 자세, 상자 종류
+ ┃ ┃   ┣ 📜inspector.py                    # 구멍 판정 (끼운 뒤, 06 검사)
+ ┃ ┃   ┣ 📜geometry.py                     # 영상 ↔ base_link 좌표
+ ┃ ┃   ┣ 📜live_view.py · debug_view.py    # 실시간 검출 영상, 판정 그림
+ ┃ ┃   ┗ 📜config.py                       # vision.yaml 읽기와 검사
+ ┃ ┣ 📂kitting_motion                      # 로봇 제어 (Command Server 로만 움직인다)
+ ┃ ┃ ┗ 📂kitting_motion
+ ┃ ┃   ┣ 📜node.py                         # 액션 3개, 서비스 4개
+ ┃ ┃   ┣ 📜motions.py                      # Pick·Place 계획, 교시 경로, 상자 꺼내기
+ ┃ ┃   ┣ 📜robot_io.py                     # Command Server 명령 문자열 (MoveJ, MoveL, 그리퍼)
+ ┃ ┃   ┣ 📜gripper.py                      # % ↔ mm, 잡음 판정
+ ┃ ┃   ┣ 📜state_bridge.py                 # /nonrt_state_data → /robot/status, /joint_states
+ ┃ ┃   ┣ 📜tcp_tf.py                       # wrist3_link → flange → tcp 정적 TF
+ ┃ ┃   ┣ 📜pose_conv.py · reach.py         # 자세 변환, 도달 확인
+ ┃ ┃   ┗ 📜pick_place_cli.py               # ros2 run kitting_motion pick_place
+ ┃ ┣ 📂kitting_dashboard                   # 웹 화면
+ ┃ ┃ ┣ 📂kitting_dashboard
+ ┃ ┃ ┃ ┣ 📜server.py                       # FastAPI 주소 (/api/orders, /api/estop, /api/records ...)
+ ┃ ┃ ┃ ┣ 📜ros_bridge.py · task_link.py    # ROS 토픽·서비스 연결
+ ┃ ┃ ┃ ┣ 📜cell_model.py                   # 순정 URDF + cell.yaml → 3D 셀 모델
+ ┃ ┃ ┃ ┗ 📜record_store.py                 # kitting.db 읽기 (record 페이지)
+ ┃ ┃ ┣ 📂static                            # index.html(main), camera.html, record.html, js, css
+ ┃ ┃ ┗ 📜run_dashboard.sh                  # .venv-dashboard 로 서버 실행
+ ┃ ┣ 📂kitting_recorder                    # 기록 (SQLite 에 쓰는 유일한 노드)
+ ┃ ┃ ┗ 📂kitting_recorder
+ ┃ ┃   ┣ 📜node.py · database.py           # 구독과 표 6개
+ ┃ ┃   ┣ 📜image_capture.py                # 실패·검사·구멍 완료 순간 영상 저장
+ ┃ ┃   ┣ 📜hole_status.py                  # 구멍 최종 상태 정하기
+ ┃ ┃   ┗ 📜report_writer.py                # JSON·CSV 보고서
+ ┃ ┣ 📂kitting_webcam                      # 고정 웹캠과 사람 감지 정지
+ ┃ ┃ ┗ 📂kitting_webcam
+ ┃ ┃   ┣ 📜node.py · capture.py            # C922 영상 발행, 다시 연결
+ ┃ ┃   ┣ 📜person_guard.py                 # YOLO 사람 감지 → /motion/emergency_stop
+ ┃ ┃   ┗ 📜guard_logic.py                  # ROI 겹침, 연속 프레임 판정
+ ┃ ┣ 📂kitting_fake                        # 가짜 비전·모션·웹캠, 오류 주입(injector.py)
+ ┃ ┗ 📂kitting_interfaces                  # msg 14 · srv 11 · action 3
+ ┣ 📂docs
+ ┃ ┣ 📂documents                           # 설계 문서 PDF · DOCX (21절)
+ ┃ ┗ 📂visuals                             # README 그림
+ ┣ 📂scripts                               # setup-git-hooks.sh
+ ┣ 📜COMMIT_RULES.md                       # 브랜치 · PR 규칙
+ ┗ 📜CONVENTIONS.md                        # 이름 · 코드 규칙
 ```
 
-### 2.2 패키지 구조 상세
+## 7-3. 패키지 구성도
+비전 패키지 구성도는 [10절](#10-비전)에 있다. 상자 하나가 파일(모듈) 하나이고 위 작은 글씨가 파일 이름이다. 실선은 호출, 점선은 토픽 발행 · 구독이다.
 
-![패키지 구성도](docs/visuals/MakingRobot_261124_structure.png)
+![공통 패키지 구성도](docs/visuals/MakingRobot_261203_pkg_common.png) <br />
+> ***공통 패키지 구성도:*** <br />
+  *`kitting_bringup` 실행 인자와 띄우는 노드, 설정 YAML 9개와 읽는 패키지, `kitting_interfaces`의 msg · srv · action과 제공하는 쪽, `kitting_fake` 가짜 노드.*
 
-### 2.3 책임자 및 담당 파트
+![kitting_motion 구성도](docs/visuals/MakingRobot_261203_pkg_motion.png) <br />
+> ***kitting_motion 구성도:*** <br />
+  *다른 노드 → `MotionNode` 처리 ①~⑥ → 동작 · 계획 · 그리퍼 → Command Server 통신 · 상태 · 좌표. 빨간 선은 정지 경로이다.*
 
-| 파트 | 패키지 · 노드 | 담당 | 하는 일 |
+![kitting_task_manager 구성도](docs/visuals/MakingRobot_261203_pkg_task_manager.png) <br />
+> ***kitting_task_manager 구성도:*** <br />
+  *노드 → 판단 · 데이터 모듈 → 행동 트리 순서로, 부르는 노드와 그 단계에서 끝나는 결과 코드를 함께 적었다.*
+
+![kitting_dashboard 구성도](docs/visuals/MakingRobot_261203_pkg_dashboard.png) <br />
+> ***kitting_dashboard 구성도:*** <br />
+  *브라우저 페이지(main · camera · record) → 서버(app, 설정, 상태 저장, ROS 다리) → 다른 노드. 정지는 `POST /api/estop`을 거쳐 모션 노드로 바로 간다.*
+
+![kitting_recorder 구성도](docs/visuals/MakingRobot_261203_pkg_recorder.png) <br />
+> ***kitting_recorder 구성도:*** <br />
+  *받는 토픽 → `KittingRecorder` → SQLite · 주문 보고서 · 영상 JPEG 저장. record 페이지는 이 파일을 읽기만 한다.*
+
+![kitting_webcam 구성도](docs/visuals/MakingRobot_261203_pkg_webcam.png) <br />
+> ***kitting_webcam 구성도:*** <br />
+  *웹캠 노드(C922, 10 Hz)와 사람 감지 정지 노드(YOLO, 연속 3프레임, ROI). 정지는 화면 E-STOP과 같은 `/motion/emergency_stop`을 부른다.*
+
+[▲ 목차](#목차)
+
+---
+# 8. Topic / Service / Action
+모든 Pose는 `base_link` 기준이고 단위는 m, rad, 초이다. 타입은 따로 적지 않으면 `kitting_interfaces`이다.
+
+## 8-1. Topic
+| 이름 | 타입 | 발행 | 구독 |
 |---|---|---|---|
-| A 비전 | `kitting_vision` | 문강호 | 요청이 올 때만, 로봇이 멈춘 뒤 영상으로 블록·상자·재고 판정(전체 보기 → 자리 위 0.3 m 두 단계), 상자 마커와 2x2 구멍 수로 상자 종류 확인, Hand-Eye TF |
-| B 모션 | `kitting_motion` | 임현진 | Command Server로 로봇·그리퍼 제어(블록 집기·넣기, 상자 꺼내기 `SOURCE_BOX`·`TARGET_JIG`), `/joint_states`·`/robot/status`, 단위 변환 |
-| C 흐름·복구 | `kitting_task_manager`, `kitting_fake` | 박준영 | 주문 검사, 순서 계획, 행동 트리, 결과 코드 처리, 재고 표, 가짜 노드 |
-| D 화면·데이터 | `kitting_dashboard`, `kitting_recorder` | 박봉현 | 화면 서버, 기록(SQLite·보고서), 통합, 고정 웹캠 |
-| W 웹캠 | `kitting_webcam` | 박봉현 (D) 🟢 11/19 | 고정 웹캠 C922 Pro Stream(🟢 11/24) 영상 발행. 이송 중 든 블록 확인은 🟢 M3까지 끔(11/23 확정, 그동안 C가 건너뜀), 그 뒤 켤지는 V4로 정함. 🔴 위치 미정 |
+| `/task/state` | `TaskState` | kitting_task_manager | 대시보드, person_guard |
+| `/task/prompt` | `OperatorPrompt` | kitting_task_manager | 대시보드 |
+| `/task/event` | `TaskEvent` | kitting_task_manager (person_guard는 정지 때 한 줄) | 대시보드, recorder |
+| `/task/order_report` | `OrderReport` | kitting_task_manager | recorder |
+| `/inventory/state` | `InventoryState` | kitting_task_manager | 대시보드, recorder |
+| `/robot/status` | `RobotStatus` (10 Hz) | kitting_motion | kitting_task_manager |
+| `/joint_states` | `sensor_msgs/JointState` | kitting_motion | robot_state_publisher, 대시보드 |
+| `/vision/debug_image` | `sensor_msgs/Image` | kitting_vision (서비스 판정 그림) | 대시보드, recorder |
+| `/vision/live_image` | `sensor_msgs/Image` | kitting_vision (실시간 검출) | 대시보드 |
+| `/webcam/image_raw` | `sensor_msgs/Image` (640 × 360, 10 fps 이하) | kitting_webcam | 대시보드, recorder, person_guard |
+| `/person_guard/image` | `sensor_msgs/Image` | person_guard (사람 상자·ROI) | 대시보드 |
+| `/camera/camera/color/image_raw` 외 | `sensor_msgs/Image`, `CameraInfo` | realsense2_camera | kitting_vision |
 
-## 3. 주문 1건 처리 흐름
+## 8-2. Service
+| 이름 | 타입 | 서버 | 부르는 쪽 | 상태 |
+|---|---|---|---|---|
+| `/order/submit` | `SubmitOrder` | kitting_task_manager | 대시보드 | ● 구현 |
+| `/operator/command` | `OperatorCommand` | kitting_task_manager | 대시보드 (관리자 버튼) | ● 구현 |
+| `/inventory/request_scan` | `RequestInventoryScan` | kitting_task_manager | 화면 버튼 없음 | ● 구현 · 버튼 ○ |
+| `/vision/check_calibration` | `CheckCalibration` | kitting_vision | kitting_task_manager | ● 구현 |
+| `/vision/detect_block` | `DetectBlock` | kitting_vision | kitting_task_manager | ● 구현 |
+| `/vision/estimate_stock` | `EstimateStock` | kitting_vision | kitting_task_manager | ● 구현 |
+| `/vision/locate_box` | `LocateBox` | kitting_vision | kitting_task_manager | ● 구현 |
+| `/vision/inspect_box` | `InspectBox` | kitting_vision | kitting_task_manager | ● 구현 |
+| `/motion/get_grip_state` | `GetGripState` | kitting_motion | kitting_task_manager | ● 구현 |
+| `/motion/emergency_stop` | `std_srvs/Trigger` | kitting_motion | 대시보드 (E-STOP), person_guard | ● 구현 |
+| `/motion/reset_stop` | `std_srvs/Trigger` | kitting_motion | kitting_task_manager (정지 해제) | ● 구현 |
+| `/motion/check_reach` | `CheckReach` | kitting_motion | kitting_task_manager | ○ 미구현 (move_group 없음) |
+| `/webcam/check_held_block` | `CheckHeldBlock` | (kitting_webcam) | kitting_task_manager | ○ 미구현 |
+| `/fairino_remote_command_service` | `fairino_msgs/RemoteCmdInterface` | ros2_cmd_server | kitting_motion | ● 구현 |
 
-정상 흐름(3.2)과 예외 처리(3.3)를 나눠 그렸습니다. 주문마다 05의 처음에 로봇이 상자 대기 자리(보관 테이블 위, 로봇 앞과 가까운 쪽, 7.2.1)에서 주문한 빈 상자를 꺼내 지그에 놓고, 상자 안 15 mm 마커(ID 10 BASIC, 11 PREMIUM)와 2x2 구멍 수로 종류를 확인합니다 (🟢 11/24). 완성 상자를 꺼내고 대기 자리에 빈 상자를 채우는 일은 사람이 합니다. 재고는 높은 곳의 전체 보기(`SHELF_VIEW_ALL`)로 먼저 보고, 집을 자리 위 0.3 m에서 다시 봅니다 (🟢 11/24 두 단계 보기). 블록은 자리 안에 펼쳐 두고, 겹친 곳은 깊이로 셉니다. 구멍 하나는 ⑥~⑪ 여섯 단계를 거치고, 구멍은 `hole_index` 순서(2x2 쪽 끝부터)로 채웁니다 (D02, D06 4절, D03 FR-307). 블록은 가이드 벽 윗면과 이웃 블록 윗면 중 높은 쪽보다 1~3 mm 위에서 놓아 떨어뜨립니다 (🟢 11/24). 구멍마다 진행 상태는 `TaskState.hole_status`로 화면에 보냅니다 (🟢 11/23).
+## 8-3. Action
+| 이름 | 타입 | 서버 | 부르는 쪽 | 하는 일 |
+|---|---|---|---|---|
+| `/motion/go_pose` | `GoPose` | kitting_motion | kitting_task_manager | 이름 붙은 자세(HOME, BOX_VIEW, SHELF_VIEW_ALL, SAFE_LIFT 등)로 MoveJ |
+| `/motion/pick` | `Pick` | kitting_motion | kitting_task_manager, `pick_place` | 자리·상자·좌표에서 집기. pose를 비우면 교시 경로 |
+| `/motion/place` | `Place` | kitting_motion | kitting_task_manager, `pick_place` | 구멍·지그·NG 판에 놓기. pose를 비우면 교시 경로 |
 
-### 3.1 전체 흐름
+## 8-4. 결과 코드
+숫자 하나로 판단하고 문자열은 비교하지 않는다. 백의 자리가 처리 분류이다 (`ResultCode.msg`).
 
-![주문 흐름도](docs/visuals/MakingRobot_261124_flowchart.png)
+| 분류 | 코드 |
+|---|---|
+| 0 성공 | `OK` 0 |
+| 1xx 재시도 | 101 블록 못 찾음 · 102 집을 틈 없음 · 103 빈손 · 104 폭 이상 · 105 놓쳐 자리로 돌아감 · 106 든 블록이 다름 · 107 덜 끼워짐 · 108 구멍에 틀린 블록 · 109 빈 구멍 |
+| 2xx 즉시 정지 | 201 자리 품목 다름 · 202 보호 정지 · 203 낙하 · 204 상자 문제 · 205 상자 위 남는 블록 · 206 노드 응답 없음 · 207 로봇 오류 · 208 이동 실패 · 209 취소 · 210 화면 E-STOP · 211 보정 점검 실패 |
+| 3xx 보충 대기 | 301 자리 비었음 |
+| 4xx 요청 거부 | 401 잘못된 주문 · 402 주문 때 재고 0 · 403 작업 중 · 404 지금 쓸 수 없는 명령 |
 
-### 3.2 정상 흐름
+[▲ 목차](#목차)
+
+---
+# 9. 작업 흐름과 셀 상태
+노드가 시작하면 자가 점검과 시작 재고 스캔을 마치고 주문을 기다린다. 주문이 오면 `task.yaml` `demo_mode`에 따라 시연 흐름(9-2)이나 정상 흐름(9-3)으로 상자 하나를 채운 뒤 다시 기다린다. 완성 상자를 꺼내고 대기 자리에 빈 상자를 채우는 일은 사람이 한다. 구멍마다 진행 상태는 `TaskState.hole_status`로 화면에 보낸다.
+
+## 9-1. 전체 흐름
+![운영 흐름 활동도](docs/visuals/MakingRobot_261203_operation_flow.png) <br />
+> ***운영 흐름 활동도***
+
+## 9-2. 시연 흐름 (지금 설정)
+`task.yaml` `demo_mode: true`, `demo_box_type: PREMIUM`, `demo_box_pick: true`이다. 주문(`/order/submit`)의 내용은 기록만 하고, `demo_sequence`의 자리 → 구멍 순서로 구멍 9개를 만든다. 모든 집기와 놓기는 교시 자세로 하고, 비전은 시작 자가 점검과 시작 재고 스캔에만 쓴다.
+
+```mermaid
+flowchart TD
+    classDef step fill:#F5F7FA,stroke:#6B7280,color:#1F2937
+    classDef ok fill:#E8F5E9,stroke:#2E7D32,color:#1F2937
+    classDef stop fill:#FBEBEB,stroke:#C62828,color:#7F1D1D
+    classDef todo fill:#F3F4F6,stroke:#9CA3AF,color:#6B7280,stroke-dasharray:4 3
+
+    start(["kitting.launch.py<br/>mode:=real"]) --> s00["00 자가 점검<br/>/robot/status · BOX_VIEW<br/>CheckCalibration"]
+    s00 -->|"실패"| op1{{"WAITING_OPERATOR"}}
+    s00 --> scan["시작 재고 스캔<br/>SHELF_VIEW_ALL<br/>EstimateStock"]
+    scan --> idle(["IDLE · 주문 대기"])
+    idle -->|"/order/submit<br/>내용은 기록만"| plan["구멍 9개 만들기<br/>demo_sequence"]
+
+    subgraph BOX["05 상자 꺼내기 (교시)"]
+        b1["Pick(SOURCE_BOX)<br/>BOX_PICK_PREMIUM"] --> b2["TRANSIT"]
+        b2 --> b3["Place(TARGET_JIG)<br/>JIG_PLACE"]
+    end
+
+    subgraph HOLE["구멍마다 (교시)"]
+        h1["Pick(SOURCE_SLOT)<br/>SLOT_PICK_Sn"] --> h2["① 그리퍼 간격 확인<br/>GetGripState ○ 판정 꺼짐"]
+        h2 --> h3["Place(TARGET_HOLE)<br/>HOLE_PLACE_n<br/>75 % 열고 올라가 다 엶"]
+    end
+
+    plan --> b1
+    b3 --> h1
+    h3 --> more{"남은 구멍?"}
+    more -->|"예"| h1
+    more -->|"아니오"| s08["08 보고서 · HOME<br/>DONE"]
+    h1 -->|"실패 · E-STOP · 사람 감지"| op2{{"WAITING_OPERATOR<br/>RETRY · NEXT<br/>MANUAL_DONE · ABORT"}}
+    h3 -->|"실패 · E-STOP · 사람 감지"| op2
+    s08 --> idle
+
+    class start,s00,scan,idle,plan,b1,b2,b3,h1,h3,more step
+    class h2 todo
+    class s08 ok
+    class op1,op2 stop
+    style BOX fill:transparent,stroke:#C2410C
+    style HOLE fill:transparent,stroke:#1D4ED8
+```
+
+| 순서 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| 자리 → 구멍 | S2 → 8 | S1 → 7 | S3 → 6 | S7 → 5 | S6 → 4 | S8 → 3 | S5 → 2 | S9 → 1 | S4 → 0 |
+| 품목 | 1x1 보라 | 1x1 노랑 | 1x1 주황 | 1x2 보라 | 1x2 노랑 | 1x2 주황 | 1x2 노랑 2 | 2x2 초록 | 2x2 빨강 |
+
+- 자가 점검의 보정 확인은 건너뛴다. 기준 마커가 떨어져 `vision.yaml` `calibration.check_enabled`를 false로 두었고, CheckCalibration은 영상을 받지 않고 OK로 답한다.
+- 04 순서 계획(CheckReach), 재고 전체 보기, 자리 관찰과 재관찰, 이송 중간 확인, 끼운 직후 확인, 06 품질검사, 07 복구는 하지 않는다.
+- `gripper.yaml` `verified`가 false라 GripState가 UNKNOWN이고, 빈손(103)과 폭 이상(104) 판정은 하지 않는다.
+- 버튼: 재시도(RETRY)는 SAFE_LIFT 뒤 집기나 놓기부터 다시 한다. 다음으로 건너뛰기(NEXT)는 그리퍼를 열고 그 구멍을 SKIPPED로 두며, 든 블록은 사람이 치운다. 확인 후 계속(MANUAL_DONE)은 카메라 확인 없이 MANUAL로 기록한다. 주문 중단(ABORT)은 그 자리에서 멈추고 SAFE_LIFT, NG, HOME 이동을 하지 않는다.
+
+## 9-3. 정상 흐름 (demo_mode false)
+주문 내용대로 계획하고 카메라로 보며 채우는 흐름이다. 코드는 ● 구현이고 가짜 노드(`mode:=fake`)로 시험했다. 실물에서는 돌리지 않았다. 좌표로 집는 경로는 `cell.yaml` `slots.*.camera_side`가 비어 있어 실물에서 208로 거부되므로, 실물에서는 집기와 놓기를 교시 자세로 한다. 좌표로 놓을 때는 블록을 구멍 위에서 놓아 떨어뜨리고, 높이는 `cell.yaml` `heights.release_above_plate_mm`(2 mm)로 정한다.
 
 ```mermaid
 flowchart TD
@@ -199,45 +635,40 @@ flowchart TD
     classDef ok fill:#E8F5E9,stroke:#2E7D32,color:#1F2937
     classDef retry fill:#FDF3DC,stroke:#C27C0E,color:#1F2937
     classDef reject fill:#EEF1F5,stroke:#475569,color:#1F2937
+    classDef todo fill:#F3F4F6,stroke:#9CA3AF,color:#6B7280,stroke-dasharray:4 3
 
-    start(["시작 · 노드 연결"]) --> s00["00 자가 점검<br/>그리퍼 · 보정 (실패 211)"]
-    s00 --> scan["시작 재고파악<br/>전체 보기 자세"]
-    scan --> idle(["IDLE · 주문 대기"])
-    idle -->|"/order/submit"| s01["01~03 주문 접수<br/>상자 · 구멍 · 품목 · 재고"]
+    idle(["IDLE · 주문 대기"]) -->|"/order/submit"| s01["01~03 주문 접수<br/>상자 · 구멍 · 품목 · 재고"]
     s01 -->|"걸림"| rej["4xx 요청 거부<br/>로봇은 안 움직임"]
-    s01 -->|"통과 · order_id 발급"| s04["04 순서 계획<br/>PlanOrder · CheckReach<br/>순서는 hole_index"]
+    s01 -->|"통과 · order_id"| s04["04 순서 계획<br/>CheckReach ○<br/>순서는 hole_index"]
 
     subgraph BOX["05 상자 꺼내기"]
-        b1["대기 자리 관찰<br/>LocateBox<br/>마커 · 2x2 구멍 수"] --> b2["상자 집기<br/>Pick(SOURCE_BOX)<br/>긴 벽 가운데"]
-        b2 --> b3["지그에 놓기<br/>Place(TARGET_JIG)"]
-        b3 --> b4["지그에서 확인<br/>LocateBox · 구멍 위치"]
+        b1["대기 자리 관찰<br/>BOX_STAGE_VIEW · LocateBox"] --> b2["Pick(SOURCE_BOX)<br/>긴 벽 가운데 손잡이"]
+        b2 --> b3["Place(TARGET_JIG)"]
+        b3 --> b4["지그에서 확인<br/>BOX_VIEW · LocateBox"]
     end
 
-    subgraph HOLE["05 구멍마다 반복"]
-        h6["⑥ 자리 관찰<br/>자리 위 0.3 m<br/>DetectBlock"] --> h7["⑦ 집기 (2x2는 손잡이)<br/>파지 확인 ①"]
-        h7 --> h8["⑧ 자리 다시 보기<br/>집은 곳 개수 변화"]
-        h8 --> h9["⑨ 이송<br/>파지 확인 ②"]
-        h9 --> h10["⑩ 떨어뜨려 넣기<br/>벽·이웃 위 1~3 mm<br/>파지 확인 ③"]
-        h10 --> h11["⑪ 끼운 직후 확인<br/>InspectBox"]
-        h11 -->|"빈 구멍 · 떨어진 블록"| h12["다시 끼우기 🟢<br/>Pick(SOURCE_POSE)<br/>같은 구멍 · 시도 +1<br/>끼운 뒤 다시 확인"]
+    subgraph HOLE["05 구멍마다"]
+        h6["자리 관찰<br/>SLOT_VIEW_Sn · DetectBlock"] --> h7["집기 · ① 간격 확인"]
+        h7 --> h8["자리 다시 보기<br/>집은 블록이 남았는지"]
+        h8 --> h9["이송 · ② 웹캠 확인 ○"]
+        h9 --> h10["떨어뜨려 넣기<br/>③ 넣기 전 간격"]
+        h10 --> h11["끼운 직후 확인<br/>InspectBox"]
     end
 
     s04 --> b1
-    b4 --> ov["전체 보기<br/>재고 갱신 · 주문마다"]
+    b4 --> ov["전체 보기<br/>SHELF_VIEW_ALL · 재고 갱신"]
     ov --> h6
-    h11 -->|"채워짐"| more{"남은 구멍?"}
-    h12 --> more
-    more -->|"예 · 다음 구멍"| h6
+    h11 --> more{"남은 구멍?"}
+    more -->|"예"| h6
     more -->|"아니오"| s06["06 완성 상자 검사<br/>최대 3번"]
-    s06 -->|"고칠 구멍"| s07["07 복구<br/>NG 트레이 · 다시 집어 넣기<br/>구멍마다 1번 🟢"]
+    s06 -->|"고칠 구멍"| s07["07 복구<br/>NG 판 · 다시 넣기<br/>구멍마다 1번"]
     s07 --> s06
     s06 -->|"모두 합격"| s08["08 보고서 · HOME<br/>DONE"]
-    s08 --> next(["IDLE · 다음 주문"])
-    rej --> back(["IDLE로 돌아감"])
+    s08 --> idle
+    rej --> idle
 
-    class start,idle,s00,scan,s01,s04,b1,b2,b3,b4,ov,h6,h7,h8,h9,h10,h11,s06,next,back step
-    class h12 retry
-    class more step
+    class idle,s01,b1,b2,b3,b4,ov,h6,h7,h8,h10,h11,more,s06 step
+    class s04,h9 todo
     class s08 ok
     class s07 retry
     class rej reject
@@ -245,9 +676,8 @@ flowchart TD
     style BOX fill:transparent,stroke:#C2410C
 ```
 
-### 3.3 예외 처리
-
-결과 코드의 백의 자리로 처리가 갈립니다: 🟢 1xx 재시도 · 2xx 즉시 정지 · 3xx 보충 대기 · 4xx 요청 거부 (D06 5절, D07 3절). 관리자 화면에는 그 상황에서 쓸 수 있는 버튼만, 한 창에 최대 4개 나옵니다 (🟢 11/23, D11 6절). 실패 창은 재시도 · 다음으로 건너뛰기 · 확인 후 계속 · 주문 중단, 보충 창은 보충 완료 · 주문 중단입니다. 시스템 오류 사례 번호는 자리 이름 S1~S9와 겹치지 않게 X1~X4로 씁니다 (🟢 11/23). 상자 꺼내기 실패(K1 상자·마커 없음, K2 마커와 2x2 구멍 수 다름, K3 잡기·놓기 실패)는 재시도 없이 204로 멈춥니다 (🟡 제안, D02·D10).
+## 9-4. 예외 처리
+결과 코드의 백의 자리로 처리가 갈린다: 1xx 재시도 · 2xx 즉시 정지 · 3xx 보충 대기 · 4xx 요청 거부 (D06 5절, D07 3절). 관리자 버튼 창에는 그 상황에서 쓸 수 있는 버튼만, 한 창에 최대 4개 나온다. 실패 창은 재시도 · 다음으로 건너뛰기 · 확인 후 계속 · 주문 중단, 보충 창은 보충 완료 · 주문 중단이다. 상자 꺼내기 실패(K1 상자·마커 없음, K2 마커와 2x2 구멍 수 다름, K3 잡기·놓기 실패)는 재시도 없이 204로 멈춘다.
 
 ```mermaid
 flowchart TD
@@ -260,33 +690,33 @@ flowchart TD
     fail["단계 실패<br/>결과 코드 하나로 판단"] --> cls{"백의 자리"}
     cls -->|"1xx"| left{"이 구멍<br/>시도 남음?"}
     cls -->|"2xx · 204 · 211 포함"| op{{"WAITING_OPERATOR<br/>상황에 맞는 버튼만"}}
-    estop["화면 E-STOP 🟢<br/>어느 단계에서나"] ==>|"210 SOFT_ESTOP<br/>[정지 해제] 뒤"| op
+    estop["화면 E-STOP<br/>사람 감지 정지"] -->|"210 SOFT_ESTOP"| op
     cls -->|"3xx"| rs["WAITING_RESTOCK<br/>보충 대기 · 시도로 안 셈"]
     cls -->|"4xx"| rj["요청 거부<br/>IDLE 유지"]
 
-    left -->|"예 · 최대 3번 🟢"| again["같은 구멍<br/>⑥부터 재시도"]
+    left -->|"예 · 최대 3번"| again["같은 구멍<br/>자리 관찰부터"]
     left -->|"아니오"| op
-    rs -->|"보충 완료"| reob["그 자리만 다시 봄<br/>⑥부터 계속"]
+    rs -->|"보충 완료"| reob["그 자리만 다시 봄<br/>멈춘 구멍부터"]
 
-    op -->|"재시도 · 다음으로 건너뛰기<br/>확인 후 계속"| lift["SAFE_LIFT 뒤 계속<br/>작업 영역 확인 뒤"]
+    op -->|"재시도 · 건너뛰기<br/>확인 후 계속"| lift["SAFE_LIFT 뒤 계속<br/>작업 영역 확인 뒤"]
     op -->|"주문 중단"| ab["ABORTED<br/>08 보고서 · HOME"]
+    rs -->|"주문 중단"| ab
 
     class fail,cls,left,again,reob,lift step
     class op,estop stop
     class rs wait
     class rj reject
     class ab ok
-    rs -->|"주문 중단 🟢"| ab
-    linkStyle 3 stroke:#C62828,stroke-width:3px
 ```
 
-## 4. 셀 상태
+1xx 자동 처리는 원인마다 다르다. 101·102·103·105는 자리 관찰부터 다시 한다. 104는 든 블록을 보관대에 되돌린 뒤, 106은 NG 판에 놓은 뒤 관찰부터 한다. 107은 구멍에서 다시 집어 넣고, 108은 구멍의 틀린 블록을 NG 판에 놓은 뒤 관찰부터 한다. 109는 끼운 뒤 확인에서 나오면 떨어진 블록을 다시 집어(`Pick(SOURCE_POSE)`) 넣는다. 자리 재관찰에서 나온 1xx(105 제외)는 멈춘다 (D06 5.2).
 
-상태 7개, 전이 18개 (D06 3절). 7은 연결 끊김도 포함하고, 8·9·10은 [재시도]·[다음으로 건너뛰기]·[확인 후 계속] 버튼입니다. 화면 E-STOP 전이 16·17은 🟢 11/19 확정, 보충 대기 중 주문 중단(18)은 🟢 11/23 확정입니다.
+## 9-5. 셀 상태
+상태 7개, 전이 18개이다 (D06 3절). 7은 로봇 연결 끊김(1초)도 포함하고, 8·9·10은 재시도·다음으로 건너뛰기·확인 후 계속 버튼이다. 16은 화면 E-STOP과 사람 감지 정지가 함께 쓰는 전이이다.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> RUNNING : 1 시작 · phase 0 자가 점검
+    [*] --> RUNNING : 1 시작 · 00 자가 점검
     RUNNING --> SCANNING_INVENTORY : 2 점검 통과
     RUNNING --> WAITING_OPERATOR : 3 점검 실패
     SCANNING_INVENTORY --> IDLE : 4 스캔 끝
@@ -300,188 +730,113 @@ stateDiagram-v2
     RUNNING --> DONE : 14 모든 구멍과 검사 끝
     DONE --> IDLE : 15 보고서 발행 뒤
     ABORTED --> IDLE : 15 보고서 발행 뒤
-    RUNNING --> WAITING_OPERATOR : 16 화면 E-STOP (210)
-    SCANNING_INVENTORY --> WAITING_OPERATOR : 16 화면 E-STOP
-    WAITING_OPERATOR --> WAITING_OPERATOR : 17 정지 해제 (RESET)
+    RUNNING --> WAITING_OPERATOR : 16 화면 E-STOP · 사람 감지 210
+    WAITING_OPERATOR --> WAITING_OPERATOR : 17 정지 해제 RESET
     WAITING_RESTOCK --> ABORTED : 18 주문 중단
 ```
 
-## 5. 화면 E-STOP과 정지 해제
+- 전이 6의 재고파악 요청(`/inventory/request_scan`)은 작업 관리 노드에 있으나 화면에서 부르는 버튼이 없다.
+- 상태 번호: IDLE 0, RUNNING 1, WAITING_OPERATOR 2, WAITING_RESTOCK 3, SCANNING_INVENTORY 4, DONE 5, ABORTED 6 (`TaskState`).
 
-팀원 인터페이스 정의서 수정본 기준 (🟢 11/19 확정). 정지 명령은 Command Server의 `StopMotion()`입니다 (🟢 11/24, 실행 중인 MoveL을 멈추는지는 M0에서 확인). 화면 E-STOP은 편의 정지이며, 안전 장치는 제어기의 물리 비상정지 버튼입니다.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant D as 관리자 화면 (D)
-    participant C as kitting_task_manager (C)
-    participant B as kitting_motion (B)
-    participant R as Command Server
-    D->>B: /motion/emergency_stop (화면 E-STOP 버튼)
-    B->>R: StopMotion() (그리퍼는 열지 않음)
-    Note over B: RobotStatus.soft_estop = true
-    B-->>C: 진행 중 액션 결과 210 SOFT_ESTOP
-    C->>D: /task/prompt · allowed = [RESET] · WAITING_OPERATOR
-    D->>C: /operator/command RESET
-    C->>B: /motion/reset_stop
-    B-->>C: success · soft_estop = false (로봇은 그대로)
-    C->>D: /task/prompt · allowed = [RETRY, NEXT, ABORT]
-    D->>C: 버튼 (예: RETRY) · 작업 영역 사람 없음 확인 뒤
-    C->>B: GoPose(SAFE_LIFT) · 다시 움직일 때 첫 동작
-```
-
-## 6. 공통 규칙
-
-전체 목록과 근거는 시스템 설계서(D06) 1.4절에 있습니다.
+## 9-6. 공통 규칙
+전체 목록과 근거는 시스템 설계서(D06) 1.4절에 있다.
 
 | 구분 | 규칙 | 상태 |
 |---|---|---|
-| 이름 | 패키지는 `kitting_` 접두. 노드는 `kitting_task_manager`(C), `kitting_vision`(A), `kitting_motion`(B), `kitting_webcam`(W, 담당 D), `kitting_dashboard`·`kitting_recorder`(D) | 🟢 11/18 |
-| 식별자 | 품목 코드 `<크기>_<색>` 소문자(예: `1x2_purple`), 자리 `S1~S9`, 구멍 `hole_index` 0부터, 시스템 오류 사례 `X1~X4`, 상자 꺼내기 사례 `K1~K3`. 화면의 상품 이름은 참치(1x1), 햄(1x2), 식용유·참기름(2x2). '칸'은 쓰지 않음 | 🟢 11/18 · 품목 9종과 S1~S9는 11/19 · X는 11/23 · 상품 이름과 K는 11/24 |
-| 좌표계 | 모든 Pose는 `base_link` 기준. Hand-Eye는 A가 손목 끝 링크 → `camera_link` 정적 TF로 발행 | 🟢 11/18 · 🔴 링크 이름 |
-| 단위 | 인터페이스는 m, rad, 초, 쿼터니언. mm·도 변환은 `kitting_motion` 안의 한 모듈에서만 | 🟢 11/18 |
-| 설정 값 단위 | 설정 파일 키 끝에 단위(`_mm`, `_deg`, `_s`)를 붙이고 읽을 때 m, rad, 초로 바꿈. 메시지에서 사람이 읽는 값도 필드 이름 끝에 단위를 붙임 (CONVENTIONS 3절, D07 8절 1번) | 🟢 설정 키 11/19 · 메시지 필드 11/23 |
-| 결과 코드 | 숫자 하나로 판단하고 문자열은 비교하지 않음. 백의 자리 = 처리 분류. 화면 E-STOP은 210, 보정 점검 실패는 211, 상자 꺼내기 실패는 204 | 🟢 11/18 · 210은 11/19 · 211은 11/23 · 🟡 204 상자 꺼내기 |
-| 시도 횟수 | 구멍마다 따로, 처음 1번 + 재시도 2번 = 최대 3번(task.yaml `attempts`), 3xx는 세지 않음. 07 복구에서는 구멍마다 1번만 더(`recovery_attempts`) | 🟢 3xx 제외 11/18 · 나머지 11/23 |
-| 호출 경로 | C가 지휘, D는 C하고만. 예외는 화면 E-STOP(D → B `/motion/emergency_stop`). 정지 해제 `/motion/reset_stop`은 C만 | 🟢 11/18 · E-STOP 11/19 |
-| 로봇 이동 | 실물은 Command Server로만 움직임. MoveIt 2는 시뮬레이션과 CheckReach에만. MoveIt 2로 경로만 계획하고 Command Server로 실행하는 방식과 가상 벽은 마일스톤 뒤 검토 | 🟢 11/18 · 검토 시기 11/24 |
-| 설정 파일 | 셀마다 달라지는 값은 `kitting_bringup/config`의 YAML 8개에만. 코드에 숫자를 직접 쓰지 않음. 파일은 함께 쓰고 값과 관련된 파트가 고침(머리말의 '주로 고치는 파트(문의처)'). 키를 더하거나 빼거나 이름·단위를 바꾸면 4명에게 알리고, 값만 바꾸면 그 키 바로 위에 `# [이력] 월-일 이름 이전값 → 새값 (이유)` 한 줄 | 🟢 파일 목록 · 알림·[이력] 11/23 · 🟡 나머지 |
-| 실행 모드 | `mode:=fake` / `mode:=real` 하나로 바꾸고 C·D는 같은 코드 | 🟡 |
-| 안전 | 물리 비상정지가 항상 우선. 정지 뒤 첫 동작은 SAFE_LIFT. 움직이는 버튼은 '작업 영역에 사람 없음' 체크 뒤에만. 화면 E-STOP은 물리 비상정지를 대신하지 않음. 첫 실물 운전은 속도 10% 이하 | 🟢 11/18·11/19 · 🟡 첫 운전 속도 |
-| 기록 | `kitting_recorder` 하나가 기록. ROS 시간(UTC)으로 저장, 화면·보고서에서만 한국 시간 | 🟢 recorder · 🟡 저장 규칙 |
-| 코드·주석 | Python 3.10, 타입 힌트, ruff, ROS 2 로거, pytest. 모든 파일에 충분한 한국어 주석 | 🟢 주석 원칙 · 🟡 나머지 |
-| 저장소 | `COMMIT_RULES.md`를 따름. main·develop에 직접 커밋하지 않고, 작업 브랜치(feature·fix·docs·chore·test)에서 PR로 develop에 셀프 머지. 패키지마다 주 담당(리뷰·문의)이 있지만 필요한 파트가 함께 고침. 마일스톤마다 main ← develop 머지와 태그(setup 11/19, m2 11/24, m3~m5, final 12/3). 새 clone 뒤 `git config core.hooksPath .githooks`. 12/2 기능 동결 뒤에는 버그 수정만 | 🟢 11/19 · 동결일 11/18 · 주 담당·태그 11/23 · 🔴 공개 범위 |
+| 이름 | 패키지는 `kitting_` 접두. 노드는 `kitting_task_manager`, `kitting_vision`, `kitting_motion`, `kitting_webcam`, `kitting_person_guard`, `kitting_dashboard`, `kitting_recorder`. 줄인 이름을 쓰지 않는다 (CONVENTIONS) | ● 구현 |
+| 식별자 | 품목 코드 `<크기>_<색>` 소문자(예: `1x2_purple`, `1x2_yellow_2`), 자리 `S1~S9`, 구멍 `hole_index` 0부터, 시스템 오류 사례 `X1~X4`, 상자 꺼내기 사례 `K1~K3`. 화면의 상품 이름은 `products.yaml` `display_name` | ● 구현 |
+| 좌표계 | 모든 Pose는 `base_link` 기준. `wrist3_link` → `flange`(z 100 mm) → `tcp`(z 155 mm), Hand-Eye는 `flange` → `camera_link` 정적 TF | ● 구현 |
+| 단위 | 인터페이스는 m, rad, 초, 쿼터니언. mm·도 변환은 `kitting_motion` 안에서만. 설정 키와 사람이 읽는 메시지 필드는 이름 끝에 단위(`_mm`, `_deg`, `_s`) | ● 구현 |
+| 결과 코드 | 숫자 하나로 판단하고 문자열은 비교하지 않는다. 백의 자리 = 처리 분류 | ● 구현 |
+| 시도 횟수 | 구멍마다 따로, 처음 1번 + 재시도 2번 = 최대 3번(`task.yaml` `attempts`), 3xx는 세지 않는다. 07 복구에서는 구멍마다 1번만 더(`recovery_attempts`) | ● 구현 |
+| 호출 경로 | 작업 관리 노드가 지휘하고, 대시보드는 작업 관리 노드하고만 주고받는다. 정지 해제 `/motion/reset_stop`은 작업 관리 노드만 부른다. 예외는 정지(`/motion/emergency_stop`)로, 화면 E-STOP과 사람 감지 정지가 바로 부른다 | ● 구현 |
+| 로봇 이동 | 실물은 Command Server로만 움직인다. 교시 자세는 Tool 0(플랜지) 기준, 속도 10 % (`speed_scale_percent`). MoveIt 2는 도달 확인에만 쓰도록 설계했으나 실행 구성에 없다 | ● 구현 · MoveIt 2 ○ 미구현 |
+| 설정 파일 | 셀마다 달라지는 값은 `kitting_bringup/config`의 YAML 9개에만 두고 코드에 숫자를 직접 쓰지 않는다. 값을 바꾸면 이전 값을 `[이력]` 주석으로 남긴다. 화면 로봇 모델도 `cell.yaml`을 따른다 | ● 구현 |
+| 실행 모드 | `mode:=fake` / `mode:=real` 하나로 바꾸고 작업 관리 노드와 화면은 같은 코드. `dry_run` 기본값 true (로봇에 명령을 보내지 않음) | ● 구현 |
+| 안전 | 물리 비상정지가 항상 우선. 정지 뒤 첫 동작은 SAFE_LIFT. 움직이는 버튼은 '작업 영역에 사람 없음' 확인 뒤에만. 첫 실물 운전은 속도 10 % 이하 | ● 구현 |
+| 기록 | `kitting_recorder` 하나가 기록하고, 대시보드는 `kitting.db`를 읽기만 한다. ROS 시간(UTC)으로 저장하고, 보고서 파일과 화면에서만 한국 시간 | ● 구현 |
+| 코드·주석 | Python 3.10, 타입 힌트, ruff, ROS 2 로거, pytest. 모든 파일에 문서처럼 읽히는 한국어 주석 | ● 구현 |
+| 저장소 | `COMMIT_RULES.md`를 따른다. 작업 브랜치(feature·fix·docs·chore·test)에서 PR로 `develop`에 머지하고, `develop`을 `main`에 머지한다. 새 clone 뒤 Git 훅을 켠다. 마일스톤 태그는 붙이지 않았다 | ● 구현 · 태그 ○ 미구현 |
 
-## 7. 설계 문서
+[▲ 목차](#목차)
 
-### 7.1 문서와 규칙
+---
+# 10. 비전
+`kitting_vision`은 로봇이 멈춘 뒤 요청이 올 때만 손목 카메라 영상 한 묶음(컬러, 정렬된 깊이, camera_info, TF)으로 판정한다. 색은 HSV 6색 범위로 나누고, 크기와 높이는 깊이와 TF로 `base_link` 좌표로 바꿔 잰다. 상자와 기준 마커는 ArUco(`DICT_4X4_50`)로 자세를 구한다.
 
-- 팀 공식 문서: [docs/](docs/) 폴더
-- 브랜치 · PR 규칙: [COMMIT_RULES.md](COMMIT_RULES.md)
-- 명명 · 코드 규칙: [CONVENTIONS.md](CONVENTIONS.md)
-
-### 7.2 공식 문서
-
-모든 문서는 같은 세트 번호(현재 v0.8)로 함께 배포합니다. 파일 이름은 `MakingRobot_문서유형_버전`입니다. '팀이 정할 것'은 각 문서 끝의 미정 항목 수이며, 같은 항목이 여러 문서에 걸쳐 있을 수 있습니다. 구분은 🧭 공통 기준 문서(팀 전체가 지킴)와 📝 파트 계획 문서(참고용, 담당 자율)입니다.
-
-| 번호 | 문서 | 구분 | 파일 | 주 담당 | 팀이 정할 것 |
-|---|---|---|---|---|---|
-| D01 | 기획서 | 🧭 | [docs/](docs/temp/MakingRobot_D01_ProjectPlan_v0.8.pdf) | 전체 | 5 |
-| D02 | 서비스 시나리오 명세서 | 🧭 | [docs/](docs/temp/MakingRobot_D02_ServiceScenarioSpec_v0.8.pdf) | C | 4 |
-| D03 | 요구사항 명세서 (SRS) | 🧭 | [docs/](docs/temp/MakingRobot_D03_SRS_v0.8.pdf) | 전체 | 5 |
-| D04 | WBS·일정표 | 🧭 | [docs/](docs/temp/MakingRobot_D04_WBS_v0.8.pdf) | 전체 | - |
-| D05 | 시스템 아키텍처 | 🧭 | [docs/](docs/temp/MakingRobot_D05_SystemArchitecture_v0.8.pdf) | 전체 | 5 |
-| D06 | 시스템 설계서 | 🧭 | [docs/](docs/temp/MakingRobot_D06_SystemDesignSpec_v0.8.pdf) | C | 6 |
-| D07 | 통신 인터페이스 명세서 | 🧭 | [docs/](docs/temp/MakingRobot_D07_InterfaceSpec_v0.8.pdf) | C (전원 검토) | 6 |
-| D08 | 상세설계서: 비전 | 📝 | [docs/](docs/temp/MakingRobot_D08_DetailedDesign_Vision_v0.8.pdf) | A | 5 |
-| D09 | 상세설계서: 로봇 제어 | 📝 | [docs/](docs/temp/MakingRobot_D09_DetailedDesign_RobotControl_v0.8.pdf) | B | 8 |
-| D10 | 상세설계서: planner·데이터 | 📝 | [docs/](docs/temp/MakingRobot_D10_DetailedDesign_PlannerData_v0.8.pdf) | C · D | 1 |
-| D11 | GUI 설계서 | 📝 | [docs/](docs/temp/MakingRobot_D11_GUIDesignSpec_v0.8.pdf) | D | 3 |
-| D12 | 셀 배치·제작 도면과 부품표 | 🧭 | [docs/](docs/temp/MakingRobot_D12_CellLayoutBOM_v0.8.pdf) | B · D | 11 |
-| D13 | 캘리브레이션 절차서 | 📝 | [docs/](docs/temp/MakingRobot_D13_CalibrationProcedure_v0.8.pdf) | B · A | 10 |
-
-D14 이후 문서(위험성 평가서, QA Sheet, 운영·시연 절차서, 결과보고서, 발표자료 등)는 아직 이 세트에 들어 있지 않습니다.
-
-#### 7.2.1 *업데이트*: 셀 배치 평면도 (11/24 수정)
-
-상자 대기 자리는 **보관 테이블 위, 로봇 앞과 가까운 쪽**입니다 (🟢 11/24). 로봇 앞에는 따로 테이블이 없습니다. v0.8 문서의 셀 배치 그림과 '로봇 앞 상자 대기 자리' 문구(D12 2절·2.1·6절·6.4·DWG-09, D05 2절 그림, D01·D02·D03·D06·D09의 같은 문구)는 다음 개정에서 이 그림에 맞춰 고칩니다. 그림에 축척은 없고, 치수와 상자 방향은 설치 사진을 본 뒤 정합니다.
-
-![셀 배치 평면도 (11/24 수정)](docs/visuals/MakingRobot_261124_cell_layout.png)
-
-**주의사항**: 상자 대기 자리가 보관 테이블 위로 오면서 다시 확인할 것입니다.
-
-1. 보관 판(420 × 260 mm)과 자리 간격, D12 11절 6번(SHELF_VIEW_ALL 안에서 판 키우기)
-2. 안전 높이와 충돌 물체 (`box_stage`가 `shelf_table` 위에 놓임)
-3. D12 3.1·3.3의 `BOX_STAGE_VIEW` (`SHELF_VIEW_ALL` 한 장으로 같이 볼 수 있는지)
-4. 손닿음 확인(CheckReach), 사람이 상자를 채우는 쪽
-
-#### 7.2.2 *업데이트*: 그리퍼·손목 카메라 실측 치수 (11/25)
-
-그리퍼와 손목 카메라(D435)의 치수 G1~G6을 실물에서 쟀습니다 (🟢 11/25, 문강호 실측). 카메라는 **손가락이 닫히는 방향과 직각 쪽**으로 나와 있고, 그리퍼 몸체 옆면에 붙은 흰 L 브래킷의 판 아래에 매달려 있습니다. v0.8 문서의 어림값(D12 5.1·6절, D09 충돌 상자, D08 `vision.yaml`, D13 4.3 표)은 다음 개정에서 이 값으로 고칩니다. 그림에 축척은 없습니다.
-
-![그리퍼·손목 카메라 실측 치수 (11/25)](docs/visuals/MakingRobot_261125_gripper_dims.png)
-
-| 기호 | 재는 곳 | 실측 (mm) | v0.8 값 | 고칠 곳 |
+## 10-1. 서비스
+| 서비스 | 부르는 자세 | 하는 일 | 시연 모드 | 상태 |
 |---|---|---|---|---|
-| G1 | 손가락 두께 (닫히는 방향) | 약 14 | 약 18 | D12 5.1, `vision.yaml` `finger_thickness_mm` |
-| G2 | 손가락 폭 (G1과 직각) | 17 | - | D12 5.4 |
-| G3 | TCP 축에서 흰 판 바깥 끝까지 (카메라 쪽) | 80 | 약 75 | D12 5.1 |
-| G4 | TCP 축에서 반대쪽 몸체 면까지 | 17 | 약 25 | D12 5.1 |
-| G5 | 손가락 끝에서 카메라 아랫면 / 몸체 아랫면까지 | 38 / 25 | 27~30 / 약 60 | D12 5.1·6절 |
-| G6 | 브래킷과 카메라를 합친 덩어리 | 흰 판 106 × 64 × 9, 카메라 85 × 22 × 26, 받침 높이 64 | 90 × 25 × 25 (카메라만) | D09 `wrist_camera` 충돌 상자 |
-| TCP | 플랜지 면에서 닫은 손가락 끝 (WebApp Tool 1) | [0, 0, 155], 회전 [0, 0, 0]° | 미정 | `cell.yaml` `tcp`, D13 5절 (CT-2 확인 전) |
+| `check_calibration` | BOX_VIEW | 작업대 기준 마커(ID 0)의 위치를 저장값과 비교해 보정이 틀어졌는지 본다 (211) | 꺼 둠 (`check_enabled: false`, 영상 없이 OK) | ● 구현 |
+| `detect_block` | SLOT_VIEW_Sn | 자리 안 블록의 품목, 위치, 집기 자세, 이웃과의 틈을 판정한다 (101·102·201·301) | 쓰지 않음. 9자리 수동 호출 통과 | ● 구현 |
+| `estimate_stock` | SHELF_VIEW_ALL | 보관대 한 장으로 자리별 개수와 자리 밖 블록을 센다 | 시작 재고 스캔 | ● 구현 |
+| `locate_box` | BOX_STAGE_VIEW, BOX_VIEW | 상자 마커로 상자 종류와 자세, 2x2 구멍 수를 확인한다 (204) | 쓰지 않음. 수동 호출 | ● 구현 |
+| `inspect_box` | BOX_VIEW | 구멍마다 빈 구멍, 덜 끼워짐, 틀린 블록을 판정한다 (107·108·109) | 쓰지 않음. 수동 호출 | ● 구현 |
 
-**주의사항**: 실측값으로 바뀌어 다시 확인할 것입니다.
+## 10-2. 구조와 처리 흐름
+![kitting_vision 구조](docs/visuals/MakingRobot_261203_vision_structure.png) <br />
+> ***kitting_vision 구조:*** <br />
+  *모듈마다 다른 바탕색이고, 다른 패키지와 외부 라이브러리는 빗금 상자이다.*
 
-1. **충돌 상자 (B)**: D09의 `wrist_camera` 90 × 25 × 25 mm는 카메라만 감쌉니다. 흰 판까지 넣으면 약 106 × 64 × 35 mm, 위의 받침까지 넣으면 높이가 약 99 mm입니다. 충돌 확인에 쓰는 크기를 키웁니다.
-2. **비울 거리 (A, D12 5.1)**: 카메라 쪽 75 → 80 mm, 몸체 쪽 25 → 17 mm입니다. 판 위 블록을 잡을 때 카메라 아랫면은 판에서 약 51 mm, 몸체 아랫면은 약 38 mm 위입니다. 다시 계산해도 가이드(25 mm 이하)와 이웃 줄 블록에 닿지 않으므로 보관 판 배치는 그대로 둡니다. A가 집을 블록을 고를 때 쓰는 거리는 이 값으로 바꿉니다.
-3. **브래킷 고정**: 브래킷은 몸체 옆면의 세로로 긴 나사 구멍으로 고정되어 있습니다. 나사가 풀리면 카메라 높이가 바뀌어 Hand-Eye 보정을 다시 해야 하므로, 보정 전에 나사를 조이고 위치를 표시해 둡니다.
-4. **TCP**: 부품 합(어댑터 16 + 그리퍼 몸체 112 + 손가락 25 = 153 mm)과 직접 잰 값(155 mm)이 2 mm 안이라 z = 155 mm로 정했습니다. 그리퍼가 플랜지 가운데라 x = y = 0, 손가락이 닫히는 방향이 플랜지 x축이라 rz = 0°입니다. WebApp Tool 1과 `cell.yaml`의 `tcp`에 같은 값을 넣고, 핀 짚기 시험(CT-2)으로 확인합니다.
+![비전 처리 흐름](docs/visuals/MakingRobot_261203_vision_flow.png) <br />
+> ***비전 처리 흐름:*** <br />
+  *서비스 요청부터 영상 묶음, 색 분할, 깊이·TF 변환, 판정 그림 발행까지.*
 
-#### 7.2.3 *업데이트*: 손목 끝 좌표계와 플랜지 (11/26)
+## 10-3. 블록 판정 (detect_block)
+![detect_block 9자리](docs/visuals/MakingRobot_261202_detect_block_9slots.gif) <br />
+> ***보관 자리 9곳의 detect_block:*** <br />
+  *S1부터 S9까지 모두 code 0. 노란 사각형은 자리, 초록 윤곽은 찾은 블록, `pick`은 집기 위치이다. S5가 2x2 파랑이던 품목 구성에서 시험했다.*
 
-실물 URDF의 손목 끝 링크 `wrist3_link`는 원점이 플랜지 면이 아니라 **플랜지보다 손목 쪽으로 100 mm 안쪽**(손목 마지막 관절 위)에 있습니다 (🟢 11/26, 매뉴얼 2.4 RT-13). 컨트롤러 Tool 0, TCP(Tool 1), Hand-Eye 결과는 모두 플랜지 면 기준이므로, `wrist3_link`에서 z로 100 mm 앞에 **`flange` 좌표계를 하나 더 두고** TCP와 카메라를 그 아래에 붙입니다 (🟢 11/26). 방향은 같고(오일러 순서 'xyz', 차이 0.004° 이하) 위치만 다릅니다. v0.8 문서에서 손목 끝 링크를 플랜지로 보고 TCP와 카메라를 바로 붙인 곳(D06 2.1·2.5, D09 7.4·9.1, D13 5·7·10절 등)은 다음 개정에서 이 그림에 맞춰 고칩니다. 그림에 축척은 없습니다.
+![detect_block S1](docs/visuals/MakingRobot_261202_detect_block_s1.jpg) <br />
+> ***S1 판정 그림 한 장:*** <br />
+  *1x1 노랑을 찾아 품목이 맞는지(`match True`), 개수와 집기 위치를 표시한다.*
 
-![손목 끝 좌표계와 플랜지 (11/26)](docs/visuals/MakingRobot_261126_flange_frame.png)
+## 10-4. 결과 코드로 멈추는 판정
+![같은 자리의 세 가지 판정](docs/visuals/MakingRobot_261202_judge_cases.gif) <br />
+> ***같은 자리 S3에서 세 가지 판정:*** <br />
+  *다른 품목은 201(즉시 정지), 기울어 집을 틈이 없으면 102(재시도), 정상은 0이다.*
 
-| 좌표계 | 부모 (11/25 → 11/26) | 값 | 설정 | 담당 |
-|---|---|---|---|---|
-| `flange` | 없음 → `wrist3_link` (새로 추가) | [0, 0, 100] mm, 회전 [0, 0, 0]° | `cell.yaml` `flange` | B |
-| `tcp` | `wrist3_link` → `flange` | [0, 0, 155] mm, 회전 [0, 0, 0]° (그대로) | `cell.yaml` `tcp.parent_link` | B |
-| `camera_link` | `wrist3_link` → `flange` | M1 Hand-Eye 결과 | `hand_eye.yaml` `parent_frame` | A |
-| 손목 카메라 충돌 상자 | `wrist3_link` → `flange` | 크기·위치 그대로 | `cell.yaml` `wrist_camera` (`attach: tcp.parent_link`) | B |
+![임시 TF에서 실제 TF로](docs/visuals/MakingRobot_261202_real_tf_steps.gif) <br />
+> ***실제 TF를 이은 과정:*** <br />
+  *임시 TF에서 211, 301, 101이 나오던 것을 robot_state_publisher와 Hand-Eye TF로 이은 뒤 S1에서 처음 code 0을 받았다.*
 
-실측은 다섯 자세 모두 차이가 손목 z 방향 98.9~99.2 mm, 옆 방향 0.5 mm 이하였습니다. 남는 약 1 mm는 컨트롤러가 쓰는 로봇별 공장 보정값과 URDF 공칭값의 차이(11/25 공칭 계산에서도 1.1 mm)라서, URDF와 같은 공칭값 100 mm(FR5 d6)를 씁니다.
+## 10-5. 재고 세기 (estimate_stock)
+보관대 위 약 0.4 m에서 손목을 90° 돌려 화면 가로가 420 변을 따르게 찍는다. 보관대 범위(자리 영역 + 20 mm) 안의 블록을 크기와 허용 색으로 세고, 범위 밖은 자리 밖 블록이다.
 
-**주의사항**: 값은 그대로이고 부모 이름만 바뀝니다. 다만 아래를 지켜야 합니다.
+![재고 세기 9자리](docs/visuals/MakingRobot_261202_stock_count_9slots.jpg) <br />
+> ***보관대 한 장으로 9자리 세기***
 
-1. **flange TF 발행 (B)**: `flange`는 URDF에 없는 좌표계라 정적 TF로 내보내야 합니다. TCP TF를 내보내는 `kitting_motion`이 `cell.yaml` `flange` 값으로 함께 내보냅니다 (🟡 제안). 이 TF가 없으면 `tcp`와 `camera_link`가 로봇과 끊어집니다. 그 노드가 생기기 전에는 아래 한 줄로 대신합니다.
-   ```bash
-   ros2 run tf2_ros static_transform_publisher --z 0.1 --frame-id wrist3_link --child-frame-id flange
-   ```
-2. **MoveIt (B)**: MoveIt은 URDF 링크만 압니다. 카메라 충돌 상자를 붙이는 링크와 IK 끝 링크는 `wrist3_link`로 두고, z 100 mm를 더해 계산합니다 (`wrist3_link`에서 TCP까지 z 255 mm). MoveIt 설정에 `flange` 링크를 직접 더하는 방법도 있으며 B가 정합니다 (🟡 제안).
-3. **Hand-Eye (A)**: 촬영할 때 컨트롤러 도구 번호를 **Tool 0**으로 둡니다. 그러면 계산 결과가 그대로 `flange` 기준이라 100 mm를 따로 더하지 않습니다. Tool 1로 찍으면 결과가 TCP 기준이 되어 쓸 수 없습니다.
-4. **확인**: TF를 띄운 뒤 `ros2 run tf2_ros tf2_echo base_link flange`의 위치가 WebApp의 Tool 0 위치와, `tf2_echo base_link tcp`가 Tool 1 위치와 1~2 mm 안에서 같으면 맞습니다 (tf2_echo는 m, WebApp은 mm).
+![재고 세기를 고친 과정](docs/visuals/MakingRobot_261202_stock_count_steps.gif) <br />
+> ***재고 세기를 고친 과정:*** <br />
+  *처음에는 3자리만 맞고 6자리를 모름으로 냈다. 찍는 높이와 손목 방향, 윗면 띠 기준을 바꾼 뒤 5번 중 4번 9자리 모두 맞았다.*
 
-#### 7.2.4 *업데이트*: 상자 실물 높이와 BASIC 마커 자리 (11/26, 11/27 수정)
+## 10-6. 실시간 검출
+`kitting_vision`이 `/vision/live_image`로 컬러 영상(15장/s)마다 검출 표시를 얹어 보내고, 표시는 2 Hz로 새로 고친다. 색 블록(색과 크기), 상자 마커와 구멍 경계(빈 구멍 초록, 찬 구멍 빨강), 기준 마커(노랑 `ref`)가 보이고, 서비스가 판정하면 그 판정 그림이 2초 동안 나온다.
 
-상자 두 개(BASIC, PREMIUM)가 완성되어 높이를 쟀습니다 (🟢 11/26, 문강호 실측). 11/26에는 BASIC만 2x2가 3~4 mm 낮게 앉아, 11/27에 BASIC 2x2 구멍에 4 mm 판을 깔았습니다. 이제 두 상자 모두 2x2 손잡이 윗면이 옆 1x1 윗면과 같습니다 (🟢 11/27). 그래서 받침판 윗면은 설계와 같이 상자 안 바닥에서 25 mm이고, 가이드 벽 11 mm, 바깥 벽 두께 모든 면 3 mm와 함께 두 상자가 같아 `boxes.yaml`의 `structure`는 하나로 둡니다. 상자마다 다른 것은 **바깥 벽 높이**와 **BASIC의 마커 자리**(가운데 띠가 아니라 2x2 옆)입니다. 높이는 모두 받침판 윗면(= 마커 면)을 0으로 잽니다. v0.8 문서의 상자 층 높이(D12 6.1: 모든 블록 윗면 = 벽 윗면, 상자 높이 50 mm)와 키트 그림의 BASIC 마커 자리(D12 6.3, D03 키트 그림)는 다음 개정에서 이 절에 맞춰 고칩니다. 그림의 높이는 축척대로이고 가로는 대략입니다.
+![실시간 검출](docs/visuals/MakingRobot_261202_live_detection.gif) <br />
+> ***시연 중 손목 카메라 실시간 검출:*** <br />
+  *보관대로 내려가며 블록을 크기·색으로 표시하고 집는 장면이다 (4배속).*
 
-![상자 높이 실측 (11/26, 11/27 수정)](docs/visuals/MakingRobot_261126_box_heights.png)
+- 설정: `vision.yaml` `processing.live_view_hz`(검출, 기본 2, 0이면 끔, 최대 5), `live_view_fps`(영상, 기본 15, 최대 30), `dashboard.yaml` `realsense_live_topic`.
+- PC가 느리면 `live_view_fps`를 낮추거나 `live_view_hz: 0`으로 끈다. 로봇이 움직이는 동안 표시는 영상보다 최대 0.5초 늦게 따라온다.
 
-| 높이 (받침판 윗면 = 0) | 실측 (mm) | `boxes.yaml` | v0.8 값 |
-|---|---|---|---|
-| 상자 안 바닥 (2x2가 놓이는 면) | −25 (BASIC은 11/27 깐 4 mm 판 윗면) | `structure.plate_above_floor_mm: 25.0` | −25 |
-| 가이드 벽 윗면 | +11 | `structure.guide_wall_mm: 11.0` | 미정 |
-| 가이드 벽 윗면에서 블록이 놓이는 면까지 | 1x1·1x2 11, 2x2 36 | `structure.depth_by_size_mm` | 미정 |
-| 끼운 블록 윗면 | 세 크기 모두 +25 (11/27) | `structure.seated_top_by_size_mm` (11/26 키 변경, 크기별 그대로) | +25 (세 크기 같음) |
-| 바깥 벽 윗면 (두 긴 벽) | BASIC 24·25, PREMIUM 21·23 | 상자마다 `wall_top_mm` 25.0 / 23.0 (키 추가, 높은 쪽) | +25 |
-| 책상 면 (바닥판 4 mm 아랫면) | −29. 바깥 높이 평균 54, 낮은 곳 52 | `cell.yaml` `box_jig` 높이 0.056 m (54 + 여유 2) | 상자 높이 50 |
+## 10-7. 카메라 설정
+손목 카메라(D435)는 노출과 화이트밸런스의 자동을 끄고 고정한다. 값은 `vision.yaml` `camera`에 두고, `kitting.launch.py mode:=real`이 드라이버를 켤 때 넘긴다. 왼쪽 그림은 높이만 대략 축척이다.
 
-**주의사항**: 실물 높이로 바뀌어 다시 확인할 것입니다.
+![카메라 설정 실측](docs/visuals/MakingRobot_261126_camera_settings.png) <br />
+> ***카메라 설정 실측***
 
-1. **2x2 높이 (A, B, 11/27 해결)**: 11/26에는 BASIC 2x2가 3~4 mm 낮게 앉았는데, 2x2 구멍에 4 mm 판을 깔아 세 크기 모두 +25가 되었습니다. 11/26에 크기별로 바꾼 `seated_top_by_size_mm`는 키를 그대로 두고 값만 고쳤습니다 (키 변경 없음). 끼움 확인(A, `VERDICT_NOT_SEATED`)과 다시 집기 높이(B)는 이 값을 씁니다. 상자를 새로 만들면 2x2 손잡이 윗면이 옆 1x1 윗면과 같은지 먼저 봅니다.
-2. **2x2 구멍과 끝 벽 (B, V7·V10)**: 2x2는 맨 먼저 넣어 이웃 블록이 없으므로, 놓는 높이 규칙(`cell.yaml` `release_above_plate_mm`)대로면 손가락 끝이 가이드 벽 + 2 mm(받침판 위 13)까지 내려가고 2x2는 약 3 mm 떨어집니다 (11/27 판을 깐 뒤, 11/26에는 7.5 mm). 이때 다 열린 손가락은 닫히는 방향(상자 긴 축)으로 2x2 바탕 가장자리에서 약 9 mm 밖까지 나옵니다 (손가락 두께 14, 열림 40). 2x2 구멍에서 끝 벽 안쪽 면까지가 이보다 가까우면 손가락이 끝 벽(받침판 위 23~25)에 닿으므로, 그 구멍은 벽 윗면(`wall_top_mm`) + 2 mm에서 놓습니다 (2x2가 약 15~17 mm 떨어짐). 다시 집기(손잡이 약 11.5 mm, 손가락 끝 받침판 위 13.5)도 같은 조건입니다. 구멍 실측 좌표가 나오면 함께 확인합니다.
-3. **상자 높이와 상자 잡기 (B)**: 실물 상자는 50 mm보다 높습니다. 책상에서 바깥 벽 윗면까지 평균 54 mm, 벽이 바닥판 위에 얹히지 않고 내려앉은 곳은 52 mm, 바닥판 두께 4 mm입니다 (🟢 11/26 실측). `cell.yaml` 충돌 상자 `box_jig` 높이를 0.050에서 0.056 m(54 + 여유 2)로 고쳤고, 아직 비어 있는 `box_stage`도 높이는 같은 값을 씁니다. 상자를 긴 벽 가운데에서 잡을 때 안쪽 손가락 끝이 가이드 벽(+11) 위에 있어야 하므로, 잡는 깊이는 벽 윗면에서 **10 mm 이하**를 공통으로 씁니다 (BASIC은 긴 벽 가운데 안쪽에 1x2 가이드가 있음: 24 − 11 − 여유 3). 벽 두께는 모든 면 3 mm입니다 (`grip.wall_thickness_mm: 3.0`). 벽을 잡으면 손가락 간격이 약 3 mm라 지금 빈손 기준(`gripper.yaml` `empty_below_mm` 5.0)보다 작아서, 그대로면 상자를 잡아도 빈손(103)으로 판정됩니다. 상자 잡기에는 빈손 기준을 따로 둡니다 (다 닫힘 1.09 mm와 3 mm 사이, 예: 2.0 mm. CT-1 오차가 0.31 mm 이하라 구분됩니다. 별도 확인사항).
-4. **BASIC 마커 자리와 구멍 좌표 (D, A)**: BASIC 마커(id 10)는 2x2 옆에 있고, 이 자리를 다음 개정의 기준으로 씁니다 (🟢 11/26). 상자 좌표는 마커 중심이므로 `boxes.yaml` BASIC 구멍 xy(가운데 마커 기준 제안값)는 실물과 맞지 않습니다. 박봉현 님의 실측 좌표가 들어오기 전에는 실물 BASIC 주문을 하지 않습니다 (가짜 모드는 그대로 써도 됩니다). 마커에서 가장 먼 1x1 줄까지 약 160 mm라 마커 yaw 0.3°가 약 1 mm 어긋남이 됩니다 (3 mm 안, V9에서 확인). PREMIUM 마커(id 11)는 설계대로 가운데 띠에 있습니다.
-
-#### 7.2.5 *업데이트*: 카메라 설정 실측 (11/26)
-
-손목 카메라(D435)의 토픽 이름, 영상 QoS, 노출·게인·화이트밸런스를 실물에서 정했습니다 (🟢 11/26, 문강호 실측, 매뉴얼 3.0~3.2). 토픽 이름 세 개는 설계 제안 그대로이고, 노출과 화이트밸런스는 자동을 끄고 고정합니다 (D13 6.2). 값은 `vision.yaml`의 `camera.exposure`, `camera.gain`, `camera.white_balance`에 두고, `kitting.launch.py mode:=real`이 드라이버를 켤 때 이 값을 넘깁니다 (11/27). 매뉴얼처럼 `rs_launch.py`로 드라이버를 따로 켰을 때만 아래 명령으로 넣습니다. v0.8 문서의 '미정' 표시(D07 4절 토픽 표·9절 5번, D08 2.1·3.1·10절 3번, D10 `vision.yaml` 줄, D13 6.2)는 다음 개정에서 이 절에 맞춰 고칩니다. 왼쪽 그림은 높이만 대략 축척입니다.
-
-![카메라 설정 실측 (11/26)](docs/visuals/MakingRobot_261126_camera_settings.png)
-
-| 항목 | 실측·결정 (11/26) | 설정 |
+| 항목 | 값 | 설정 |
 |---|---|---|
-| 토픽 | 컬러 `/camera/camera/color/image_raw`, 깊이 `/camera/camera/aligned_depth_to_color/image_raw`, `/camera/camera/color/camera_info` | `vision.yaml` `camera.*_topic` (값 그대로) |
-| 해상도·속도 | 컬러 1280x720 15 fps, 깊이 848x480 15 fps, `align_depth` 켬 | 드라이버 실행 인자: `kitting.launch.py` `CAMERA_LAUNCH_ARGS` |
-| 영상 QoS | RELIABLE (드라이버 기본) | 노드 구독. best effort로 받으면 VM에서 영상이 한 장도 안 옴 |
-| 노출 | 83 (100 µs 단위 = 8.3 ms), 자동 끔 | `vision.yaml` `camera.exposure: 83` (런치가 넘김) |
-| 게인 | 72 (기본 64, 범위 0~128), 자동 노출을 끄면 같이 고정 | `vision.yaml` `camera.gain: 72` (런치가 넘김, 11/27 키 추가) |
-| 화이트밸런스 | 5200.0 K, 자동 끔 | `vision.yaml` `camera.white_balance: 5200.0` (런치가 넘김) |
-| 잰 높이 | 플랜지(WebApp Tool 0) Z 604.3 mm에서 보관 판 가운데 깊이 500 mm. 손가락 끝(Tool 1 TCP)으로는 Z 449.3 mm, 판 윗면은 base Z 약 −8.5 mm (어림) | 매뉴얼 3.2 1번 |
+| 토픽 | 컬러 `/camera/camera/color/image_raw`, 깊이 `/camera/camera/aligned_depth_to_color/image_raw`, `/camera/camera/color/camera_info` | `vision.yaml` `camera.*_topic` |
+| 해상도·속도 | 컬러 1280 × 720 15 fps, 깊이 848 × 480 15 fps, `align_depth` 켬 | `kitting.launch.py` 고정 인자 |
+| 영상 QoS | RELIABLE (드라이버 기본). best effort로 받으면 VM에서 영상이 오지 않음 | 노드 구독 |
+| 노출 · 게인 · 화이트밸런스 | 83 (8.3 ms) · 72 · 5200.0 K | `vision.yaml` `camera.exposure`, `gain`, `white_balance` |
+| 내부 파라미터 | fx 912.88, fy 910.81, cx 644.37, cy 387.83, k1 0.112, k2 −0.237 | `camera_info`, D13 6절 |
+| 색 범위 | 30장, 윗면 521개로 정한 HSV 6색 | `vision.yaml` `colors` |
+| 깊이 치우침 | 재지 않음 (`depth_offset_mm` 0.0) | ○ 미구현 |
 
-`rs_launch.py`로 드라이버를 따로 켰을 때 넣는 명령입니다. 자동을 먼저 끄고, `white_balance`만 소수점을 붙입니다 (`5200`으로 넣으면 `expected [double] got [integer]` 오류).
+`rs_launch.py`로 드라이버를 따로 켰을 때만 아래 명령으로 넣는다. 자동을 먼저 끄고, `white_balance`만 소수점을 붙인다 (`5200`으로 넣으면 `expected [double] got [integer]` 오류).
 
 ```bash
 ros2 param set /camera/camera rgb_camera.enable_auto_exposure false --no-daemon
@@ -491,49 +846,45 @@ ros2 param set /camera/camera rgb_camera.enable_auto_white_balance false --no-da
 ros2 param set /camera/camera rgb_camera.white_balance 5200.0 --no-daemon
 ```
 
-**주의사항**: 카메라를 쓰는 사람은 아래를 지킵니다.
+**지킬 점**
 
-1. **값은 드라이버를 켤 때 들어감 (A)**: `kitting.launch.py mode:=real`로 켜면 매번 `vision.yaml` 값이 들어갑니다 (시작 로그 `[A] 손목 카메라 드라이버를 띄웁니다. vision.yaml 에서 넘기는 값: …`). `rs_launch.py`로 따로 켰다면 위 다섯 줄을 넣습니다. 어느 쪽이든 매뉴얼 3.2 4번 스크립트로 흰 판이 R 204, G 189, B 212 근처(±10)인지 봅니다. `vision.yaml` 값을 고치면 다시 빌드하고 런치를 다시 띄웁니다. 카메라 없이 로봇만 볼 때는 `camera:=false`를 붙입니다.
-2. **설정을 바꾸면 색 범위를 다시 잼 (A)**: 노출·게인·화이트밸런스나 조명(천장 등, 블라인드, 다른 실습실)이 바뀌면 `vision.yaml` `colors`를 다시 잽니다 (D13 6.3 1번).
-3. **분홍기와 비슷한 색 (A)**: 흰 판이 조금 분홍빛입니다 (G만 15~23 낮음). 화이트밸런스는 파랑과 노랑 사이만 움직여서 이것을 고치지 못합니다. G가 낮으면 노랑은 주황 쪽으로, 파랑은 보라 쪽으로 밀리므로, 매뉴얼 3.3에서 여섯 색이 H에서 갈리는지 확인합니다. 겹치면 흰 판을 기준으로 R·G·B에 정해진 배율을 곱하는 소프트웨어 보정을 검토합니다 (🟡 제안).
-4. **VM에서 카메라를 쓸 때 (모두)**: Ubuntu VM 안 브라우저에서 WebApp(3D 화면)을 열면 VM CPU를 차지해 영상이 0.6~1 Hz로 떨어집니다. WebApp은 Windows 브라우저에서 열거나, 재는 동안 최소화합니다. VM 네트워크를 와이파이로 바꾸면 DDS가 끊기므로(`ddsi_udp_conn_write` 경고) 유선으로 되돌리고 드라이버를 다시 켭니다. `ros2` 명령에는 `--no-daemon`을 붙입니다 (VM의 ros2 daemon이 멈춤).
-5. **`Frames didn't arrive` 경고 (A)**: 가끔 나고 영상이 다시 이어지면 기록만 합니다 (11/26 저녁 약 20분에 다섯 번). 영상이 돌아오지 않으면 드라이버를 다시 켜고, 자주 되풀이되면 컬러를 848x480x15로 낮추는 안이 있습니다. 이때 camera_info의 K가 바뀌므로 Hand-Eye(매뉴얼 4.2) 전에 정합니다.
+1. **설정을 바꾸면 색 범위를 다시 잰다**: 노출·게인·화이트밸런스나 조명(천장 등, 블라인드, 다른 실습실)이 바뀌면 `vision.yaml` `colors`를 다시 잰다 (D13 6.3).
+2. **VM에서 카메라를 쓸 때**: VM 안 브라우저에서 WebApp(3D 화면)을 열면 VM CPU를 차지해 영상이 0.6~1 Hz로 떨어진다. WebApp은 Windows 브라우저에서 연다. VM 네트워크는 유선으로 두고(와이파이로 바꾸면 DDS가 끊김), `ros2` 명령에는 `--no-daemon`을 붙인다.
+3. **`Frames didn't arrive` 경고**: 가끔 나고 영상이 다시 이어지면 기록만 한다. 영상이 돌아오지 않으면 드라이버를 다시 켠다.
 
-#### 7.2.6 *업데이트*: 보관 판 실제 배치 (11/29)
+[▲ 목차](#목차)
 
-보관 판은 실물 판과 가이드 없이 **보관 테이블 위에 420 × 260 mm 테두리를 테이프로 표시**하고(두께 0), 그 안에 자리 아홉 개를 **3 × 3** 으로 둡니다 (🟢 11/29, 문강호 설치). 긴 변 420 이 로봇에서 멀어지는 쪽, 짧은 변 260 이 앞뒤입니다. 열은 색(로봇 쪽부터 주황·빨강 / 노랑·초록 / 보라·파랑), 줄은 크기(뒤부터 2x2 / 1x2 / 1x1, 1x1 이 상자 대기 자리 쪽)입니다. 자리 이름과 품목 짝(S1 = 1x1 노랑 등)은 설계와 같아서 키와 코드는 바뀌지 않습니다. v0.8 문서의 보관 판 그림과 자리 표(D12 5.1·5.5, 두 줄 배치·판·가이드), 부품표의 보관 판·가이드, D03 V1(가이드 높이 시험)은 다음 개정에서 이 절에 맞춰 고칩니다. 그림은 축척대로이고, 상자 위치만 사진으로 본 대략입니다.
+---
+# 11. 로봇 제어
 
-![보관 판 실제 배치 (11/29)](docs/visuals/MakingRobot_261129_storage_layout.png)
+## 11-1. 좌표계, 플랜지, TCP
+실물 URDF의 `wrist3_link`는 원점이 플랜지 면보다 손목 쪽으로 100 mm 안쪽에 있다. 컨트롤러 Tool 0, TCP(Tool 1), Hand-Eye 결과는 모두 플랜지 면 기준이므로 `wrist3_link`에서 z 100 mm 앞에 `flange` 좌표계를 두고 TCP와 카메라를 그 아래에 붙인다. 방향은 같고(오일러 순서 'xyz', RT-13) 위치만 다르다. 실측은 다섯 자세에서 98.9~99.2 mm였고, URDF와 같은 공칭값 100 mm를 쓴다.
 
-| 자리 | 품목 | 권장 중심 (mm, 로봇 쪽 선에서, 뒤 선에서) | 11/29 사진 실측 (±5 mm) |
-|---|---|---|---|
-| S4 · S9 · S5 | 2x2 빨강 · 초록 · 파랑 | 55 · 210 · 365, 55 | 57 · 208 · 363, 56~59 |
-| S8 · S6 · S7 | 1x2 주황 · 노랑 · 보라 | 55 · 210 · 365, 140 | 58 · 209 · 359, 134~136 |
-| S3 · S1 · S2 | 1x1 주황 · 노랑 · 보라 | 55 · 210 · 365, 208 | 47 · 211 · 375, 213~222 |
+![좌표계 구성](docs/visuals/MakingRobot_261203_frames.png) <br />
+> ***좌표계 구성:*** <br />
+  *base_link → wrist3_link → flange → tcp, flange → camera_link.*
 
-- 테두리 바깥 눈금(긴 변 135·285 mm, 짧은 변 95·165 mm)은 **칸 경계**입니다. 블록은 칸 가운데에 둡니다.
-- 블록 바깥 모서리는 테두리 선에서 2x2·1x2 는 30 mm, 1x1 은 40 mm 안쪽입니다. 이래야 자리 영역(`vision.yaml` `stock.roi_half_size_mm` 40)이 선 안에 들어옵니다.
-- 자리 좌표(`cell.yaml` `slots`)는 표의 숫자가 아니라 빈 자리 중심에 TCP 끝을 맞춰 잰 값을 씁니다 (D13 8.2).
-- 렌즈 높이 46.8 cm(판 위), 손목을 돌려 긴 변 420 이 화면 가로로 오게 하면 판 전체가 여백 있게 한 화면에 들어옵니다 (11/29 grab 화면). `SHELF_VIEW_ALL` 자세로 씁니다.
+| 좌표계 | 부모 | 값 | 설정 | 발행 |
+|---|---|---|---|---|
+| `flange` | `wrist3_link` | [0, 0, 100] mm, 회전 0 | `cell.yaml` `flange` | `kitting_motion` 정적 TF |
+| `tcp` | `flange` | [0, 0, 155] mm, 회전 0 (WebApp Tool 1과 같음) | `cell.yaml` `tcp` | `kitting_motion` 정적 TF |
+| `camera_link` | `flange` | 위치 [−28.9, −56.4, 110.7] mm, 쿼터니언 [0.4978, −0.4998, 0.4979, 0.5044] | `hand_eye.yaml` | `kitting_vision` 정적 TF |
 
-**주의사항**: 배치가 바뀌어 다시 확인할 것입니다.
+**지킬 점**
 
-1. **1x2 방향 (모두)**: 1x2 는 긴 쪽이 420 방향(로봇에서 멀어지는 쪽)입니다. 손가락은 앞뒤(260 방향)로 닫혀 25 mm 폭을 잡습니다. 줄 사이 틈은 43~48 mm 라 열린 손가락 바깥면(블록 면에서 약 21 mm)까지 22~27 mm 여유가 있습니다.
-2. **카메라 판 방향 (B, `cell.yaml` `camera_side`)**: 카메라 판은 손목 축에서 80 mm 나와 있고(G3) 420 방향을 봅니다. 열 간격 155 mm 라 이웃 블록에 닿지 않습니다. **양 끝 열은 가운데 열 쪽**을 보게 합니다. 로봇 쪽 열에서 바깥을 보면 카메라가 판 밖, 로봇 거치대 쪽으로 나갑니다. 가운데 열은 어느 쪽이든 됩니다. D12 5.5 의 "안쪽 줄은 로봇 쪽, 바깥 줄은 반대쪽" 규칙과 `cell.yaml` `slots` 의 줄 주석은 쓰지 않습니다.
-3. **손닿음 (B)**: 가장 먼 열(보라·파랑, 로봇 쪽 선에서 약 365 mm)이 팔이 닿는 끝 근처일 수 있습니다. 자리 좌표를 TCP 로 잴 때 **S5 · S7 · S2 부터** 10% 속도로 블록 윗면 높이까지 내려가 봅니다. 닿지 않으면 판을 로봇 쪽으로 옮길 여유가 없으므로(로봇 쪽 선이 테이블 끝), 열 간격을 줄이기 전에 A·B 가 함께 정합니다 (열 간격이 140 mm 아래로 내려가면 카메라 판 여유가 없어짐).
-4. **판 위에 두지 않을 것 (모두)**: 쇠자 같은 광택 있는 물건은 시험·시연 때 판 위와 테두리에서 치웁니다. 깊이 점이 튀거나 빠질 수 있고, 11/29 사진에서는 로봇 쪽 변에 놓인 쇠자가 S3 자리 영역에 약 6 mm 걸렸습니다. 테이프 색은 판정에 쓰지 않으므로 검정 전기테이프면 됩니다 (색은 깊이로 찾은 블록 윗면에서만 봄). 테이프는 선 **바깥**에 붙입니다.
-5. **가이드가 없음 (사람, 관리자)**: 블록이 밀려도 잡아 줄 벽이 없습니다. 채울 때 칸 가운데에 맞춰 반듯하게 쌓습니다 (같은 자리 최대 4개, 높이 100 mm). 바닥 높이(`floor_z_m`)는 모든 자리가 테이블 윗면 하나이고, 안전 높이는 테이블 + 0.20 m 입니다.
-6. **색 범위 (A)**: 11/29 grab 화면 값으로는 아홉 개 모두 지금 범위 안이지만, 파랑(H 약 103, 경계 102)과 주황 1x1(일부 화소가 H 179, 빨강 쪽)이 경계에 붙어 있습니다. 매뉴얼 3.3 에서 이 배치로 여러 장 저장해 report 로 확인하고, 필요하면 `vision.yaml` `colors` 경계를 옮깁니다.
+1. **교시 점은 Tool 0 기준**: `cell.yaml` `robot.tool_num`이 0이라 교시 자세와 좌표로 보내는 Pick·Place는 플랜지를 그 높이로 보낸다. 그래서 `ng_tray.floor_z_m`은 실제 판 윗면(약 −0.030)이 아니라 손가락 길이 155 mm를 더한 0.125이다. 좌표 경로 키에 손가락 끝 실제 높이를 넣으면 손가락이 테이블에 박힌다. `tool_num`을 1로 바꾸면 이 값들을 다시 정한다.
+2. **Hand-Eye 촬영은 Tool 0**: 촬영할 때 컨트롤러 도구 번호를 Tool 0으로 둔다. Tool 1로 찍으면 결과가 TCP 기준이 되어 쓸 수 없다.
+3. **확인**: `ros2 run tf2_ros tf2_echo base_link flange`의 위치가 WebApp의 Tool 0 위치와, `tf2_echo base_link tcp`가 Tool 1 위치와 1~2 mm 안에서 같으면 맞다 (tf2_echo는 m, WebApp은 mm).
 
-#### 7.2.7 *업데이트*: 고정 자세 Pick·Place, MoveL 명령 수정 (12/01)
-
-카메라 없이 시연하려고 **팀원이 WebApp(Tool 0)으로 잰 위 자세와 집기·놓기 점으로 Pick·Place 하는 경로**를 더했습니다 (🟡 12/01, 박봉현. 문서 밖 추가). 인터페이스는 D07 그대로이고, `Pick(SOURCE_SLOT, slot_id)`·`Place(TARGET_HOLE, hole_index)` 를 **pose 를 비워** 보내면 고정 자세로, pose 를 주면 기존 좌표 방식(비전 연동용)으로 갑니다. 위 자세 GoPose 와 S → T 회전 경로는 실물로 확인했습니다.
+## 11-2. 교시 자세 Pick·Place와 상자 꺼내기
+팀원이 WebApp(Tool 0)으로 잰 위 자세와 집기·놓기 점으로 Pick·Place 한다. 인터페이스는 D07 그대로이고, `Pick(SOURCE_SLOT, slot_id)`·`Place(TARGET_HOLE, hole_index)`를 pose를 비워 보내면 교시 경로로, pose를 주면 좌표 계획으로 간다. 상자는 늘 교시 경로이다.
 
 ```bash
-# cmd 서버와 motion_node(dry_run:=false)를 켠 뒤
+# Command Server와 motion_node(dry_run:=false)를 켠 뒤
 ros2 run kitting_motion pick_place --slot S1 --hole T7   # 집어서 놓기
 ros2 run kitting_motion pick_place --slot S1             # 집기만
 ros2 run kitting_motion pick_place --hole 8              # 놓기만 (hole_index 8 = T7)
+ros2 run kitting_motion pick_place --box PREMIUM --jig   # 상자만 꺼내 지그에 놓기
 ```
 
 | 크기 | 집는 자리 | 놓는 곳 (팀원 T 번호 → hole_index) |
@@ -542,138 +893,577 @@ ros2 run kitting_motion pick_place --hole 8              # 놓기만 (hole_index
 | 1x2 | S5 · S6 · S7 · S8 | T3 → 3, T4 → 2, T5 → 5, T6 → 4 |
 | 1x1 | S1 · S2 · S3 | T7 → 8, T8 → 7, T9 → 6 |
 
-T 번호와 hole_index 는 같은 줄 안에서 좌우가 반대입니다 (12-02 문강호 확인, `cell.yaml` `HOLE_ABOVE_*` 줄 끝 `# T` 주석). `--hole T7` 처럼 T 번호로 주면 `pick_place` 가 hole_index 로 바꿉니다. S5 는 12-02부터 `1x2_yellow_2` 입니다 (PREMIUM 9구멍 마일스톤).
+T 번호와 hole_index는 같은 줄 안에서 좌우가 반대이다 (`cell.yaml` `HOLE_ABOVE_*` 줄 끝 `# T` 주석). `--hole T7`처럼 T 번호로 주면 `pick_place`가 hole_index로 바꾼다.
 
-- **순서**: Pick 은 `SLOT_ABOVE_<id>` 로 MoveJ → 수직 MoveL 하강(끝 15 mm 느리게) → 닫기 → 상승 → 간격 판정. Place 는 `HOLE_ABOVE_<n>` 으로 MoveJ → 빈손이면 203 → 수직 하강 → **그리퍼 75 % 로 조금 열기** → 상승 → **위 자세에서 완전히 열기**.
-- **설정 (`cell.yaml`)**: `poses_deg` 에 `SLOT_ABOVE_S1~S9`, `HOLE_ABOVE_0~8`(이름은 `SLOT_VIEW_<slot_id>` 규칙, hole_index 0부터), 새 칸 `taught_points_mm` 에 `SLOT_PICK_*`, `HOLE_PLACE_*` [x, y, z] mm. `safe_height_m` 0.25, `tool_num` 0(강사님 확인), `slots.*.center_xy_m` 측정표 값.
-- **설정 (`gripper.yaml`, B)**: 새 키 `release_partial_percent: 75` (null 이면 놓는 점에서 바로 다 엶).
-- **실행 명령**: `kitting_motion/pick_place_cli.py` 는 액션 요청만 보냅니다. 움직임과 안전 검사는 motion_node 가 합니다 (D06 10.1).
+- **블록 순서**: Pick은 `SLOT_ABOVE_<id>`로 MoveJ → 수직 MoveL 하강(끝 15 mm 느리게) → 닫기 → 상승 → 간격 판정. Place는 `HOLE_ABOVE_<n>`으로 MoveJ → 빈손이면 203 → 수직 하강 → 그리퍼 75 %로 조금 열기 → 상승 → 위 자세에서 완전히 열기.
+- **상자 순서**: Pick(SOURCE_BOX)은 그리퍼 열기 → `BOX_ABOVE_PREMIUM`으로 MoveJ → `BOX_PICK_PREMIUM`까지 수직 하강 → 닫기 → 상승 → 손잡이 판 두께로 간격 판정. Place(TARGET_JIG)는 `TRANSIT` → `JIG_ABOVE` → 빈손이면 203 → `JIG_PLACE`까지 하강 → 열기 → 물러남.
+- **거부**: 교시 짝이 없거나 `cell.yaml` 필수 값이 null이면 208, 위·아래 점의 XY 차가 5 mm를 넘으면 거부, 도달 0.92 m 초과면 거부, 동시 goal은 거부한다.
+- **정지**: `/motion/emergency_stop`을 받으면 소프트 잠금을 걸고 `StopMotion()`을 보낸다(그리퍼는 열지 않음). 진행 중 액션은 210으로 끝나고, `/motion/reset_stop` 전에는 새 동작을 받지 않는다.
 
-**주의사항**:
-
-1. **MoveL 인자 (B, 🟢 실물 확인)**: `fairino_hardware_v3_9_7` cmd 서버의 MoveL 은 speed 다음 tool, user 를 끝 검사 없이 읽습니다. `MoveL(CART1,20)` 으로 보내면 서버가 `Segmentation fault` 로 죽습니다. `robot_io.build_movel_point` 가 `MoveL(CART1,20,0,0)` 처럼 보내도록 고쳤습니다 (D09 11절 1번 인자 형식).
-2. **Tool 0 기준 (모두)**: 고정 자세 값과 `safe_height_m` 은 Tool 0(플랜지)으로 잰 값입니다. Tool 1 로 바꾸면 다시 잽니다.
-3. **이동 중 정지 (모두)**: 고정 자세 Pick·Place 를 처음 돌릴 때는 속도 10 %에서 펜던트·물리 E-Stop 을 우선 씁니다.
-4. **RT-13 (A·B)**: 회전 순서 Rz·Ry·Rx 는 맞고(0.0005°), 위치는 URDF 와 약 99 mm 고정 차이가 있습니다. 고정 자세에는 영향이 없지만 MoveIt·비전 좌표를 쓰기 전에 풀어야 합니다 (`kitting_motion/calib/rt13_result.txt`).
-
-자세한 변경 목록(대시보드 포함)은 [docs/changes/feature-bong-ui.md](docs/changes/feature-bong-ui.md) 에 있습니다.
-
-#### 7.2.8 *업데이트*: PREMIUM 9구멍 시연, 상자 고정 자세, 화면 모델과 실시간 검출 (12/02)
-
-기능 동결일에 시연 범위를 줄이고, 카메라 없이도 끝까지 돌 수 있게 상자 꺼내기를 고정 자세로 더했습니다. 화면에는 셀 물건이 보이는 로봇 모델과 리얼센스 실시간 검출 영상을 넣었습니다 (🟢 12/02, 문강호 측정·반영. 설정 값은 A가 정함).
-
-- **시연 범위 (🟢 12/02)**: 맞춤 주문 대신 **보관 판의 블록 9개를 PREMIUM 상자 구멍 9개에** 차례로 넣습니다. 주문 로직은 그대로 두고 나중에 다시 씁니다.
-  - 보관 판: 2x2 두 개(S4 빨강, S9 초록), 1x2 네 개(S5 노랑 2, S6 노랑, S7 보라, S8 주황), 1x1 세 개(S1~S3) → PREMIUM 구멍 0~1 / 2~5 / 6~8.
-  - `products.yaml`: S5 를 `2x2_blue` 에서 `1x2_yellow_2` 로 바꿨습니다. 원래 설계로 돌아갈 때를 위해 `2x2_blue` 줄은 `# 12-02 전` 주석으로 남겼습니다.
-  - 비전은 블록을 `<크기>_<색>` 으로 견줍니다(`config.block_kind_of`). 같은 품목 코드를 두 자리에 쓰면 시작하지 않습니다.
-  - `cell.yaml` `HOLE_ABOVE_*`·`HOLE_PLACE_*` 이름을 BOX_VIEW 영상으로 확인해 구멍 번호에 맞게 바꿨습니다 (0↔1, 2↔3, 4↔5, 6↔8).
-- **시연 모드 (`task.yaml` `demo_mode: true`, 12/02 박봉현)**: 대시보드 주문 버튼을 누르면 `demo_sequence` 순서(S2 → 8, S1 → 7, … S4 → 0, 작은 것부터)로 고정 자세 Pick·Place 만 합니다. 시작할 때의 자가 점검과 재고파악은 그대로 하고, 순서 계획·상자 꺼내기·품질검사는 건너뜁니다.
-- **상자 집기·지그 놓기 고정 자세 (🟡 12/02, 계산값)**: 블록과 같은 방식으로 `Pick(SOURCE_BOX)`·`Place(TARGET_JIG)` 를 `cell.yaml` 점으로 합니다. 상자 손잡이는 긴 벽 가운데의 덧댄 판(벽 4 + 판 4 = 8 mm, `boxes.yaml` `structure.grip.wall_thickness_mm` 8.0)입니다.
-
-  | 키 (`cell.yaml`) | 값 | 쓰는 곳 |
-  |---|---|---|
-  | `poses_deg.BOX_ABOVE_PREMIUM` | 계산값 (Tool 0 플랜지 z 250 mm) | 상자 대기 자리 위 MoveJ |
-  | `taught_points_mm.BOX_PICK_PREMIUM` | [-222.0, -446.0, 126.0] | 손잡이를 잡는 점 (MoveL 하강) |
-  | `poses_deg.JIG_ABOVE` | 계산값 | 지그 위 MoveJ |
-  | `taught_points_mm.JIG_PLACE` | [-218.9, 484.0, 170.5] | 지그에 내려놓는 점 |
-  | `BOX_ABOVE_BASIC`, `BOX_PICK_BASIC` | null | BASIC 은 아직 없음 (부르면 208) |
-
-  ```bash
-  # cmd 서버와 motion_node(dry_run:=false)를 켠 뒤, 상자만 따로
-  ros2 run kitting_motion pick_place --box PREMIUM --jig
-  ```
-
-- **셀 값 (🟡 12/02, 사진 추정 ±2~3 cm)**: `box_stage` PREMIUM [-0.30, -0.45, -0.045]·BASIC [-0.34, -0.63, -0.045] (yaw -90), `box_jig` [-0.2205, 0.5590, -0.002] (yaw -178.8), `ng_tray` 중심 [0.21, 0.41], `floor_z_m` 0.125 (아래 주의 2). 보관 자리 `floor_z_m` 은 실물 detect_block 측정으로 -0.074 입니다.
-- **launch 인자 (12/02)**: `motion`(motion_node, 기본 true), `dry_run`(기본 **true**, 로봇에 명령을 보내지 않음), `task_manager`(기본 true), `robot_state_publisher`(기본 true, 비전 TF 에 필요). 실제로 움직일 때는 `dry_run:=false` 를 꼭 줍니다 (9.1).
-- **화면 로봇 모델 (🟢 12/02)**: `camera.html` 의 로봇 모델은 대시보드 서버가 시작할 때 순정 URDF 에 `cell.yaml`·`hand_eye.yaml` 값을 붙여 만듭니다 (`GET /api/robot-model.urdf`, `kitting_dashboard/cell_model.py`). 그리퍼, 손목 카메라, 작업대·보관 테이블, 보관 자리, 상자 대기 자리, 지그, NG 판, 고정 웹캠(C922, `WEBCAM_CHECK` 자세의 손가락 끝을 바라보는 참고 위치)이 보입니다. 만들다 실패하면 순정 URDF 를 보여 줍니다. TF 는 그대로 `robot_state_publisher`(순정 URDF)가 냅니다.
-- **리얼센스 실시간 검출 (🟢 12/02)**: 리얼센스 칸은 처음부터 **[실시간 검출]** 로 열립니다 ([원본] 으로 바꿀 수 있음). `kitting_vision` 이 `/vision/live_image` 로 컬러 영상(15 장/s)마다 검출 표시를 얹어 보냅니다. 표시는 2 Hz 로 새로 고칩니다.
-  - 색 블록: 그 색의 상자와 `red 1x2` 같은 이름 (크기는 깊이로 잰 mm).
-  - 상자 마커와 `boxes.yaml` 구멍 경계: 빈 구멍 초록, 찬 구멍 빨강, `PREMIUM 1/9 filled`.
-  - 기준 마커: 노랑 `ref`.
-  - 서비스가 판정하면 그 판정 그림(`/vision/debug_image` 와 같은 그림)이 2초 동안 나옵니다.
-  - 설정: `vision.yaml` `processing.live_view_hz`(검출, 기본 2, 0 이면 끔, 최대 5), `live_view_fps`(영상, 기본 15, 최대 30), `dashboard.yaml` `realsense_live_topic`.
-  - 비전 노드가 꺼져 있으면 원본 영상을 대신 보여 줍니다.
-
-**주의사항**:
-
-1. **`dry_run` 기본값 (모두)**: launch 의 `dry_run` 기본값은 true 입니다. 로봇을 움직이려면 `dry_run:=false` 를 명령줄에 줍니다.
-2. **Tool 0 과 좌표 경로 (B·C)**: `cell.yaml` `robot.tool_num` 이 0 이라 좌표로 보내는 Pick·Place 는 **플랜지**를 그 높이로 보냅니다. 그래서 `ng_tray.floor_z_m` 은 실제 판 윗면(약 -0.030)이 아니라 손가락 길이 155 mm 를 더한 **0.125** 입니다. 좌표 경로 키에 손가락 끝 실제 높이를 넣으면 손가락이 테이블에 박힙니다. `tool_num` 을 1 로 바꾸면 이 값들을 다시 정합니다.
-3. **상자 키는 계산값 (모두)**: `BOX_ABOVE_PREMIUM`·`BOX_PICK_PREMIUM`·`JIG_ABOVE`·`JIG_PLACE` 는 교시가 아니라 사진·교시 점에서 계산한 값입니다. 처음에는 속도 10 % 로 위 자세까지만 보내 손가락이 손잡이 판을 사이에 두는지 보고, 어긋나면 WebApp 조그로 맞춘 값으로 바꿉니다. 손가락은 덧댄 판 높이 안에서 닫혀야 합니다.
-4. **시연 모드와 상자 꺼내기 (C·D)**: `demo_mode: true` 는 상자 꺼내기를 건너뜁니다(박봉현 수정 중). 그동안은 상자를 사람이 지그에 두거나, 시작 재고파악이 끝나 IDLE 이 된 뒤 주문 전에 위 `pick_place --box PREMIUM --jig` 를 돌립니다.
-5. **자가 점검의 카메라 보정 건너뜀 (A)**: 기준 마커가 떨어져 `vision.yaml` `calibration.check_enabled` 를 false 로 두었습니다. CheckCalibration 은 영상을 받지 않고 OK 로 답합니다. 마커를 다시 붙이고 `cell.yaml` `ref_marker` 를 다시 잰 뒤 true 로 돌립니다.
-6. **로봇 모델은 `cell.yaml` 을 따름 (모두)**: 화면 모델용 URDF 를 손으로 고치지 않습니다. `cell.yaml` 값을 바꾸고 대시보드를 다시 켜면 모델이 따라옵니다 (12/02 문강호 규칙).
-7. **실시간 검출 부하 (A)**: 보는 화면이 없으면 그리지 않고, 서비스 처리 중에는 검출을 쉽니다. PC 가 느리면 `live_view_fps` 를 낮추거나 `live_view_hz: 0` 으로 끕니다. 로봇이 움직이는 동안 표시는 영상보다 최대 0.5초 늦게 따라옵니다.
-
-## 8. 파트 담당에게 넘긴 것
-
-v0.8 개정(11/24 실물 결과 반영)에서 공통 문서에는 다른 파트와 닿는 것만 넣고, 파트 안의 세부는 파트 담당이 정하도록 넘겼습니다. 정해지면 해당 파트 문서에 반영하고, 공통 문서에 닿는 것만 다음 개정에서 함께 고칩니다. v0.7에서 넘긴 항목 중 그리퍼 대응표(11/24 확정), 상자 마커 대안(상자 안 15 mm 마커로 해결), 정지 명령 문자열(`StopMotion()`, 11/24 확정)은 끝났습니다.
-
-| 파트 | 넘긴 것 | 참고 |
+| 키 (`cell.yaml`) | 값 | 상태 |
 |---|---|---|
-| B 임현진 | 상자 꺼내기의 잡는 깊이, 열림 폭, 속도(`Pick(SOURCE_BOX)`, `Place(TARGET_JIG)`)와 확인 시험 V9용 RT 항목 추가 | D09 5.3, 5.4, D03 V9 |
-| B 임현진 | 떨어뜨려 넣는 높이 키 이름(`release_above_plate_mm`를 그대로 쓸지), 가이드 벽 위로 나온 부분만 잡는 다시 집기 깊이 | D09 5.1, 5.3, D03 V7·V10 |
-| B 임현진 | 충돌 물체 크기(상자 대기 자리 `box_stage` 등)와 L 지그에서 `box_jig`까지의 오프셋 | D09 7.4, 9.1, D13 8.2 |
-| B 임현진 | `Pick(SOURCE_POSE, top_pose)`로 구멍·자리 밖 블록을 집는 동작의 접근 높이와 속도 (v0.7에서 넘긴 것) | D07 7절, D09 |
-| C 박준영 | 자리 다시 보기 허용치(`same_height_tol`, `same_xy_tol_mm`), 상자 꺼내기 중 정지 뒤 RETRY의 세부, 데이터 클래스 필드 | D10 5.2, 6.1 |
-| C 박준영 | `mode:=fake`일 때 `motion:=` 인자와 가짜 Command Server로 B를 시험하는 경로 (v0.7에서 넘긴 것) | 브랜치 `feature/task-order-flow`, D06 9절 |
-| D 박봉현 | `products.yaml`의 `display_name` 키, 상자 꺼내기 기록의 SQL `hole_index` −1 | D10 7절, 8.3 |
-| D 박봉현 | 화면 세부(글자, 색, 배치)와 "상자 꺼내는 중" 표시 | D11 5절, 6절 |
-| D 박봉현 | 상자 대기 자리 받침 제작(DWG-09)과 새 구조 상자의 재질·구멍 여유 | D12 6.4, 8절, D08 10절 7번 |
-| 전원 | 실측 후 기입할 값: 구멍 좌표(제안 ±5 mm, BASIC은 2x2 옆 마커 기준으로 새로), 상자 대기 자리 치수, TCP 핀 확인(CT-2), 보관 테이블 위치 | D12 11절, D03 9절 10·13·14번 |
+| `poses_deg.SLOT_ABOVE_S1~S9`, `taught_points_mm.SLOT_PICK_S1~S9` | 교시 (S5 집는 점은 계산) | ● 구현 |
+| `poses_deg.HOLE_ABOVE_0~8`, `taught_points_mm.HOLE_PLACE_0~8` | 교시, PREMIUM 구멍 | ● 구현 |
+| `poses_deg.BOX_ABOVE_PREMIUM`, `taught_points_mm.BOX_PICK_PREMIUM` | 계산값, [−222, −446, 126] mm | ● 구현 |
+| `poses_deg.JIG_ABOVE`, `taught_points_mm.JIG_PLACE` | 교시, [−223.557, 481.227, 157.780] mm | ● 구현 |
+| `BOX_ABOVE_BASIC`, `BOX_PICK_BASIC` | null (부르면 208) | ○ 미구현 |
 
-추가 작성 예정
+**지킬 점**
 
-## 9. 실행 순서 
+1. **MoveL 인자**: `fairino_hardware_v3_9_7` Command Server의 MoveL은 speed 다음 tool, user를 끝 검사 없이 읽는다. `MoveL(CART1,20)`으로 보내면 서버가 `Segmentation fault`로 죽으므로 `robot_io.build_movel_point`가 `MoveL(CART1,20,0,0)`처럼 보낸다.
+2. **Tool 0 기준**: 교시 값과 `safe_height_m`(0.25 m)은 Tool 0(플랜지)으로 잰 값이다. Tool 1로 바꾸면 다시 잰다.
+3. **처음 돌릴 때**: 속도 10 %에서 펜던트·물리 비상정지를 우선 쓴다. 계산값인 상자 키는 위 자세까지만 보내 손가락이 손잡이 판을 사이에 두는지 먼저 보고, 어긋나면 WebApp 조그로 맞춘 값으로 바꾼다.
 
-### 9.1 빠른 시작
+[▲ 목차](#목차)
 
-실물 시연 (12/02 기준, PREMIUM 9구멍). 터미널마다 `source install/setup.bash` 를 먼저 합니다.
+---
+# 12. 작업 관리와 기록
 
-```bash
-# 1) FAIRINO cmd 서버 (따로 켠다, 7.2.7)
-# 2) 전체 실행. 로봇을 움직이려면 dry_run:=false
-ros2 launch kitting_bringup kitting.launch.py mode:=real dry_run:=false
-# 3) 브라우저: http://127.0.0.1:8000/camera.html (리얼센스 실시간 검출, 로봇 모델)
-#    시작 자가 점검과 재고파악이 끝나 IDLE 이 되면 대시보드에서 주문 → task.yaml demo_sequence 순서로 9개
+![시연 주문 ORD-0010 동안 쌓인 작업 이벤트](docs/visuals/MakingRobot_261203_order_event_log.gif) <br />
+> ***시연 주문 ORD-0010의 작업 이벤트:*** <br />
+  *대시보드 camera 페이지의 웹캠, 3D 셀 모델, 로그 패널을 이어 붙였다. 작업 관리 노드가 `/task/event`로 낸 "PREMIUM 상자를 지그에 놓았습니다", "구멍 N 완료"가 로그 맨 위에 쌓이고, 기록 노드는 같은 이벤트를 SQLite와 웹캠 영상으로 남긴다. 17:54부터 18:14까지 약 20분을 약 100배속으로 줄였다.*
+
+## 12-1. 작업 관리 노드
+- **주문 검사**: 상자 종류, 구멍 9개와 품목 크기, 품목 코드, 시작 재고를 보고 걸리면 4xx로 거부한다. 통과하면 `ORD-0001` 형식의 주문 번호를 붙인다.
+- **순서 계획**: 구멍 순서는 `hole_index` 순서이다. 시연 모드에서는 `demo_sequence`(자리 → 구멍 9쌍)를 그대로 쓴다.
+- **행동 트리**: 단계 00 자가 점검부터 08 보고서까지 py_trees 트리로 진행하고, 결과 코드는 정책 함수 하나(`policy.py`)가 재시도·정지·보충 대기로 바꾼다.
+- **재고 표**: 시작 재고 스캔과 집기 결과로 자리별 개수를 고친다. 1x1·1x2는 자리당 4개(경고 2, 위험 1), 2x2는 2개(경고 1, 위험 1)이다.
+- **관리자 버튼 창**: `/task/prompt`에 상황별 허용 버튼(`allowed`)을 담아 보내고, `/operator/command`로 받은 버튼이 허용 목록에 없으면 404로 거절한다.
+
+## 12-2. 기록 (kitting_recorder)
+`/task/order_report`, `/task/event`, `/inventory/state`를 구독해 작업 이력을 저장한다. 다른 노드는 SQLite에 직접 쓰지 않는다. SQLite 시각은 UTC ISO 8601이고 JSON·CSV 보고서 시각은 한국 시간이다.
+
+```text
+~/kitting_data/
+├── kitting.db
+├── reports/YYYY-MM-DD/ORDER_ID.json
+├── reports/YYYY-MM-DD/ORDER_ID.csv
+└── images/YYYY-MM-DD/ORDER_ID_시분초_순간_코드_영상.jpg
 ```
 
-- 작업 흐름 없이 고정 자세만 시험할 때: `task_manager:=false` 로 띄우고 `ros2 run kitting_motion pick_place ...` (7.2.7, 7.2.8).
-- 로봇 없이 흐름만 볼 때: `ros2 launch kitting_bringup kitting.launch.py` (mode:=fake 기본값).
-- `cell.yaml` 을 바꾸면 해당 노드와 대시보드를 다시 켭니다 (설정은 시작할 때 한 번 읽음).
-
-### 9.2 처음 clone한 뒤
-
-GitHub 기본 브랜치는 `main`(초기 커밋만 있음)이므로 `develop`을 받는다. 저장소 폴더가 곧 colcon 작업 공간이다.
-
-```bash
-git clone -b develop https://github.com/unitydt-ros2-class2-2026/makingrobot_main_project_03.git
-cd makingrobot_main_project_03
+```mermaid
+erDiagram
+    orders ||--o{ order_holes : "구멍 9개"
+    orders ||--o{ attempts : "집기·놓기 시도"
+    orders |o--o{ events : "order_id (없을 수 있음)"
+    orders |o--o{ images : "order_id (없을 수 있음)"
+    orders {
+        TEXT order_id PK "ORD-0001"
+        TEXT box_type "BASIC, PREMIUM"
+        TEXT result "COMPLETE, PARTIAL, ABORTED, FAILED"
+        TEXT started_at "UTC"
+        TEXT finished_at "UTC"
+        INTEGER n_attempts
+    }
+    order_holes {
+        TEXT order_id PK, FK
+        INTEGER hole_index PK
+        TEXT item_code
+        TEXT status "DONE, FAILED, SKIPPED, MANUAL"
+        INTEGER inspect_code
+    }
+    attempts {
+        INTEGER id PK
+        TEXT order_id FK
+        TEXT stamp
+        INTEGER hole_index
+        TEXT item_code
+        INTEGER attempt
+        TEXT stage
+        INTEGER code
+        TEXT case_id
+        TEXT operator_action
+    }
+    events {
+        INTEGER id PK
+        TEXT stamp
+        TEXT order_id
+        TEXT level "INFO, WARN, CRITICAL, HALT"
+        INTEGER code
+        TEXT case_id
+        TEXT text
+    }
+    images {
+        INTEGER id PK
+        TEXT stamp
+        TEXT order_id
+        INTEGER hole_index
+        TEXT reason "fail, inspect, hole_done"
+        INTEGER code
+        TEXT source "judge, webcam"
+        TEXT path
+    }
+    inventory_log {
+        INTEGER id PK
+        TEXT stamp
+        TEXT slot_id "S1~S9"
+        TEXT item_code
+        INTEGER count
+        TEXT level "OK, WARN, CRITICAL, EMPTY, UNKNOWN"
+        TEXT source
+        INTEGER full_scan
+    }
 ```
 
-Git 훅을 켜기 위해 한 번만 실행한다.
+| 표 | 한 줄의 뜻 |
+|---|---|
+| `orders` | 주문 하나 (결과, 시작·끝 시각, 시도 수) |
+| `order_holes` | 주문의 구멍 하나 (품목, 최종 상태, 마지막 검사 코드) |
+| `attempts` | 시도 하나 (단계, 결과 코드, 예외 사례, 관리자 버튼) |
+| `events` | `/task/event` 한 건 |
+| `inventory_log` | 재고 측정 한 줄 (자리별) |
+| `images` | 저장한 영상 한 장 |
 
-```bash
-bash scripts/setup-git-hooks.sh
+| 영상을 남기는 순간 | 판단 (`TaskEvent`) | 저장하는 영상 |
+|---|---|---|
+| 실패 | WARN·HALT 이고 code가 0이 아님 | 판정 그림, 웹캠 |
+| 06 검사 | INFO 문장이 "06 검사"로 시작 | 판정 그림, 웹캠 |
+| 구멍 완료 | INFO "구멍 N 완료", "구멍 N: 손으로 끼운 블록 확인됨" | 웹캠 |
+
+- 구멍 최종 상태는 위에서부터 처음 맞는 것으로 정한다: 건너뜀 `SKIPPED` → 손으로 끼움 `MANUAL` → 검사 기록의 마지막 코드(0이면 `DONE`) → 검사 없이 놓기 성공이면 `DONE` (시연 모드) → 나머지 `FAILED`.
+- 판정 그림은 10초, 웹캠 영상은 2초보다 오래되면 저장하지 않는다. OpenCV가 없으면 영상 저장만 쉬고 DB와 보고서는 그대로 남긴다.
+
+[▲ 목차](#목차)
+
+---
+# 13. 화면
+웹 대시보드는 `http://127.0.0.1:8000`에서 연다. 위쪽 탭으로 main · camera · record를 오가고, 가운데 점 4개는 서버 연결, 관절 수신, 리얼센스 영상, cctv(웹캠) 영상 상태이다. 오른쪽 위 [E-stop]은 모든 페이지에 있다.
+
+## 13-1. main 페이지: 주문과 작업 현황
+![main 페이지](docs/visuals/MakingRobot_261203_dashboard_main.png) <br />
+> ***main 페이지 (주문 대기):*** <br />
+  *왼쪽부터 주문, 작업현황(현재 작업, 진행률, 단계 6개, 성공률, 경과 시간), 재고(자리별 개수와 마지막 확인 시각). 아래는 로그와 관리자 확인 칸이다.*
+
+![주문 넣기](docs/visuals/MakingRobot_261202_order_entry.gif) <br />
+> ***주문 넣기:*** <br />
+  *Premium을 고르고 상품별 수량을 9개로 맞춘 뒤 [선택 완료] → [OK]. 접수 메시지가 나오고 작업현황이 상자 꺼내기부터 시작한다 (2배속).*
+
+![시작 재고 스캔](docs/visuals/MakingRobot_261203_dashboard_scan.png) <br />
+> ***시작 재고 스캔:*** <br />
+  *실행하면 로봇이 BOX_VIEW와 SHELF_VIEW_ALL 자세로 가서 자가 점검과 재고 스캔을 하고, 재고 칸에 자리별 개수가 채워진 뒤 주문 대기가 된다.*
+
+1. 세트(Basic · Premium)를 고른다. Basic은 상자 실측 전이라 고를 수 없게 막아 두었다.
+2. 참치 · 햄 · 기름 수량을 상자 구멍 크기에 맞게 고른다 (합 9개).
+3. [선택 완료] → 확인 창에서 [OK]를 누르면 `/order/submit`으로 가고, 접수 메시지와 주문 번호가 나온다.
+4. 멈추면 관리자 확인 칸에 이유와 버튼이 나온다. 작업 영역에 사람이 없는지 확인하고 누른다.
+
+## 13-2. camera 페이지: 카메라와 3D 모델
+![camera 페이지](docs/visuals/MakingRobot_261203_dashboard_camera.png) <br />
+> ***camera 페이지:*** <br />
+  *윗줄은 리얼센스 카메라([원본] · [실시간 검출]), 로봇 움직임(3D 셀 모델), 웹캠 카메라([원본] · [사람 검출]), 로봇 정보(관절 6개, TCP 자세). 아래는 로그와 수동 운전 칸이다.*
+
+- **로봇 모델**: 대시보드 서버가 요청마다 순정 URDF에 `cell.yaml`·`hand_eye.yaml` 값을 붙여 만든다 (`GET /api/robot-model.urdf`, `cell_model.py`). 만들다 실패하면 순정 URDF를 보여 준다. 화면 모델용 URDF를 손으로 고치지 않는다.
+- **리얼센스**: 처음부터 [실시간 검출]로 열린다. 비전 노드가 꺼져 있으면 원본 영상을 보여 준다 ([10-6](#10-6-실시간-검출)).
+- **웹캠**: [사람 검출]을 누르면 person_guard의 확인 영상(`/person_guard/image`)으로 바뀐다. 빨간 상자는 정지 대상, 초록 상자는 무시, 주황 테두리는 감시 중인 ROI이다.
+- **수동 운전**: 칸 모양만 있고 동작은 연결하지 않았다 (○ 미구현).
+
+## 13-3. record 페이지: 기록 조회
+![record 페이지](docs/visuals/MakingRobot_261203_dashboard_record.png) <br />
+> ***record 페이지:*** <br />
+  *위는 주문 수, 성공률, 평균 소요 시간, 자동 복구율. 왼쪽은 주문 목록과 최근 경고·정지 20건, 오른쪽은 고른 주문의 보고서 내려받기(JSON, CSV), 구멍별 결과, 저장한 영상, 시도 기록이다. 그림은 예시 데이터로 채운 화면이다.*
+
+| 주소 | 내용 |
+|---|---|
+| `GET /api/records?limit=100` | 주문 목록과 요약 |
+| `GET /api/records/{order_id}` | 주문 하나의 상세 |
+| `GET /api/record-images/{path}` | 저장한 영상 파일 (기록 폴더의 `images/` 안 `.jpg`만) |
+| `GET /api/record-reports/{path}` | 주문 보고서 내려받기 (기록 폴더의 `reports/` 안 `.json`, `.csv`만) |
+
+## 13-4. 화면 주소 요약
+| 주소 | 내용 |
+|---|---|
+| `http://127.0.0.1:8000` | main (주문, 작업 현황, 재고, 로그, 관리자 확인) |
+| `http://127.0.0.1:8000/camera.html` | camera (실시간 검출, 3D 모델, 웹캠, 로봇 정보) |
+| `http://127.0.0.1:8000/record.html` | record (통계, 주문 이력, 영상, 보고서) |
+| `http://127.0.0.1:8080` | web_video_server (MJPEG 영상 직접 확인) |
+
+다른 PC에서 볼 때는 Ubuntu IP와 같은 포트로 접속하고, 8000·8080 두 포트가 모두 열려 있어야 한다.
+
+[▲ 목차](#목차)
+
+---
+# 14. 안전
+
+## 14-1. 안전 원칙
+- 물리 비상정지(제어기 버튼)가 1차 안전 수단이다. 화면 E-STOP과 사람 감지 정지는 네트워크와 서버를 거치는 편의 정지이다.
+- 정지 뒤 첫 동작은 SAFE_LIFT이고, 움직이는 버튼은 '작업 영역에 사람 없음'을 확인한 뒤에만 누른다.
+- 첫 실물 운전과 시연은 속도 10 % 이하, `dry_run:=true`로 로그를 먼저 본다.
+
+## 14-2. 화면 E-STOP과 정지 해제
+정지 명령은 Command Server의 `StopMotion()`이다. [E-stop]을 누르면 확인 창 없이 `/api/estop` → `/motion/emergency_stop`을 부른다. 서버가 응답하지 않으면 화면에 "본체 비상정지를 누르세요"가 나온다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant D as 대시보드 · person_guard
+    participant C as kitting_task_manager
+    participant B as kitting_motion
+    participant R as Command Server
+    D->>B: /motion/emergency_stop
+    B->>R: StopMotion() (그리퍼는 열지 않음)
+    Note over B: RobotStatus.soft_estop = true
+    B-->>C: 진행 중 액션 결과 210 SOFT_ESTOP
+    C->>D: /task/prompt · allowed = [RESET] · WAITING_OPERATOR
+    D->>C: /operator/command RESET ([정지 해제])
+    C->>B: /motion/reset_stop
+    B-->>C: success · soft_estop = false (로봇은 그대로)
+    C->>D: /task/prompt · allowed = [RETRY, NEXT, ABORT]
+    D->>C: 버튼 (예: RETRY) · 작업 영역 사람 없음 확인 뒤
+    C->>B: GoPose(SAFE_LIFT) · 다시 움직일 때 첫 동작
 ```
 
-각 패키지의 `package.xml`에 적힌 의존 패키지를 한 번에 설치한다. `py_trees`(C 작업 흐름), `realsense2_camera`(A 손목 카메라), `web_video_server`(D 웹캠), `python3-fastapi`·`python3-uvicorn`(D 화면) 등이 여기서 설치된다. rosdep을 처음 쓰는 PC는 앞의 두 줄도 실행한다.
+## 14-3. 사람 감지 정지 (person_guard)
+고정 웹캠 영상에서 YOLO(`yolo11n.pt`, COCO person)로 사람을 찾는다. 주문을 처리하는 동안(작업 상태 RUNNING이고 주문 번호가 있을 때) 기준 신뢰도 이상인 사람이 작업 영역(ROI)과 겹치는 프레임이 연속으로 이어지면 `/motion/emergency_stop`을 한 번 부르고, `/task/event`에 "[사람 감지] …" 한 줄을 남긴다. 자가 점검과 주문 대기, 보충 대기 중에는 보지 않는다. 다시 움직이려면 사람이 [정지 해제]를 누른다.
 
+| 설정 (`webcam.yaml` `kitting_person_guard`) | 값 | 뜻 |
+|---|---|---|
+| `enabled` | true | false면 노드가 떠도 감시하지 않는다 |
+| `model_path` | `models/yolo11n.pt` | 설치 share → 소스 패키지 → 홈 순서로 찾는다 |
+| `device` | `cuda:0` | GPU가 없으면 `cpu` |
+| `confidence` | 0.6 | 이 신뢰도 이상인 사람만 센다 |
+| `consecutive_frames` | 3 | 10 Hz에서 약 0.3초 이어져야 정지 |
+| `roi_ratio` | [0.0, 0.0, 1.0, 1.0] | 작업 영역, 화면 비율 [x1, y1, x2, y2] |
+| `watch_states` | [RUNNING] | 감시할 작업 상태 |
+| `watch_only_with_order` | true | 주문 번호가 있을 때만 (자가 점검 제외) |
+| `process_hz` · `frame_max_age_s` | 10.0 · 1.0 | 초당 판단 횟수, 쓸 수 있는 영상 나이 |
+
+- 켜는 법: `enabled: true`와 함께 `kitting.launch.py ... person_guard:=true` (`mode:=real`, `webcam:=true`일 때만 뜬다).
+- 맞추는 법: camera 페이지 웹캠 [사람 검출] 화면을 보며 `roi_ratio`와 `confidence`를 고친다.
+- 인증된 안전 장치가 아니다. 카메라 끊김, 가림, 조명에 따라 놓칠 수 있다.
+
+## 14-4. 위험성 평가
+![위험 행렬](docs/visuals/MakingRobot_261203_risk_matrix.png) <br />
+> ***위험 행렬 (D14):*** <br />
+  *위험 14개(H-01~H-14)를 가능성 × 심각도로 놓고, 구현된 대책만 반영해 남은 위험을 다시 놓았다.*
+
+[▲ 목차](#목차)
+
+---
+# 15. 캘리브레이션
+Hand-Eye는 ChArUco 보드를 작업대에 두고 손목 카메라로 자세 30개를 찍어 `flange` → `camera_link`를 구했다. 결과는 `hand_eye.yaml`에 있고 `kitting_vision`이 정적 TF로 낸다.
+
+| 번호 | 확인 | 합격 기준 | 결과 | 상태 |
+|---|---|---|---|---|
+| CT-1 | 그리퍼 % ↔ mm 대응표 | 차 1 mm 이하 | 20/59/80 %에서 차 0.31 mm 이하 | ● 구현 |
+| CT-2 | TCP(Tool 1) 위치 | 1 mm 이하 | 기록 없음 | ○ 미구현 |
+| CT-3 | Hand-Eye 보드 자세 퍼짐 | 2 mm · 1° 이하 | 기록만 남김 | ● 구현 |
+| CT-4 | 기준 마커 위치 (VT-4) | 3 mm 이하 | 1.2 mm | ● 구현 |
+| CT-5 | 마커 + 50 mm 높이 위치 (NFR-01) | 3 mm 이하 | 기록 없음 | ○ 미구현 |
+| CT-6 | 깊이 치우침 | 2 mm 이하 | 재지 않음 | ○ 미구현 |
+| CT-7 | 셀 위치 (자리, 지그, 상자 대기 자리) | 2 mm 이하 | 기록 없음 | ○ 미구현 |
+| CT-8 | 그리퍼 잡음 판정 (V3) | 잡음 30번, 빈손 10번 모두 맞음 | 하지 않음 (`verified: false`) | ○ 미구현 |
+
+다시 보정할 때: 카메라 브래킷 나사가 풀렸을 때, 그리퍼나 카메라를 떼었다 붙였을 때, 컬러 해상도를 바꿨을 때(카메라 내부 파라미터가 바뀜), 기준 마커 위치가 3 mm 넘게 어긋날 때.
+
+[▲ 목차](#목차)
+
+---
+# 16. 설치 방법
+**전제 조건**: Ubuntu 22.04, ROS 2 Humble(`ros-humble-desktop`), 유선 랜으로 FR5 컨트롤러(192.168.57.2)와 같은 대역(예: PC 192.168.57.10). RealSense D435와 C922는 PC USB에 꽂는다.
+
+## 16-1. 기본 도구
 ```bash
+sudo apt update
+sudo apt install -y git python3-pip python3-colcon-common-extensions python3-rosdep python3-vcstool \
+  ros-humble-ros2-control ros-humble-ros2-controllers ros-humble-xacro \
+  ros-humble-robot-state-publisher ros-humble-tf2-tools
 sudo rosdep init        # PC마다 처음 한 번만. 이미 했으면 나오는 오류는 무시한다
 rosdep update
+ping -c 4 192.168.57.2  # 컨트롤러 연결 확인
+```
+
+## 16-2. FAIRINO ROS 2 패키지 (frcobot_ros2)
+Command Server(`ros2_cmd_server`)와 `fairino_msgs`는 apt에 없으므로 공식 저장소를 따로 빌드한다. 제어 SW V3.9.7에 맞는 태그를 쓴다.
+
+```bash
+source /opt/ros/humble/setup.bash
+mkdir -p ~/fairino_course/ros2_ws/src && cd ~/fairino_course/ros2_ws/src
+git clone https://github.com/FAIR-INNOVATION/frcobot_ros2.git
+cd frcobot_ros2
+git fetch origin --tags
+git switch --detach v3.0.0_RobotV3.9.7
+
+# 컨트롤러 IP: 공장 기본 192.168.58.2 → 192.168.57.2 로 고친다
+grep -R -n 'CONTROLLER_IP' --include='*.h' --include='*.hpp' --include='*.cpp' .
+#   찾은 파일의 #define CONTROLLER_IP "192.168.58.2" 를 "192.168.57.2" 로 바꾼다
+
+cd ~/fairino_course/ros2_ws
+rosdep install --from-paths src --ignore-src --rosdistro humble -r -y
+colcon build --symlink-install --packages-up-to fairino_msgs fairino_hardware_v3_9_7
+source install/setup.bash
+```
+
+확인: 다음 명령에서 "Robot connected!"가 나오면 된다. Ctrl+C로 끈다.
+
+```bash
+ros2 run fairino_hardware_v3_9_7 ros2_cmd_server
+```
+
+## 16-3. 프로젝트 저장소
+```bash
+mkdir -p ~/robot_ws && cd ~/robot_ws
+git clone https://github.com/unitydt-ros2-class2-2026/makingrobot_main_project_03.git
+cd makingrobot_main_project_03
+bash scripts/setup-git-hooks.sh     # Git 훅 켜기 (한 번만)
+```
+
+## 16-4. 의존 패키지
+각 패키지의 `package.xml`에 적힌 의존 패키지를 rosdep으로 한 번에 설치한다. `py_trees`, `realsense2_camera`, `web_video_server`, `python3-opencv`, `python3-fastapi`·`python3-uvicorn` 등이 여기서 들어온다.
+
+```bash
+cd ~/robot_ws/makingrobot_main_project_03
 source /opt/ros/humble/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
 ```
 
-빌드하고 환경을 불러온다. `source`는 새 터미널마다 다시 한다.
+- 대시보드는 처음 실행할 때 `run_dashboard.sh`가 `.venv-dashboard`(시스템 패키지 공유)를 만들고 `requirements.txt`(FastAPI, uvicorn, PyYAML)를 pip로 설치한다. 처음 한 번은 인터넷이 필요하다.
+- 비전의 numpy는 1.x를 쓴다 (apt의 OpenCV 4.5.4가 numpy 1.x로 빌드됨). `pip install --user`로 numpy 2가 들어오면 `import cv2`에서 죽는다.
+
+## 16-5. 사람 감지 모델 (YOLO)
+`person_guard`는 ultralytics YOLO를 쓴다. 모델 파일(`*.pt`)은 Git에 올리지 않으므로 받아서 패키지 폴더에 둔다.
 
 ```bash
+python3 -m pip install --user ultralytics "numpy<2"
+mkdir -p src/kitting_webcam/models && cd src/kitting_webcam/models
+python3 -c "from ultralytics import YOLO; YOLO('yolo11n.pt')"   # yolo11n.pt 를 이 폴더에 받는다
+cd ~/robot_ws/makingrobot_main_project_03
+```
+
+- `colcon build` 때 `models/*.pt`가 설치 폴더(`share/kitting_webcam/models`)로 복사된다.
+- GPU가 없으면 `webcam.yaml` `kitting_person_guard.device`를 `cpu`로 바꾼다.
+- ultralytics와 YOLO11 모델은 AGPL-3.0이다.
+
+[▲ 목차](#목차)
+
+---
+# 17. Build 방법
+```bash
+cd ~/robot_ws/makingrobot_main_project_03
+source /opt/ros/humble/setup.bash
+source ~/fairino_course/ros2_ws/install/setup.bash   # fairino_msgs
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-- 파트에서 새 의존 패키지를 쓰게 되면 자기 `package.xml`에 `<exec_depend>`로 적는다. 그러면 위 rosdep 한 줄로 모두의 PC에 설치된다.
-- 화면(`kitting_dashboard`)의 pip·npm 의존성은 rosdep 대상이 아니다. `src/kitting_dashboard/README.md`를 따른다.
-- FAIRINO 공식 패키지(`fairino_msgs` 등, frcobot_ros2)는 apt에 없으므로 따로 빌드하고 `source`한다. 가짜 노드 중에서는 `fake_cmd_server`만 이것이 필요하다 (`src/kitting_fake/package.xml` 주석).
+- 일부만 다시 빌드할 때: `colcon build --symlink-install --packages-select kitting_bringup kitting_dashboard`
+- 설정 파일은 노드가 시작할 때 한 번 읽는다. `--symlink-install`로 빌드했으면 `config/*.yaml`을 고친 뒤 노드만 다시 켠다. 아니면 `kitting_bringup`을 다시 빌드한다.
+- 새 터미널마다 `source`를 다시 한다. `~/.bashrc`에 넣어 두면 편하다.
 
-추가 작성 예정
+```bash
+echo 'source /opt/ros/humble/setup.bash' >> ~/.bashrc
+echo 'source ~/fairino_course/ros2_ws/install/setup.bash' >> ~/.bashrc
+echo 'source ~/robot_ws/makingrobot_main_project_03/install/setup.bash' >> ~/.bashrc
+```
+
+[▲ 목차](#목차)
+
+---
+# 18. 실행 방법
+
+## 18-1. 실물 시연
+터미널 두 개를 쓴다. 두 터미널 모두 위 17절의 `source` 세 줄이 되어 있어야 한다.
+
+```bash
+# 터미널 1. Command Server. "Robot connected!" 가 나올 때까지 기다린다
+ros2 run fairino_hardware_v3_9_7 ros2_cmd_server
+```
+
+```bash
+# 터미널 2. 브링업 (실물, 로봇 이동, 사람 감지 정지까지)
+cd ~/robot_ws/makingrobot_main_project_03
+ros2 launch kitting_bringup kitting.launch.py mode:=real dry_run:=false person_guard:=true
+```
+
+1. 브라우저에서 `http://127.0.0.1:8000`을 연다. 위쪽 점 4개가 초록인지 본다.
+2. 자가 점검과 시작 재고 스캔이 끝나 작업현황이 "주문을 기다리고 있어요"가 되면 주문을 넣는다 ([13-1](#13-1-main-페이지-주문과-작업-현황)).
+3. 상자 꺼내기와 `demo_sequence` 순서로 블록 9개를 넣고, 보고서를 낸 뒤 HOME으로 돌아간다.
+4. 기록은 `http://127.0.0.1:8000/record.html`에서 본다.
+
+끌 때: 로봇이 HOME에서 멈춘 것을 보고 터미널 2 → 터미널 1 순서로 Ctrl+C. 이상하면 먼저 제어기의 물리 비상정지를 누른다.
+
+## 18-2. launch 인자
+| 인자 | 기본값 | 뜻 |
+|---|---|---|
+| `mode` | `fake` | `fake`: 가짜 비전·모션·웹캠으로 로봇 없이 / `real`: 실물 노드 |
+| `dry_run` | `true` | motion_node가 로봇에 이동 명령을 보내지 않는다. 실제로 움직일 때만 `false` |
+| `person_guard` | `false` | `mode:=real`, `webcam:=true`에서 사람 감지 정지 노드를 띄운다 |
+| `camera` | `true` | `mode:=real`에서 손목 카메라 드라이버(realsense2_camera)를 띄운다 |
+| `webcam` | `true` | `mode:=real`에서 C922 웹캠 노드를 띄운다 |
+| `motion` | `true` | `mode:=real`에서 kitting_motion motion_node를 띄운다 (cmd 서버는 따로) |
+| `task_manager` | `true` | false면 작업 흐름 없이 로봇·카메라·화면만 (교시 자세 시험) |
+| `robot_state_publisher` | `true` | `mode:=real`에서 로봇 관절 TF를 낸다 |
+| `recorder` · `recorder_data_dir` | `true` · `~/kitting_data` | 기록 노드와 저장 폴더 (record 페이지도 이 폴더를 읽는다) |
+| `dashboard` · `video_server` | `true` · `true` | 웹 대시보드(:8000), MJPEG 영상 서버(:8080) |
+| `scenario` | `basic_ok` | 가짜 시나리오 (`fake_scenarios/<이름>.yaml`) |
+| `inject_case` · `inject_at_attempt` | 없음 · `1` | 주입할 예외 사례와 시점 (예: `P5`, `T3`, `"Q3,I1@10"`) |
+| `config_dir` | 설치된 `kitting_bringup/config` | 설정 YAML 폴더 |
+
+## 18-3. 로봇 없이 흐름 시험
+```bash
+# 가짜 비전·모션·웹캠으로 주문 흐름 확인
+ros2 launch kitting_bringup kitting.launch.py
+# 빈손(P5)을 첫 집기에서 일으킨다 → 자동 재시도
+ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=P5
+# 이송 중 낙하(T3) → 즉시 정지, 버튼 대기
+ros2 launch kitting_bringup kitting.launch.py mode:=fake inject_case:=T3
+```
+
+## 18-4. 교시 자세만 시험
+```bash
+# 작업 흐름(자가 점검·주문) 없이 로봇·카메라·화면만
+ros2 launch kitting_bringup kitting.launch.py mode:=real dry_run:=false task_manager:=false
+# 다른 터미널에서
+ros2 run kitting_motion pick_place --slot S1 --hole T7
+```
+
+## 18-5. 대시보드 없이 버튼 누르기
+```bash
+ros2 topic echo /task/prompt --once
+ros2 service call /operator/command kitting_interfaces/srv/OperatorCommand \
+  "{prompt_id: '<위에서 본 값>', command: 'RETRY', area_clear_confirmed: true}"
+```
+
+[▲ 목차](#목차)
+
+---
+# 19. 시험 결과
+
+![V·M 시험 판정과 단위 시험 수](docs/visuals/MakingRobot_261203_test_results.png) <br />
+> ***시험 결과 한눈에 보기:*** <br />
+  *왼쪽은 시험 항목 V1~V10과 마일스톤 M0~M5의 판정(합격 5, 부분 5, 미시험 6)이고, 오른쪽은 패키지별 pytest 시험 함수 수이다. 자세한 내용은 아래 두 표에 있다.*
+
+## 19-1. V · M 시험 항목
+SRS(D03) 8.1 시험 항목(V)과 8.2 마일스톤(M)의 결과이다. 판정은 합격 · 부분 · 불합격 · 미시험이다 (QA Sheet D15).
+
+| ID | 확인할 것 | 합격 기준 | 결과 | 판정 |
+|---|---|---|---|---|
+| V1 | 고정대 높이별 고정대 옆 블록 집기 | 닿지 않고 10번 모두 집음 | 고정대 없이 테이프로 자리만 표시해 시험하지 않음 | 미시험 |
+| V2 | 적재 자리 간격과 카메라 아랫면 높이 | 이웃 블록과 상자 구멍을 건드리지 않음 | 자리 중심과 교시 집기 자세는 실측. `camera_side`는 정하지 않음 | 부분 |
+| V3 | 그리퍼 손가락 간격으로 파지 판정 | 잡음 30번, 빈손 10번 모두 맞음 | 하지 않음 (`verified: false`) | 미시험 |
+| V4 | 집은 뒤 다시 보기, 웹캠 이송 확인, 끼운 뒤 구멍 보기 | 방법마다 판정 성공률을 잼 | 하지 않음. 시연 모드는 세 확인을 쓰지 않음 | 미시험 |
+| V5 | 집기 한 번의 사이클 시간 | 측정 뒤 NFR-03 목표를 정함 | 재지 않음 | 미시험 |
+| V6 | 전체 보기에서 전체 재고 세기 | 모든 자리 오차 없음 | 보관대 전체 보기 한 장으로 세어 합격 기준을 통과함 | 합격 |
+| V7 | 상자에 끼운 블록 다시 집기 | 크기마다 10번 모두 빼고 닿지 않음 | 하지 않음 | 미시험 |
+| V8 | 손잡이 2x2 운반과 겹친 2x2 세기 | 10번 모두 성공, 1·2개를 셈 | 시연 모드에서 2x2 두 개를 손잡이로 집어 끼움. 반복과 겹친 2x2 세기는 하지 않음 | 부분 |
+| V9 | 빈 상자를 잡아 지그에 놓기 | BASIC·PREMIUM 각 10번, 위치 오차 3 mm 이내 | PREMIUM을 교시 자세로 지그에 놓음. BASIC 교시 없음 | 부분 |
+| V10 | 떨어뜨려 넣기 높이에서 놓기 | 크기마다 10번 모두 들어감 | 75 %까지 열어 놓는 방식으로 합격 기준을 통과함 | 합격 |
+| M0 | 그리퍼 대응표, Tool 등록 | 열기·닫기 10회 오판정 없음, 대응표 실측, TCP 등록 | 대응표 실측, Tool 1 = 플랜지 + 155 mm | 합격 |
+| M1 | Hand-Eye | 기준 마커 위치 오차 3 mm 이내 | 자세 30개, 오차 1.2 mm | 합격 |
+| M2 | 단일 품목 | 속도 10 %에서 5회 중 5회 | 교시 자세로 집기·끼우기, 집기 전 관찰 9자리 통과. 시도별 기록이 없다 | 부분 |
+| M3 | 주문 1건 | UI 주문부터 상자 꺼내기와 상자 완성까지 | 시연 모드로 PREMIUM 상자 꺼내기와 9구멍 채우기 | 합격 |
+| M4 | 검사·복구·기록 | 06~08, 재고 경고와 보충, 재고파악, 틀린 품목 회수 | 08 보고서와 기록, 시작 재고파악은 동작. 06 검사와 07 복구는 실물에서 하지 않음 | 부분 |
+| M5 | 시연 준비 | 연속 주문, 오류 약 20회 주입해 자동 복구율 측정 | 오류 주입 시험과 복구율 측정은 하지 않음 | 미시험 |
+
+![M3 시연 주문으로 PREMIUM 상자를 채운 과정](docs/visuals/MakingRobot_261203_box_fill_stages.png) <br />
+> ***M3 주문 1건: PREMIUM 상자 채우기 (시연 주문 ORD-0010):*** <br />
+  *고정 웹캠 화면에서 지그 위 상자만 잘라 낸 네 장면이다. 시연 순서대로 구멍 8부터 0까지 1x1 셋, 1x2 넷, 2x2 둘을 차례로 끼웠다.*
+
+## 19-2. 단위 시험 (pytest)
+| 패키지 | 시험 함수 | 다루는 것 |
+|---|---|---|
+| `kitting_task_manager` | 246 | 주문 검사, 순서 계획, 결정 함수, 상태 전이, 재고·버튼 창, 노드 동작 |
+| `kitting_motion` | 111 | 자세 변환, 응답 해석, 도착 판정, 그리퍼 대응표, Pick·Place 단계, 교시 경로, 설정 읽기 |
+| `kitting_vision` | 87 | 색 분할, 블록 찾기, 재고 세기, 마커 자세, 구멍 판정, 설정 읽기 (합성 영상과 저장한 실물 프레임) |
+| `kitting_fake` | 52 | 가짜 노드 응답, 오류 주입 사례 |
+| `kitting_dashboard` | 22 | 구멍 배정, 응답 문장, 버튼 창 전달, 정적 파일, 셀 모델, 기록 조회, 화면 E-stop |
+| `kitting_recorder` | 14 | 보고서 저장, 중복 저장 방지, 구멍 상태, 영상 저장 |
+| `kitting_webcam` | 7 | 설정 읽기, 영상 발행, 사람 감지 판정(ROI 겹침, 연속 프레임, 모델 경로) |
+
+```bash
+cd ~/robot_ws/makingrobot_main_project_03
+colcon test --packages-select kitting_task_manager kitting_vision kitting_fake kitting_recorder
+colcon test-result --verbose
+# 한 패키지만 빠르게
+python3 -m pytest src/kitting_task_manager/test -q
+```
+
+`kitting_motion`에는 설정 변경(2x2 파랑 제거 등)을 따라가지 못해 실패하는 시험이 남아 있다 (D09 10.1).
+
+[▲ 목차](#목차)
+
+---
+# 20. 알려진 문제와 향후 개선
+
+## 20-1. 알려진 문제
+| 문제 | 증상 | 대응 |
+|---|---|---|
+| MoveIt 2 실물 연결 | `ros2_control_node`가 하드웨어 활성화 중 `malloc.c: sysmalloc: Assertion`으로 죽는다 (frcobot_ros2 Issue #35) | MoveIt 대신 Command Server로만 움직인다 |
+| Command Server MoveL | `MoveL(CART1,20)`에서 서버가 `Segmentation fault` | tool, user까지 `MoveL(CART1,20,0,0)`로 보낸다 (11-2) |
+| numpy 2 | `import cv2`에서 죽는다 | numpy 1.x 유지 (`"numpy<2"`) |
+| VM에서 카메라 | 영상이 0.6~1 Hz로 떨어지거나 오지 않는다 | WebApp은 Windows 브라우저에서, 영상 QoS RELIABLE, 유선 네트워크, `--no-daemon` |
+| 기준 마커 | 떨어져서 보정 점검을 할 수 없다 | `check_enabled: false`로 건너뛴다. 다시 붙이고 재야 한다 |
+| 그리퍼 판정 | GripState UNKNOWN, 103·104를 판정하지 않는다 | V3 시험 뒤 `verified: true` |
+| 사람 감지 | 가림, 조명, 웹캠 끊김에 따라 놓치거나 잘못 멈출 수 있다 | 물리 비상정지가 우선. ROI·신뢰도를 셀에 맞춘다 |
+| kitting_motion 시험 | 설정 변경 뒤 일부 시험이 실패한다 | 시험 기대값을 지금 설정에 맞춘다 |
+
+## 20-2. 향후 개선 계획에 고려할 점
+| # | 고려할 점 | 관련 |
+|---|---|---|
+| 1 | 시연 모드를 끄고(`demo_mode: false`) 재고 보기, 자리 관찰, 품질검사, 복구를 포함한 정상 흐름을 실물에서 시험한다 | 9-3, D06 4.6 |
+| 2 | 정상 흐름의 좌표 집기를 실물에서 쓴다. 좌표 집기의 공구 보정(Tool 0과 손가락 끝 155 mm 차이)과 자리별 `camera_side`를 정하고, `tcp.camera_axis`(+y)를 실물에서 확인한다 | 11-1, D06 2.5 |
+| 3 | 화면 E-STOP과 사람 감지 정지를 정지 시험(전이 16·17)으로 반복하고, 사람 감지의 ROI·신뢰도를 셀에 맞춰 줄여 오탐과 놓침을 잰다 | 14절, D14 |
+| 4 | 기준 마커를 다시 붙여 위치를 재고 `vision.yaml` `calibration.check_enabled`를 켠다 | 9-2, D13 |
+| 5 | 그리퍼 간격 판정 확인 시험(V3) 뒤 `gripper.yaml` `verified`를 켠다 | 4-3, D09 |
+| 6 | 셀 구조물의 충돌 물체를 실측해 `cell.yaml`에 넣고, 머지되지 않은 충돌 확인 코드(`feature/hj/motion-package`)를 합친다. `move_group`과 `ros2_cmd_server`를 실행 구성에 넣는다 | 6절, D09 |
+| 7 | BASIC 상자의 교시 자세(`BOX_ABOVE_BASIC`, `BOX_PICK_BASIC`)와 구멍 위치를 실측해 채운다 | 4-5, 11-2, D12 |
+| 8 | 보호 정지(202)를 판별할 제어기 오류 코드를 실물에서 기록해 `cell.yaml` `robot.protective_stop_codes`를 채운다. 지금은 그 밖의 로봇 오류(207)로 처리된다 | D06 5절 |
+| 9 | 웹캠 노드에 CheckHeldBlock을 만들고 확인 시험(V4) 뒤 `use_webcam`을 켠다 | 7-1, D02 |
+| 10 | 남은 확인 시험(V1~V5, V7~V9)과 오류 주입 약 20번으로 자동 복구율을 재고, 사이클 시간과 복구율 목표(NFR-03, NFR-06)를 정한다 | 19-1, D03 8.2 |
+| 11 | 화면의 재고파악 버튼, 재고 위험 팝업, 수동 운전을 더하고, 기록 화면에 날짜·결과 거르기와 사례별 횟수를 더한다. 그리퍼 표시 브랜치(`feature/junyoung-dashboard-urdf`)를 합친다 | 13절, D11 |
+| 12 | 깊이 치우침(`depth_offset_mm`)과 비전 처리 시간(VT-7)을 재고, YOLO 보조 검출(`detector.py`)을 합칠지 정한다 | D08 |
+| 13 | `fake_cmd_server`를 실행 구성에 넣고, 가짜 노드에 도달 불가와 비상정지 흉내를 더한다 | D06 9절 |
+| 14 | 시연 속도를 10 %에서 통합 시험 뒤 올리고, 제어기 쪽 안전 설정(충돌 감지 감도, 작업 영역 제한)을 기록한다 | D09, D14 |
+| 15 | 마일스톤 태그를 붙이고 저장소 공개 범위를 정한다. ultralytics(AGPL-3.0) 라이선스를 함께 확인한다. 2x2 파랑을 다시 쓰면 `products.yaml` 주석 줄을 되살리고 자리를 정한다 | 9-6, 4-4 |
+
+[▲ 목차](#목차)
+
+---
+# 21. 설계 문서
+모든 문서는 같은 세트 번호 v1.0으로 함께 배포하고 `docs/documents/`에 PDF와 원본(DOCX, XLSX)을 같이 둔다. 문서마다 항목의 상태를 ● 구현 / ○ 미구현으로 적고, 하지 못한 일과 정하지 못한 일은 각 문서 끝의 '향후 개선 계획에 고려할 점'에 모았다.
+
+| 번호 | 문서 | 파일 | 주 담당 |
+|---|---|---|---|
+| D01 | 기획서 | [PDF](docs/documents/MakingRobot_D01_ProjectPlan_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D01_ProjectPlan_v1.0.docx) | 전원 |
+| D02 | 서비스 시나리오 명세서 | [PDF](docs/documents/MakingRobot_D02_ServiceScenarioSpec_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D02_ServiceScenarioSpec_v1.0.docx) | 박준영 |
+| D03 | 요구사항 명세서 (SRS) | [PDF](docs/documents/MakingRobot_D03_SRS_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D03_SRS_v1.0.docx) | 전원 |
+| D04 | WBS · 일정표 | [PDF](docs/documents/MakingRobot_D04_WBS_v1.0.pdf) · [XLSX](docs/documents/MakingRobot_D04_WBS_v1.0.xlsx) | 전원 |
+| D05 | 시스템 아키텍처 | [PDF](docs/documents/MakingRobot_D05_SystemArchitecture_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D05_SystemArchitecture_v1.0.docx) | 전원 |
+| D06 | 시스템 설계서 | [PDF](docs/documents/MakingRobot_D06_SystemDesignSpec_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D06_SystemDesignSpec_v1.0.docx) | 박준영 |
+| D07 | 통신 인터페이스 명세서 | [PDF](docs/documents/MakingRobot_D07_InterfaceSpec_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D07_InterfaceSpec_v1.0.docx) | 박준영 (전원 검토) |
+| D08 | 상세설계서: 비전 | [PDF](docs/documents/MakingRobot_D08_DetailedDesign_Vision_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D08_DetailedDesign_Vision_v1.0.docx) | 문강호 |
+| D09 | 상세설계서: 로봇 제어 | [PDF](docs/documents/MakingRobot_D09_DetailedDesign_RobotControl_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D09_DetailedDesign_RobotControl_v1.0.docx) | 임현진 |
+| D10 | 상세설계서: planner · 데이터 | [PDF](docs/documents/MakingRobot_D10_DetailedDesign_PlannerData_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D10_DetailedDesign_PlannerData_v1.0.docx) | 박준영 · 박봉현 |
+| D11 | GUI 설계서 | [PDF](docs/documents/MakingRobot_D11_GUIDesignSpec_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D11_GUIDesignSpec_v1.0.docx) | 박봉현 |
+| D12 | 셀 배치 · 제작 도면과 부품표 | [PDF](docs/documents/MakingRobot_D12_CellLayoutBOM_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D12_CellLayoutBOM_v1.0.docx) | 임현진 · 박봉현 |
+| D13 | 캘리브레이션 절차서 | [PDF](docs/documents/MakingRobot_D13_CalibrationProcedure_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D13_CalibrationProcedure_v1.0.docx) | 임현진 · 문강호 |
+| D14 | 위험성 평가서 | [PDF](docs/documents/MakingRobot_D14_RiskAssessment_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D14_RiskAssessment_v1.0.docx) | 전원 |
+| D15 | QA Sheet | [PDF](docs/documents/MakingRobot_D15_QASheet_v1.0.pdf) · [XLSX](docs/documents/MakingRobot_D15_QASheet_v1.0.xlsx) | 전원 |
+| D16 | 소스 코드 | 이 저장소 (`src/`) | 전원 |
+| D17 | README | 이 문서 | 전원 |
+| D18 | 운영 · 시연 절차서 | [PDF](docs/documents/MakingRobot_D18_OperationDemoProcedure_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D18_OperationDemoProcedure_v1.0.docx) | 전원 |
+| D19 | 발표자료 | [PDF](docs/documents/MakingRobot_D19_PresentationSlide_v1.0.pdf) · [PPTX](https://github.com/unitydt-ros2-class2-2026/makingrobot_main_project_03/releases) | 전원 |
+| D20 | 결과보고서 | [PDF](docs/documents/MakingRobot_D20_ResultReport_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D20_ResultReport_v1.0.docx) | 전원 |
+| D23 | 사용자 매뉴얼 | [PDF](docs/documents/MakingRobot_D23_UserManual_v1.0.pdf) · [DOCX](docs/documents/MakingRobot_D23_UserManual_v1.0.docx) | 박봉현 |
+
+- 브랜치 · PR 규칙: [COMMIT_RULES.md](COMMIT_RULES.md)
+- 명명 · 코드 규칙: [CONVENTIONS.md](CONVENTIONS.md)
+- 패키지별 사용법: [kitting_dashboard](src/kitting_dashboard/README.md) · [kitting_recorder](src/kitting_recorder/README.md) · [kitting_webcam](src/kitting_webcam/README.md)
+
+[▲ 목차](#목차)
+
+---
+# 22. 팀원 및 역할
+| 이름 | 역할 | 맡은 패키지 · 문서 |
+|---|---|---|
+| 문강호 | 비전, Hand-Eye 보정, 셀 실측, 기록 조회 화면 | `kitting_vision` · D08, D13 |
+| 임현진 | 로봇 제어, 교시 자세, 그리퍼 | `kitting_motion` · D09, D12, D13 |
+| 박준영 | 작업 흐름, 예외 처리와 복구, 가짜 노드 | `kitting_task_manager`, `kitting_fake` · D02, D06, D07, D10 |
+| 박봉현 | 화면, 기록, 웹캠, 통합, 시연 모드, 화면 E-STOP, 사람 감지 정지 | `kitting_dashboard`, `kitting_recorder`, `kitting_webcam` · D10, D11, D12 |
+
+[▲ 목차](#목차)
+
+---
+# 23. 시연 영상
+[시연 영상 모음](https://drive.google.com/drive/folders/1LhlAkvjd--0Cys6uqcKg8Txj74KeWVEC)
+
+[▲ 목차](#목차)
