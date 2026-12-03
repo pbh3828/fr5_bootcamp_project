@@ -39,6 +39,23 @@ ros2 launch kitting_dashboard dashboard.launch.py
 
 UI의 ‘관절 데이터 수신 중’은 토픽 수신을 의미한다. 실제 하드웨어 상태 표시는 추후 `/robot/status` 연결이 필요하다. 관절 데이터가 만료되면 마지막 자세를 유지하고 수신 끊김을 표시한다. ROS가 없어도 HTTP와 모델 표시는 유지된다. 리얼센스·웹캠 표시와 명령 기능은 이 변경 범위 밖이다.
 
+## record 페이지 (작업 기록, 12-03 추가)
+
+`http://127.0.0.1:8000/record.html`은 kitting_recorder가 쌓은 SQLite 기록(`kitting.db`)을 읽어 보여 준다. 서버는 읽기만 하고 DB에 쓰지 않는다.
+
+- 위: 주문 수, 성공률(완료 주문 비율), 평균 소요 시간(사이클 시간), 자동 복구율(1xx 재시도가 있던 구멍 중 관리자 버튼 없이 완료한 비율)
+- 왼쪽: 주문 목록 (최근 주문부터, 5초마다 다시 읽음)과 모든 주문의 최근 경고·정지 20건
+- 오른쪽: 고른 주문의 보고서 내려받기(JSON, CSV), 구멍별 결과, 저장한 영상(실패·06 검사·구멍 완료 순간), 시도 기록, 경고·정지 이벤트
+
+| 주소 | 내용 |
+|---|---|
+| `GET /api/records?limit=100` | 주문 목록과 요약 |
+| `GET /api/records/{order_id}` | 주문 하나의 상세 |
+| `GET /api/record-images/{path}` | 저장한 영상 파일 (기록 폴더의 `images/` 안 `.jpg`만) |
+| `GET /api/record-reports/{path}` | 주문 보고서 내려받기 (기록 폴더의 `reports/` 안 `.json`, `.csv`만) |
+
+기록 폴더는 환경 변수 `KITTING_RECORD_DIR` → `dashboard.yaml`의 `record_data_dir` → `~/kitting_data` 순서로 정한다. `kitting.launch.py`로 띄우면 `recorder_data_dir` 값이 `dashboard.launch.py`의 `record_data_dir`을 거쳐 `KITTING_RECORD_DIR`로 들어오므로 recorder와 같은 폴더를 읽는다. DB가 아직 없으면 표에 그 이유를 보여 준다.
+
 ## 로봇 없이 수신 확인
 
 아래는 실제 로봇을 제어하지 않는 시험 토픽이다. 실제 시스템이 가동 중인 도메인에 함께 발행하지 말고 별도 ROS_DOMAIN_ID에서 서버와 함께 실행한다.

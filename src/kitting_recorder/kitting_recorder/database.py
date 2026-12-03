@@ -69,6 +69,23 @@ CREATE TABLE IF NOT EXISTS inventory_log (
 CREATE INDEX IF NOT EXISTS idx_attempts_order_id ON attempts(order_id);
 CREATE INDEX IF NOT EXISTS idx_events_stamp ON events(stamp);
 CREATE INDEX IF NOT EXISTS idx_inventory_slot_stamp ON inventory_log(slot_id, stamp);
+
+-- 12-03 추가: 실패·검사·구멍 완료 순간에 저장한 카메라 영상 (image_capture.py)
+-- path 는 data_dir 기준 상대 경로다 (예: images/2026-12-03/ORD-0005_182005_fail_102_webcam.jpg).
+-- 예전 kitting.db 에도 CREATE TABLE IF NOT EXISTS 로 표만 더해진다 (다른 표는 그대로).
+CREATE TABLE IF NOT EXISTS images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stamp TEXT NOT NULL,
+    order_id TEXT,
+    hole_index INTEGER,
+    reason TEXT NOT NULL,
+    code INTEGER,
+    case_id TEXT,
+    source TEXT NOT NULL,
+    path TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_images_order_id ON images(order_id);
 """
 
 
@@ -209,3 +226,66 @@ class RecorderDatabase:
                 saved += 1
         return saved
 
+    # ---------------- 영상 기록 (12-03 추가) ----------------
+    def save_image(self, row: Mapping[str, Any]) -> None:
+        """저장한 영상 파일 하나를 images 표에 적는다.
+
+        [호출] node.py KittingRecorder._capture_images (JPEG 파일을 쓴 바로 뒤)
+        [인자] row: stamp(UTC ISO), order_id, hole_index(없으면 None), reason(fail·inspect·hole_done),
+                    code, case_id, source(judge·webcam), path(data_dir 기준 상대 경로)
+        """
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO images
+                    (stamp, order_id, hole_index, reason, code, case_id, source, path)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["stamp"],
+                    row.get("order_id", ""),
+                    row.get("hole_index"),
+                    row["reason"],
+                    row.get("code", 0),
+                    row.get("case_id", ""),
+                    row["source"],
+                    row["path"],
+                ),
+            )
+
+    def images_for(self, order_id: str) -> list[dict[str, Any]]:
+        """한 주문에서 저장한 영상 목록을 저장한 순서대로 돌려준다.
+
+        [호출] node.py KittingRecorder._on_order_report (주문 보고서 JSON 의 images 목록)
+        """
+        rows = self.connection.execute(
+            """
+            SELECT stamp, hole_index, reason, code, case_id, source, path
+            FROM images WHERE order_id = ? ORDER BY id
+            """,
+            (order_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def repair_demo_holes(self) -> int:
+        """예전 규칙으로 FAILED 가 된 시연 모드 구멍을 DONE 으로 고치고, 고친 수를 돌려준다 (12-03 추가).
+
+        [호출] node.py KittingRecorder.__init__ (노드가 켜질 때 한 번)
+        [순서] 검사 기록이 없는(inspect_code NULL) FAILED 구멍 가운데, 그 구멍의 마지막 시도가
+               놓기 성공(stage place, code 0)인 것만 DONE 으로 바꾼다 (hole_status.py 의 4번 규칙).
+        [주의] 같은 규칙을 다시 적용할 뿐이라 여러 번 불러도 결과가 같다. 다른 상태는 건드리지 않는다.
+        """
+        with self.connection:
+            cursor = self.connection.execute(
+                """
+                UPDATE order_holes SET status = 'DONE'
+                WHERE status = 'FAILED' AND inspect_code IS NULL
+                  AND (
+                    SELECT a.stage = 'place' AND a.code = 0 FROM attempts a
+                    WHERE a.order_id = order_holes.order_id
+                      AND a.hole_index = order_holes.hole_index
+                    ORDER BY a.id DESC LIMIT 1
+                  ) = 1
+                """
+            )
+        return cursor.rowcount

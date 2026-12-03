@@ -10,6 +10,12 @@
                               color_topic, live_topic 만 쓴다)
   GET  /api/robot-model.urdf  화면 모델: 순정 URDF + 그리퍼·카메라·셀 물건
                               (cell_model.py, 12-02 추가)
+작업 기록 (record 페이지, 12-03 추가, record_store.py):
+  GET  /api/records             kitting_recorder SQLite 의 주문 목록과 요약
+  GET  /api/records/{order_id}  주문 하나의 구멍별 결과, 시도 기록, 이벤트, 저장한 영상
+  GET  /api/record-images/{path}  저장한 영상 파일 (<기록 폴더>/images 안의 .jpg 만)
+  GET  /api/record-reports/{path} 주문 보고서 JSON·CSV 내려받기 (<기록 폴더>/reports 안만)
+  기록 폴더: 환경 변수 KITTING_RECORD_DIR → dashboard.yaml record_data_dir → ~/kitting_data
 [!] 대시보드는 로봇을 직접 움직이지 않는다. 집기·놓기는 C 가 B 에 시킨다.
 [!] 정적 파일(html, js, css)에는 Cache-Control: no-cache 를 붙인다 (FreshStaticFiles, 12-02 추가).
     붙이지 않으면 브라우저가 예전 camera.html·js 를 몇 시간씩 재검사 없이 다시 써서, 파일을 바꾸고
@@ -24,12 +30,13 @@ from typing import Dict
 
 import yaml
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .cell_model import build_kitting_urdf, load_model_sources
 from .joint_state import JointStateStore
+from .record_store import RecordStore, record_dir
 from .ros_bridge import RosBridge
 from .task_link import (NO_REPLY_MESSAGE, SET_TO_BOX, OrderError, TaskStore,
                         build_order_items, order_message)
@@ -153,7 +160,8 @@ class OperatorRequest(BaseModel):
     area_clear_confirmed: bool = False
 
 
-def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None):
+def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None,
+               records=None):
     config = config or load_config()
     static, _ = resource_paths()
     store = store or JointStateStore(config['joint_names'], config['stale_timeout_s'])
@@ -163,6 +171,10 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
     bridge = bridge or RosBridge(store, config['joint_topic'], webcam, config['webcam_topic'], tasks,
                                  realsense, config['realsense_info_topic'])
     boxes, products = load_order_tables(config)
+    # 12-03 추가: record 페이지가 읽는 kitting_recorder 기록 (읽기 전용)
+    records = records or RecordStore(
+        record_dir(config),
+        {p['item_code']: p.get('display_name', p['item_code']) for p in (products or [])})
 
     @asynccontextmanager
     async def lifespan(app):
@@ -280,6 +292,33 @@ def create_app(config=None, store=None, enable_ros=True, tasks=None, bridge=None
             return dict(ok=False, message=('모션 노드가 2초 안에 답하지 않았습니다. 본체 비상정지를 누르세요.'
                                            if error == 'timeout' else error))
         return dict(ok=bool(response.success), message=response.message)
+
+    # ---------------- 작업 기록 (record 페이지, 12-03 추가) ----------------
+    # SQLite 읽기는 파일 입출력이라 asyncio.to_thread 로 따로 돌려 다른 요청을 막지 않는다.
+    @app.get('/api/records')
+    async def record_list(limit: int = 100):
+        return await asyncio.to_thread(records.orders, max(1, min(int(limit), 500)))
+
+    @app.get('/api/records/{order_id}')
+    async def record_detail(order_id: str):
+        return await asyncio.to_thread(records.order_detail, order_id)
+
+    @app.get('/api/record-images/{path:path}')
+    async def record_image(path: str):
+        # path 는 images/2026-12-03/ORD-0005_..._webcam.jpg 처럼 기록 폴더 기준 상대 경로다
+        file = records.image_file(path)
+        if file is None:
+            return Response(status_code=404)
+        return FileResponse(file, media_type='image/jpeg')
+
+    @app.get('/api/record-reports/{path:path}')
+    async def record_report(path: str):
+        # path 는 2026-12-03/ORD-0005.json 처럼 reports 폴더 기준 상대 경로다 (FR-606 내려받기)
+        file = records.report_file(path)
+        if file is None:
+            return Response(status_code=404)
+        media = 'application/json' if file.suffix == '.json' else 'text/csv'
+        return FileResponse(file, media_type=media, filename=file.name)
 
     @app.websocket('/ws/joint-states')
     async def joint_states(socket: WebSocket):

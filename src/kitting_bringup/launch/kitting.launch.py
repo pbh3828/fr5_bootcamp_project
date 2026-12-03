@@ -22,7 +22,7 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
                      카메라 없이 로봇만 볼 때 false. mode:=fake 에서는 쓰지 않는다
                      비전 노드(kitting_vision)는 이 값과 상관없이 뜬다 (영상이 없으면 206 으로 답함)
   recorder           기록 노드 실행 여부 (default: true)
-  recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data)
+  recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data). 대시보드 record 페이지도 이 폴더를 읽는다
   webcam             mode:=real 에서 C922 고정 웹캠을 띄울지 (default: true)
   robot_state_publisher
                      mode:=real 에서 로봇 관절 TF(base_link → wrist3_link)를 낼지 (default: true)
@@ -465,6 +465,8 @@ def generate_launch_description() -> LaunchDescription:
                         [FindPackageShare("kitting_dashboard"), "launch", "dashboard.launch.py"]
                     )
                 ),
+                # 12-03 추가: record 페이지가 recorder 와 같은 기록 폴더를 읽게 한다
+                launch_arguments={"record_data_dir": recorder_data_dir}.items(),
                 condition=IfCondition(dashboard),
             ),
             # 영상 서버도 공통으로 하나만 띄운다. webcam.launch.py에서는 영상 서버를
