@@ -1,0 +1,74 @@
+# ==============================================================================
+# Pick.action
+# 블록이나 빈 상자를 집어 안전 높이까지 올린다
+# (05 상자 꺼내기, 05 집기, 07 구멍에서 다시 빼기).
+# 끝날 때 '집은 직후 위' 검사 지점 1의 그리퍼 간격을 결과에 담는다.
+#
+# [연결] 액션 /motion/pick.
+#        B(kitting_motion) 제공 → C(kitting_task_manager) 사용.
+# [순서] 피드백 stage는 approach → descend → close → lift 순서로 바뀐다.
+#        approach 단계에서 그리퍼를 열므로 C는 그리퍼를 따로 열지 않는다 (D09 5.3).
+# [주의] C는 60초 안에 끝나지 않으면 취소를 요청하고 NODE_TIMEOUT(206)으로 본다
+#        (task.yaml timeouts_s.pick, 제안).
+# [주의] grip.verified가 false면 B는 판정하지 않고 OK에 grip.state = UNKNOWN을 담아
+#        돌려준다. 그때는 C가 자리 재관찰로 판단한다 (D06 4.2).
+# [주의] 구멍·자리 밖의 블록(Q5, 끼운 뒤 상자 위에 떨어진 블록)은 SOURCE_POSE로 집는다.
+#        집을 수 없으면(기울어짐·누움) C는 205로 멈춘다 (11/23 확정).
+# [!] 상수 숫자와 필드 순서를 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
+# [근거] D07 7절 (11/18 확정, SOURCE_BOX는 11/24 확정, 8절 16번),
+#        FR-301 ~ FR-304, D02 7절 P5 ~ P7
+# ==============================================================================
+
+# ---------------- Goal (요청) ----------------
+# -------- 상수: 집는 곳 (source_type 값) --------
+# 보관 자리에서 집는다
+uint8 SOURCE_SLOT=0
+# 상자 구멍에서 다시 뺀다 (I1, Q1 ~ Q3 복구)
+uint8 SOURCE_HOLE=1
+# 구멍·자리 밖에서 집는다. top_pose만 쓴다 (11/23 확정)
+uint8 SOURCE_POSE=2
+# 상자 대기 자리의 빈 상자를 집는다 (05 처음, 11/24 확정).
+# top_pose = LocateBox.box_pose, item_code = box_type. 긴 벽 가운데를 느린 속도로 잡는다
+uint8 SOURCE_BOX=3
+
+# -------- 필드 --------
+# 집는 곳. 위 상수 중 하나
+uint8 source_type
+
+# 집을 자리. 범위 S1 ~ S9. SOURCE_SLOT일 때만 쓴다
+string slot_id
+
+# 빼낼 구멍 번호. SOURCE_HOLE일 때만 쓰고, 아니면 -1
+int8 hole_index
+
+# 집을 품목 코드. 예: 1x2_purple. SOURCE_BOX면 box_type
+string item_code
+
+# 집을 블록 윗면 중심의 자세. base_link 기준, 위치 m.
+# SOURCE_SLOT이면 DetectBlock의 top_pose를 그대로 넘긴다
+# SOURCE_POSE면 InspectBox의 extra_block_poses 중 집을 수 있는(graspable) 하나를 넘긴다
+# SOURCE_BOX면 LocateBox의 box_pose를 그대로 넘긴다
+geometry_msgs/Pose top_pose
+
+# 잡을 방향. 단위 rad. 180도 차이 나는 두 방향 중 선택은 B가 한다 (D07 2절 잡는 방향)
+float32 grasp_yaw
+
+# 잡았을 때 예상 간격. 단위 mm. 블록은 모두 25이다 (2x2는 손잡이를 잡는다).
+# SOURCE_BOX는 벽 두께 (실측 후 기입)
+float32 expected_width_mm
+---
+# ---------------- Result (결과) ----------------
+# 결과 코드 (ResultCode.msg). 다음 중 하나이다.
+#   OK(0)                     집어서 들어 올림
+#   EMPTY_GRASP(103)          P5 빈손 (재시도)
+#   GRASP_WIDTH_ABNORMAL(104) P6 폭 이상 (자리에 되돌려 놓고 재시도)
+#   PROTECTIVE_STOP(202)      P7 하강 중 충돌 감지 (즉시 정지)
+#   MOTION_FAILED(208), CANCELED(209), SOFT_ESTOP(210)
+uint16 code
+
+# 들어 올린 직후의 그리퍼 간격 (검사 지점 1)
+GripState grip
+---
+# ---------------- Feedback (피드백) ----------------
+# 진행 단계 이름. approach, descend, close, lift 중 하나
+string stage

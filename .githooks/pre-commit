@@ -1,0 +1,91 @@
+#!/bin/sh
+# COMMIT_RULES.md 1절·4절을 로컬에서 강제한다.
+#  1) main / develop 에 직접 커밋 금지 (PR로만 반영)
+#  2) 브랜치명 형식 경고 (막지는 않음)
+#  3) colcon 빌드 산출물(build/, install/, log/) 커밋 차단
+#  4) 10 MB 초과 파일 차단
+#
+# [!] POSIX sh 로 작성함 (bash 전용 문법 [[ ]], =~, mapfile, (( )) 를 쓰지 않음).
+#     GitHub Desktop(Windows)의 내장 Git에는 bash가 없고 sh만 있어서,
+#     '#!/usr/bin/env bash' 훅은 "/usr/bin/env: 'bash': No such file or directory"로 실패한다.
+#     sh 버전은 GitHub Desktop, Git Bash, Ubuntu, macOS에서 모두 동작한다.
+# [!] 외부 명령은 git만 쓴다 (grep, wc, tr 없이). 파일 크기는 스테이지된 내용 기준.
+# [!] 줄 끝은 LF여야 한다. CRLF로 저장되면 첫 줄이 '/bin/sh\r'이 되어 다시 실패한다.
+
+set -eu
+
+branch="$(git symbolic-ref --short -q HEAD || true)"
+
+# rebase 중 등 detached HEAD는 검사하지 않음
+[ -z "$branch" ] && exit 0
+
+# ── 1) 보호 브랜치 ─────────────────────────────────────────────
+if [ "$branch" = "main" ] || [ "$branch" = "develop" ]; then
+  echo "" >&2
+  echo "✖ pre-commit 훅: '$branch' 브랜치에는 직접 커밋할 수 없습니다." >&2
+  echo "  작업 브랜치를 만들고 develop으로 PR을 보내세요." >&2
+  echo "    git switch develop && git pull" >&2
+  echo "    git switch -c feature/<scope>-<기능>     예) feature/interfaces-type" >&2
+  echo "" >&2
+  exit 1
+fi
+
+# ── 2) 브랜치명 형식 (경고만) ───────────────────────────────────
+# 규칙: (feature|fix|docs|chore|test)/<영문 소문자·숫자>(-<영문 소문자·숫자>)*
+branch_ok=1
+case "$branch" in
+  feature/*|fix/*|docs/*|chore/*|test/*) rest="${branch#*/}" ;;
+  *) rest=""; branch_ok=0 ;;
+esac
+if [ "$branch_ok" -eq 1 ]; then
+  case "$rest" in
+    ''|-*|*-|*--*|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*) branch_ok=0 ;;
+  esac
+fi
+if [ "$branch_ok" -eq 0 ]; then
+  echo "⚠ pre-commit 훅 경고: 브랜치명 '$branch'가 규칙과 다릅니다." >&2
+  echo "  feature|fix|docs|chore|test/<scope>-<기능> (영문 소문자 + 하이픈)" >&2
+fi
+
+errors=0
+
+# 스테이지된 파일 목록 (한 줄에 하나). core.quotePath=false: 한글 파일 이름을 그대로 받음
+staged="$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)"
+
+# 줄 단위로 나누고, 파일 이름 속 * ? 가 펼쳐지지 않게 함
+old_ifs="$IFS"
+IFS='
+'
+set -f
+
+# ── 3) 빌드 산출물 ─────────────────────────────────────────────
+# 워크스페이스 위치가 정해지지 않았으므로 어느 깊이에 있든 막는다.
+for f in $staged; do
+  case "$f" in
+    build/*|install/*|log/*|*/build/*|*/install/*|*/log/*)
+      echo "✖ colcon 빌드 산출물은 커밋하지 않습니다: $f" >&2; errors=1 ;;
+  esac
+done
+
+# ── 4) 대용량 파일 ─────────────────────────────────────────────
+limit=$((10 * 1024 * 1024))
+for f in $staged; do
+  # 스테이지된 내용의 크기 (작업 폴더 파일이 아니라 커밋될 내용). 서브모듈 등은 건너뜀
+  size="$(git cat-file -s ":$f" 2>/dev/null)" || continue
+  if [ "$size" -gt "$limit" ]; then
+    echo "✖ 10 MB를 넘는 파일은 커밋하지 않습니다: $f ($((size / 1024 / 1024)) MB)" >&2
+    echo "    → 저장소 밖에서 공유하세요." >&2
+    errors=1
+  fi
+done
+
+set +f
+IFS="$old_ifs"
+
+if [ "$errors" -ne 0 ]; then
+  echo "" >&2
+  echo "  잘못 올린 파일 빼기: git restore --staged <파일>" >&2
+  exit 1
+fi
+
+exit 0

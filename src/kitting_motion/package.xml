@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!--
+  kitting_motion ROS 2 Python 패키지 정보다.
+  현재 코드는 Command Server 연결, 상태 브리지와 안전한 모션 기반을 제공한다.
+-->
+<package format="3">
+  <name>kitting_motion</name>
+  <version>0.1.0</version>
+  <description>FR5 선물 세트 키팅 로봇의 모션·Command Server 연결 패키지</description>
+  <maintainer email="todo@todo.todo">임현진</maintainer>
+  <license>TODO: License declaration</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <!-- ROS 2 노드와 상태 토픽 -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>kitting_interfaces</exec_depend>
+  <!-- wrist3_link -> flange -> tcp 정적 TF -->
+  <exec_depend>tf2_ros_py</exec_depend>
+  <!-- reach.py 의 /compute_ik 서비스 타입. move_group은 별도로 실행한다. -->
+  <exec_depend>moveit_msgs</exec_depend>
+
+  <!-- FAIRINO Command Server 서비스와 상태 메시지 -->
+  <exec_depend>fairino_msgs</exec_depend>
+
+  <!-- 설정 파일 읽기 -->
+  <exec_depend>python3-yaml</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

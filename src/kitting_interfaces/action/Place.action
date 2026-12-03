@@ -1,0 +1,69 @@
+# ==============================================================================
+# Place.action
+# 든 블록이나 상자를 목표 위치에 놓는다
+# (05 상자를 지그에 놓기, 05 끼우기, NG 트레이에 놓기, 보관 자리로 되돌리기).
+# 내려가기 전 '구멍 위' 검사 지점 3의 그리퍼 간격을 결과에 담는다.
+#
+# [연결] 액션 /motion/place.
+#        B(kitting_motion) 제공 → C(kitting_task_manager) 사용.
+# [순서] 피드백 stage는 transit → above_target → descend → release → retreat 순서로
+#        바뀐다. above_target에서 간격이 닫혀 있으면 B는 내려가지 않고
+#        DROPPED_UNKNOWN(203, T5)을 돌려준다.
+# [주의] C는 90초 안에 끝나지 않으면 취소를 요청하고 NODE_TIMEOUT(206)으로 본다
+#        (task.yaml timeouts_s.place, 제안).
+# [주의] 구멍에는 눌러 끼우지 않고 내려 넣는다. 덜 끼움은 끼운 직후 확인이 잡는다.
+# [!] 상수 숫자와 필드 순서를 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
+# [근거] D07 7절 (11/18 확정, TARGET_JIG는 11/24 확정, 8절 17번),
+#        FR-303, D02 7절 T5, I2, P6, D12 6.1
+# ==============================================================================
+
+# ---------------- Goal (요청) ----------------
+# -------- 상수: 놓는 곳 (target_type 값) --------
+# 상자 구멍에 끼운다
+uint8 TARGET_HOLE=0
+# NG 트레이에 놓는다
+uint8 TARGET_NG_TRAY=1
+# 보관 자리로 되돌려 놓는다 (P6)
+uint8 TARGET_SHELF_SLOT=2
+# 꺼낸 상자를 작업대 지그에 놓는다 (05 처음, 11/24 확정).
+# target_pose는 비우고 B가 cell.yaml의 box_jig 자세를 쓴다
+uint8 TARGET_JIG=3
+
+# -------- 필드 --------
+# 놓는 곳. 위 상수 중 하나
+uint8 target_type
+
+# 끼울 구멍 번호. TARGET_HOLE일 때만 쓴다
+int8 hole_index
+
+# 되돌려 놓을 자리. 범위 S1 ~ S9. TARGET_SHELF_SLOT일 때만 쓴다
+string slot_id
+
+# 목표 자세. base_link 기준, 위치 m.
+#   TARGET_HOLE        구멍 중심 (LocateBox의 HoleTarget.pose).
+#                      손가락 끝은 가이드 벽 위와 이웃 블록 위 중 높은 쪽보다
+#                      1 ~ 3 mm 위에서 놓는다 (떨어뜨려 넣기, 11/24 확정, D12 6.1)
+#   TARGET_SHELF_SLOT  집기 전에 관찰한 top_pose (블록이 원래 있던 윗면 위치, D10 5.3)
+#   TARGET_JIG         비워 둔다 (B가 cell.yaml의 box_jig 자세를 쓴다)
+geometry_msgs/Pose target_pose
+
+# 놓는 방향. 단위 rad. TARGET_HOLE이면 구멍의 긴 축 방향 (HoleTarget.yaw)
+float32 yaw
+
+# 들고 있는 것의 예상 간격. 단위 mm. 블록은 모두 25이다. TARGET_JIG는 벽 두께
+float32 expected_width_mm
+---
+# ---------------- Result (결과) ----------------
+# 결과 코드 (ResultCode.msg). 다음 중 하나이다.
+#   OK(0)                 놓고 물러남
+#   DROPPED_UNKNOWN(203)  T5 구멍 위에서 간격이 닫혀 있음 (즉시 정지)
+#   PROTECTIVE_STOP(202)  I2 하강 중 충돌 감지 (즉시 정지)
+#   MOTION_FAILED(208), CANCELED(209), SOFT_ESTOP(210)
+uint16 code
+
+# 내려가기 전 '구멍 위'에서 읽은 그리퍼 간격 (검사 지점 3)
+GripState grip_above_target
+---
+# ---------------- Feedback (피드백) ----------------
+# 진행 단계 이름. transit, above_target, descend, release, retreat 중 하나
+string stage

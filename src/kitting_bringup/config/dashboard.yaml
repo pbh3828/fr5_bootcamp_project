@@ -1,0 +1,52 @@
+# 대시보드 표시 설정이다. 관절 데이터는 rad이며 로봇 제어 IP는 사용하지 않는다 (D06).
+# [이력] 11-25 Codex 신규 → 로컬 표시 서버 및 FR5 관절 수신 기본값
+host: '127.0.0.1'
+port: 8000
+joint_topic: /joint_states
+broadcast_hz: 10
+stale_timeout_s: 2.0
+joint_names: [j1, j2, j3, j4, j5, j6]
+# 화면 모델 주소. /api/robot-model.urdf 는 서버가 아래 순정 URDF 에 그리퍼·카메라·셀 물건을 붙여
+# 요청마다 새로 만든다 (kitting_dashboard cell_model.py). 값은 cell.yaml·hand_eye.yaml 에서 읽으므로
+# cell.yaml 을 고치면 화면 모델도 같이 바뀐다. 순정 팔만 보려면 model_url 에 base_model_url 값을 넣는다.
+#! [이력] 12-02 문강호 model_url 순정 URDF -> /api/robot-model.urdf, base_model_url 추가
+#   [주의] robot_state_publisher(kitting.launch)는 계속 순정 URDF 를 읽는다. 붙인 링크는 화면에만 있다
+model_url: /api/robot-model.urdf
+base_model_url: /assets/robots/fr5/fairino_description/urdf/fairino5_v6.urdf
+model_packages:
+  fairino_description: /assets/robots/fr5/fairino_description
+
+# [이력] 11-25 Codex 신규 → C922 ROS 영상 수신 상태와 영상 서버 연결 설정
+webcam_topic: /webcam/image_raw
+video_port: 8080
+webcam_timeout_s: 2.0
+webcam_publish_fps: 10
+webcam_jpeg_quality: 80
+webcam_request_timeout_s: 2.5
+webcam_status_interval_s: 1.0
+
+# [이력] 11-30 박봉현 신규 → D435 손목 카메라 영상 (D11 5절 'D435 영상', FR-603)
+# 영상은 web_video_server(video_port)가 MJPEG 로 보낸다. 서버는 camera_info 로 수신 여부만 본다.
+# 토픽 이름은 vision.yaml color_topic·info_topic 과 같게 둔다 (11-26 realsense2_camera 4.59.2 실물 확인).
+realsense_color_topic: /camera/camera/color/image_raw
+realsense_info_topic: /camera/camera/color/camera_info
+# A 의 판정 그림 (vision.yaml publish_debug_image: true 일 때만 나온다). 서비스 요청 하나에 한 장이라
+# 정지 화면처럼 보인다. 12-02 부터 화면 버튼은 이 토픽을 쓰지 않는다 (판정 그림은 [실시간 검출] 에
+# 2초 동안 나온다). /api/realsense-config 에는 그대로 실어 둔다
+#! [이력] 12-02 문강호 화면에서 [검출 표시 켜기] 버튼을 [실시간 검출] 로 바꿈
+realsense_debug_topic: /vision/debug_image
+# [실시간 검출] 을 누르면 보여 줄 A 의 실시간 검출 영상. 컬러 영상(보통 15 장/s)마다 색 블록 상자,
+# 상자 마커와 구멍 경계, 기준 마커 표시를 얹는다. 표시는 vision.yaml processing.live_view_hz
+# (보통 2 Hz) 로 새로 고쳐진다 (kitting_vision live_view.py). 서비스가 끝나면 그 판정 그림도
+# 2초 동안 이 토픽으로 나온다
+#! [이력] 12-02 문강호 키 추가 (리얼센스 칸 보기 버튼: 원본 / 실시간 검출)
+realsense_live_topic: /vision/live_image
+# 이 시간 넘게 camera_info 가 안 오면 끊김 (초). D11 3절: 2초
+realsense_timeout_s: 2.0
+realsense_jpeg_quality: 70
+
+# record 페이지가 읽는 kitting_recorder 기록 폴더 (kitting.db, images/). recorder 의 data_dir 와 같아야 한다.
+# kitting.launch.py 로 띄우면 recorder_data_dir 값이 환경 변수 KITTING_RECORD_DIR 로 들어와 이 값보다 먼저 쓰인다.
+# 대시보드만 따로 띄울 때(run_dashboard.sh) 이 값을 쓴다
+#! [이력] 12-03 문강호 키 추가 (record 페이지 연결)
+record_data_dir: ~/kitting_data

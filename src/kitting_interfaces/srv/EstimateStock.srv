@@ -1,0 +1,35 @@
+# ==============================================================================
+# EstimateStock.srv
+# 관찰 자세 하나에서 보이는 자리들의 재고를 잰다
+# (05 처음의 높은 곳 전체 보기(SHELF_VIEW_ALL, 주문마다 한 번), SC-03 재고파악).
+#
+# [연결] 서비스 /vision/estimate_stock.
+#        A(kitting_vision) 제공 → C(kitting_task_manager) 사용.
+# [순서] C가 GoPose로 로봇을 view_name 자세에 보낸 뒤 부른다.
+#        먼저 SHELF_VIEW_ALL에서 전체를 재고, LEVEL_UNKNOWN인 자리만
+#        SLOT_VIEW_Sn에서 다시 잰다 (D10 7.5).
+# [주의] C는 5초 안에 응답이 없으면 NODE_TIMEOUT(206)으로 본다. 재고 스캔 전체의
+#        시간 제한은 120초이다 (task.yaml timeouts_s.scan, 제안).
+# [!] 필드 순서와 타입을 바꾸지 않는다. 바꾸려면 D07을 먼저 고치고 4명에게 알린다.
+# [근거] D07 6.1 (11/18 확정, 전체 보기는 11/24 확정), FR-205, FR-206, D02 6절
+# ==============================================================================
+
+# ---------------- 요청 ----------------
+# 지금 로봇이 있는 관찰 자세의 이름 (cell.yaml).
+#   SHELF_VIEW_ALL    보관 테이블 전체를 한 화면에 봄
+#   SLOT_VIEW_Sn      자리 하나를 가까이서 봄. 예: SLOT_VIEW_S3
+string view_name
+
+# 이 자세에서 잴 자리. 비우면 그 자세에서 보이는 모든 자리를 잰다
+string[] slot_ids
+---
+# ---------------- 응답 ----------------
+# 결과 코드 (ResultCode.msg). 호출 자체의 결과이다
+uint16 code
+
+# 자리별 재고. source는 scan이다.
+# 가려졌거나 판정이 애매한 자리는 level = LEVEL_UNKNOWN으로 돌려준다
+SlotStock[] slots
+
+# 자리 밖에 떨어진 블록의 자세. base_link 기준. 없으면 빈 배열
+geometry_msgs/Pose[] stray_blocks

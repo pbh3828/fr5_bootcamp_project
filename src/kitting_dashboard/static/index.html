@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MakingRobot | Main</title>
+<link rel="stylesheet" href="./css/style.css?v=20261130-d435">
+</head>
+<body class="main-page">
+<!-- 서버와 관절 수신 상태를 표시한다. 영상과 정지 명령은 미연결이다. -->
+<header class="topbar">
+<nav class="navigation" aria-label="화면 이동"><a href="./index.html" aria-current="page">main</a><a href="./camera.html">camera</a><a href="./record.html">record</a></nav>
+<ul class="connections" aria-label="서버 및 관절 수신 상태">
+<li id="server-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">서버</span></li><li id="joint-connection" data-state="WAITING"><span class="status-dot"></span><span class="connection-label">관절 대기</span></li><li id="realsense-connection" data-state="WAITING"><span class="status-dot"></span>리얼센스</li><li id="webcam-connection" data-state="WAITING"><span class="status-dot"></span>cctv</li>
+</ul>
+<button class="estop" type="button" title="로봇 정지 (화면 E-stop)">E-stop</button>
+</header>
+<!-- 서버 연결 전에는 배치와 페이지 이동만 제공한다. -->
+<main class="dashboard" aria-label="Main 대시보드"><div class="panels"><section class="panel order-panel">
+<h1>주문</h1>
+<fieldset class="set-selector">
+<legend>세트 선택</legend>
+<div class="set-options">
+<!-- 베이직 세트는 지금 선택할 수 없게 막아 둔다. 다시 열려면 disabled 와 is-locked 를 지운다. -->
+<label class="set-option is-locked">
+<input type="radio" name="order-set" value="basic" disabled>
+<span class="set-card"><span class="set-check" aria-hidden="true">✓</span><strong>Basic</strong><span>베이직</span></span>
+</label>
+<label class="set-option">
+<input type="radio" name="order-set" value="premium">
+<span class="set-card"><span class="set-check" aria-hidden="true">✓</span><strong>Premium</strong><span>프리미엄</span></span>
+</label>
+</div>
+<p class="set-help">주문할 세트를 선택해 주세요.</p>
+</fieldset>
+<form id="basic-order" class="basic-order" hidden>
+<div class="order-section-heading"><h2>베이직 구성</h2><span>총 9개</span></div>
+<p class="order-description">상품별 수량을 선택해 주세요. 참치 6개 · 햄 2개 · 기름 1개</p>
+<fieldset class="quantity-group" data-limit="6"><legend>참치 <span data-group-target>총 6개</span></legend><div class="quantity-row"><label for="tuna-0">살코기 참치</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="살코기 참치 수량 줄이기">−</button><input id="tuna-0" name="tuna-0" data-item="1x1_yellow" type="number" min="0" max="6" step="1" value="0" required aria-describedby="tuna-total"><button type="button" data-step="1" aria-label="살코기 참치 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="tuna-1">고추 참치</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="고추 참치 수량 줄이기">−</button><input id="tuna-1" name="tuna-1" data-item="1x1_purple" type="number" min="0" max="6" step="1" value="0" required aria-describedby="tuna-total"><button type="button" data-step="1" aria-label="고추 참치 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="tuna-2">야채 참치</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="야채 참치 수량 줄이기">−</button><input id="tuna-2" name="tuna-2" data-item="1x1_orange" type="number" min="0" max="6" step="1" value="0" required aria-describedby="tuna-total"><button type="button" data-step="1" aria-label="야채 참치 수량 늘리기">+</button></div></div>
+<p id="tuna-total" class="quantity-total" aria-live="polite">0 / 6개 · 6개 더 선택해 주세요</p></fieldset><fieldset class="quantity-group" data-limit="2"><legend>햄 <span data-group-target>총 2개</span></legend><div class="quantity-row"><label for="ham-0">오리지널 햄</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="오리지널 햄 수량 줄이기">−</button><input id="ham-0" name="ham-0" data-item="1x2_yellow" type="number" min="0" max="2" step="1" value="0" required aria-describedby="ham-total"><button type="button" data-step="1" aria-label="오리지널 햄 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="ham-1">저염 햄</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="저염 햄 수량 줄이기">−</button><input id="ham-1" name="ham-1" data-item="1x2_purple" type="number" min="0" max="2" step="1" value="0" required aria-describedby="ham-total"><button type="button" data-step="1" aria-label="저염 햄 수량 늘리기">+</button></div></div>
+<div class="quantity-row"><label for="ham-2">치즈 햄</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="치즈 햄 수량 줄이기">−</button><input id="ham-2" name="ham-2" data-item="1x2_orange" type="number" min="0" max="2" step="1" value="0" required aria-describedby="ham-total"><button type="button" data-step="1" aria-label="치즈 햄 수량 늘리기">+</button></div></div>
+<p id="ham-total" class="quantity-total" aria-live="polite">0 / 2개 · 2개 더 선택해 주세요</p></fieldset><fieldset class="quantity-group" data-limit="1"><legend>기름 <span data-group-target>총 1개</span></legend><div class="quantity-row"><label for="oil-0">참기름</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="참기름 수량 줄이기">−</button><input id="oil-0" name="oil-0" data-item="2x2_red" type="number" min="0" max="1" step="1" value="0" required aria-describedby="oil-total"><button type="button" data-step="1" aria-label="참기름 수량 늘리기">+</button></div></div>
+<div class="quantity-row is-unused" title="지금은 사용하지 않는 품목입니다"><label for="oil-1">들기름 <small>사용 안 함</small></label><div class="quantity-control"><button type="button" data-step="-1" aria-label="들기름 수량 줄이기" disabled>−</button><input id="oil-1" name="oil-1" data-item="2x2_blue" data-unused="true" type="number" min="0" max="0" step="1" value="0" disabled aria-describedby="oil-total"><button type="button" data-step="1" aria-label="들기름 수량 늘리기" disabled>+</button></div></div>
+<div class="quantity-row"><label for="oil-2">식용유</label><div class="quantity-control"><button type="button" data-step="-1" aria-label="식용유 수량 줄이기">−</button><input id="oil-2" name="oil-2" data-item="2x2_green" type="number" min="0" max="1" step="1" value="0" required aria-describedby="oil-total"><button type="button" data-step="1" aria-label="식용유 수량 늘리기">+</button></div></div>
+<p id="oil-total" class="quantity-total" aria-live="polite">0 / 1개 · 1개 더 선택해 주세요</p></fieldset><div class="order-selection-footer"><output id="selection-count" aria-live="polite">0 / 9개 선택</output><button type="reset">선택 초기화</button></div>
+<button id="confirm-selection" class="confirm-selection" type="submit" disabled>선택 완료</button>
+<p id="selection-confirmation" class="selection-confirmation" role="status" hidden></p>
+<p id="order-status" class="order-status" role="status" hidden></p>
+<p class="order-demo-note">선택 완료를 누르면 작업관리자에 주문이 전송되고 로봇이 작업을 시작합니다.</p>
+</form>
+
+</section><section class="panel task-panel" aria-labelledby="task-title">
+<div class="task-heading"><h2 id="task-title">작업현황</h2><span id="task-badge" class="task-badge" data-state="WAITING"><span aria-hidden="true"></span><em>연결 대기</em></span></div>
+<div class="task-content">
+<div class="task-order-meta"><span>주문 번호 <strong id="task-order-id">—</strong></span><span>세트 <strong id="task-set">미접수</strong></span></div>
+<div class="task-current"><span class="task-eyebrow">현재 작업</span><h3 id="task-current-title">주문을 기다리고 있어요</h3><p id="task-current-text">주문이 접수되면 포장 상태가 여기에 표시됩니다.</p></div>
+<div class="task-progress-heading"><strong>전체 진행률</strong><span id="task-progress-text">0% <small>· 0 / —개</small></span></div>
+<div id="task-progress" class="task-progress-track" role="progressbar" aria-label="전체 포장 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+<div class="task-items" aria-label="품목별 포장 현황">
+<div><span>참치</span><strong data-size="1x1">0 <small>/ —개</small></strong></div>
+<div><span>햄</span><strong data-size="1x2">0 <small>/ —개</small></strong></div>
+<div><span>기름</span><strong data-size="2x2">0 <small>/ —개</small></strong></div>
+</div>
+<ol id="task-stages" class="task-stages" aria-label="포장 작업 단계"><li><span>1</span>주문 접수</li><li><span>2</span>재고 파악</li><li><span>3</span>작업 로딩</li><li><span>4</span>포장</li><li><span>5</span>품질 검사</li><li><span>6</span>완료</li></ol>
+<div class="task-metrics">
+<div class="task-success"><span>포장 성공률</span><strong>—<small>%</small></strong><p>성공 시도 / 전체 시도 · 데이터 대기</p></div>
+<div class="task-elapsed"><span>경과 시간</span><strong id="task-elapsed">— : —</strong></div>
+</div>
+<p id="task-note" class="task-demo-note">작업관리자 연결 확인 중…</p>
+</div>
+</section><section class="panel inventory-panel" aria-labelledby="inventory-title">
+<div class="inventory-heading"><h2 id="inventory-title">재고</h2><span id="inventory-badge" class="inventory-badge" data-state="WAITING"><span aria-hidden="true"></span><em>데이터 대기</em></span></div>
+<div class="inventory-content">
+<div class="inventory-intro"><h3>선반 재고</h3><p>비전에서 확인한 상품별 수량입니다.</p></div>
+<div class="inventory-categories"><section class="inventory-category" aria-label="참치 재고"><h4>참치<span>3종</span></h4><dl><div class="inventory-product" data-item="1x1_yellow"><dt>살코기 참치</dt><dd>—<span>개</span></dd></div><div class="inventory-product" data-item="1x1_purple"><dt>고추 참치</dt><dd>—<span>개</span></dd></div><div class="inventory-product" data-item="1x1_orange"><dt>야채 참치</dt><dd>—<span>개</span></dd></div></dl></section><section class="inventory-category" aria-label="햄 재고"><h4>햄<span>3종</span></h4><dl><div class="inventory-product" data-item="1x2_yellow"><dt>오리지널 햄</dt><dd>—<span>개</span></dd></div><div class="inventory-product" data-item="1x2_purple"><dt>저염 햄</dt><dd>—<span>개</span></dd></div><div class="inventory-product" data-item="1x2_orange"><dt>치즈 햄</dt><dd>—<span>개</span></dd></div></dl></section><section class="inventory-category" aria-label="기름 재고"><h4>기름<span>3종</span></h4><dl><div class="inventory-product" data-item="2x2_red"><dt>참기름</dt><dd>—<span>개</span></dd></div><div class="inventory-product is-unused" data-item="2x2_blue" data-unused="true"><dt>들기름</dt><dd>사용 안 함</dd></div><div class="inventory-product" data-item="2x2_green"><dt>식용유</dt><dd>—<span>개</span></dd></div></dl></section></div>
+<div class="inventory-updated"><span>마지막 확인</span><strong id="inventory-updated">—</strong></div>
+<p id="inventory-note" class="inventory-note">작업관리자가 재고를 발행하면 수량이 표시됩니다.</p>
+</div>
+</section></div><div class="main-lower-panels"><section class="log-panel task-log-panel" aria-labelledby="task-log-title"><div class="task-log-head"><h2 id="task-log-title">로그</h2><span class="task-log-live" data-state="WAITING"><span aria-hidden="true"></span><em>연결 대기</em></span><div class="task-log-filter" role="group" aria-label="로그 등급 거르기"><button type="button" data-filter="ALL" aria-pressed="true">전체 <b>0</b></button><button type="button" data-filter="WARN" aria-pressed="false">경고 <b>0</b></button><button type="button" data-filter="HALT" aria-pressed="false">정지 <b>0</b></button></div></div><ol id="task-log" class="task-log" aria-live="polite"></ol></section><section id="operator-prompt" class="operator-panel" data-active="false" aria-labelledby="operator-prompt-title" aria-live="assertive"><div class="operator-panel-head"><h2 id="operator-prompt-title">관리자 확인</h2><span id="operator-prompt-code" class="operator-panel-code"></span></div><p id="operator-prompt-idle" class="operator-panel-idle">로봇이 멈추면 여기에 확인 창이 뜹니다.</p><div id="operator-prompt-body" class="operator-panel-body" hidden><dl class="operator-panel-lines"><div><dt>위치</dt><dd id="operator-prompt-where">—</dd></div><div><dt>원인</dt><dd id="operator-prompt-cause">—</dd></div><div><dt>할 일</dt><dd id="operator-prompt-text">—</dd></div></dl><label id="operator-prompt-area" class="operator-panel-area" hidden><input id="operator-prompt-clear" type="checkbox"> 작업 영역에 사람이 없음을 확인했습니다</label><div id="operator-prompt-buttons" class="operator-panel-buttons"></div><p id="operator-prompt-status" class="operator-panel-status" role="status"></p></div></section></div></main>
+<script src="./js/task_status.js?v=2" defer></script>
+<script src="./js/task_log.js?v=2" defer></script>
+<script src="./js/order.js?v=2" defer></script>
+<script src="./js/connection_status.js" defer></script>
+<script src="./js/estop.js" defer></script>
+</body>
+</html>

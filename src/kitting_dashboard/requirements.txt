@@ -1,0 +1,4 @@
+# Python 3.10 및 ROS 2 Humble에서 사용하는 웹 런타임이다.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+PyYAML>=5.4
