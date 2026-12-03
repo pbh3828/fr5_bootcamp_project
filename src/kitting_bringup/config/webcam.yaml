@@ -164,6 +164,78 @@ kitting_webcam:
     purple_s_min: 50
     purple_v_min: 40
 
+# ==============================================================================
+# 사람 감지 정지 (kitting_webcam person_guard 노드)
+# [이력] 12-03 박봉현 신규 (문서 밖 추가)
+# 웹캠 영상에서 YOLO 로 사람을 찾아, 작업 중(RUNNING)에 작업 영역(ROI) 안에서 기준 신뢰도 이상인
+# 사람이 연속으로 보이면 /motion/emergency_stop (화면 E-stop 과 같은 정지)을 부른다.
+# 다시 움직이려면 대시보드 관리자 확인 칸의 [정지 해제]를 누른다 (자동 해제 없음).
+# [!] 인증된 안전 장치가 아니다. 본체 비상정지가 1차 안전 수단이다.
+# 켜는 법: 아래 enabled: true + bringup 에 person_guard:=true
+# 맞추는 법: /person_guard/image 영상(웹 영상 서버 :8080)을 보며 roi_ratio·confidence 를 고친다.
+#   빨간 상자 = 정지 대상(ROI 안, 기준 이상), 초록 상자 = 무시, 주황 테두리 = 감시 중 ROI
+# ==============================================================================
+kitting_person_guard:
+  ros__parameters:
+    # 기능 켜기. false 면 노드는 떠도 아무것도 하지 않는다
+    # [이력] 12-03 박봉현 신규 → false (시연 전 맞춰 본 뒤 true)
+    # [이력] 12-03 박봉현 false → true (실물에서 ROI·신뢰도 맞춰 보기)
+    enabled: true
+
+    # YOLO 모델 파일. 0번 클래스가 person 인 COCO 모델이어야 한다 (ultralytics yolo11n.pt, AGPL-3.0)
+    # 상대 경로면 설치 폴더 share/kitting_webcam → 소스 src/kitting_webcam → 홈 순서로 찾는다.
+    # 파일은 src/kitting_webcam/models/ 에 두고 colcon build 하면 설치 폴더로 복사된다.
+    # [이력] 12-03 박봉현 신규 → ~/yolo11n.pt
+    # [이력] 12-03 박봉현 ~/yolo11n.pt → models/yolo11n.pt (프로젝트 안 파일, 다른 PC 에서도 그대로)
+    model_path: models/yolo11n.pt
+
+    # 추론 장치. GPU 가 없으면 cpu
+    # [이력] 12-03 박봉현 신규 → cuda:0
+    device: cuda:0
+
+    # 이 신뢰도 이상인 사람만 정지 대상으로 센다 (0 ~ 1)
+    # [이력] 12-03 박봉현 신규 → 0.6
+    confidence: 0.6
+
+    # 정지 대상이 이 프레임 수만큼 이어져야 정지한다 (오탐 방지). 10 Hz 면 3 프레임 = 약 0.3초
+    # [이력] 12-03 박봉현 신규 → 3
+    consecutive_frames: 3
+
+    # 작업 영역. 화면 비율 [x1, y1, x2, y2] (왼쪽 위 0,0 / 오른쪽 아래 1,1). 사람 상자가 이 영역과 겹치면 센다
+    # [이력] 12-03 박봉현 신규 → 화면 전체 (실물 보고 줄일 것)
+    roi_ratio: [0.0, 0.0, 1.0, 1.0]
+
+    # 이 작업 상태일 때만 감시한다 (IDLE, RUNNING, WAITING_OPERATOR, WAITING_RESTOCK,
+    # SCANNING_INVENTORY, DONE, ABORTED). 대기·보충 중에는 사람이 일부러 들어가므로 넣지 않는다
+    # [이력] 12-03 박봉현 신규 → [RUNNING]
+    # [이력] 12-03 박봉현 [RUNNING] → [IDLE, RUNNING] (맞춰 보는 동안 주문 대기 중에도 감시.
+    #         끝나면 [RUNNING] 으로 되돌린다. IDLE 에서 멈추면 ros2 service call /motion/reset_stop 으로 푼다)
+    # [이력] 12-03 박봉현 [IDLE, RUNNING] → [RUNNING] (맞춰 보기 끝. 주문 대기 중에는 감시하지 않음)
+    watch_states: [RUNNING]
+
+    # 주문을 처리할 때만 감시할지 (/task/state 의 order_id 가 있을 때). true 면 자가 점검(RUNNING 이지만
+    # 주문 번호 없음)에서는 멈추지 않는다
+    # [이력] 12-03 박봉현 신규 → true (자가 점검 중에는 멈추지 않게)
+    watch_only_with_order: true
+
+    # 작업관리자가 없을 때(task_manager:=false, pick_place 단일 동작) 에도 감시할지
+    # [이력] 12-03 박봉현 신규 → false
+    watch_without_task_manager: false
+
+    # 초당 판단 횟수. 웹캠 publish_fps(10) 보다 크게 해도 의미 없다
+    # [이력] 12-03 박봉현 신규 → 10.0
+    process_hz: 10.0
+
+    # 이보다 오래된 영상으로는 판단하지 않는다 (초)
+    # [이력] 12-03 박봉현 신규 → 1.0
+    frame_max_age_s: 1.0
+
+    # 확인용 영상 /person_guard/image 를 낼지
+    # [이력] 12-03 박봉현 신규 → true
+    publish_debug_image: true
+
+    image_topic: /webcam/image_raw
+
 web_video_server:
   ros__parameters:
     # 같은 네트워크의 다른 PC에서도 영상을 받을 수 있게 한다.
