@@ -44,3 +44,9 @@ realsense_live_topic: /vision/live_image
 # 이 시간 넘게 camera_info 가 안 오면 끊김 (초). D11 3절: 2초
 realsense_timeout_s: 2.0
 realsense_jpeg_quality: 70
+
+# record 페이지가 읽는 kitting_recorder 기록 폴더 (kitting.db, images/). recorder 의 data_dir 와 같아야 한다.
+# kitting.launch.py 로 띄우면 recorder_data_dir 값이 환경 변수 KITTING_RECORD_DIR 로 들어와 이 값보다 먼저 쓰인다.
+# 대시보드만 따로 띄울 때(run_dashboard.sh) 이 값을 쓴다
+#! [이력] 12-03 문강호 키 추가 (record 페이지 연결)
+record_data_dir: ~/kitting_data
