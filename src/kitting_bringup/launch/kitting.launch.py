@@ -24,6 +24,8 @@ mode:=real 이면 지금까지 올라온 실물 노드를 띄운다 (11-27: 손�
   recorder           기록 노드 실행 여부 (default: true)
   recorder_data_dir  DB·보고서·영상 저장 폴더 (default: ~/kitting_data). 대시보드 record 페이지도 이 폴더를 읽는다
   webcam             mode:=real 에서 C922 고정 웹캠을 띄울지 (default: true)
+  person_guard       mode:=real·webcam:=true 에서 사람 감지 정지(kitting_webcam person_guard)를 띄울지
+                     (default: false). 켜도 webcam.yaml kitting_person_guard.enabled 가 false 면 감시하지 않는다
   robot_state_publisher
                      mode:=real 에서 로봇 관절 TF(base_link → wrist3_link)를 낼지 (default: true)
                      MoveIt(move_group) launch 가 같은 TF 를 내게 되면 false 로 둔다
@@ -270,6 +272,7 @@ def generate_launch_description() -> LaunchDescription:
     recorder_data_dir = LaunchConfiguration("recorder_data_dir")
     camera = LaunchConfiguration("camera")
     webcam = LaunchConfiguration("webcam")
+    person_guard = LaunchConfiguration("person_guard")
     robot_state_publisher = LaunchConfiguration("robot_state_publisher")
     video_server = LaunchConfiguration("video_server")
     dashboard = LaunchConfiguration("dashboard")
@@ -338,6 +341,12 @@ def generate_launch_description() -> LaunchDescription:
             description="mode:=real 에서 C922 고정 웹캠(kitting_webcam)을 띄울지",
         ),
         DeclareLaunchArgument(
+            "person_guard",
+            default_value="false",
+            choices=["true", "false"],
+            description="mode:=real·webcam:=true 에서 사람 감지 정지 노드를 띄울지 (12-03)",
+        ),
+        DeclareLaunchArgument(
             "video_server",
             default_value="true",
             choices=["true", "false"],
@@ -384,6 +393,12 @@ def generate_launch_description() -> LaunchDescription:
     # C922 고정 웹캠은 실물 모드에서 webcam:=true 일 때만 띄운다.
     is_real_webcam = IfCondition(
         PythonExpression(["'", mode, "' == 'real' and '", webcam, "' == 'true'"])
+    )
+    # 사람 감지 정지는 실물 모드·웹캠이 켜져 있고 person_guard:=true 일 때만 (12-03)
+    is_real_person_guard = IfCondition(
+        PythonExpression(
+            ["'", mode, "' == 'real' and '", webcam, "' == 'true' and '", person_guard, "' == 'true'"]
+        )
     )
     # 실물 모드에서 motion:=true 일 때만 motion_node 를 띄운다 (fake 모드에는 fake_motion 이 뜬다)
     is_real_motion = IfCondition(
@@ -510,6 +525,14 @@ def generate_launch_description() -> LaunchDescription:
                     "start_video_server": "false",
                 }.items(),
                 condition=is_real_webcam,
+            ),
+            # W·D: 사람 감지 정지 (12-03 박봉현). 작업 중 작업 영역에 사람이 보이면 /motion/emergency_stop
+            Node(
+                package="kitting_webcam",
+                executable="person_guard",
+                output="screen",
+                parameters=[PathJoinSubstitution([config_dir, "webcam.yaml"])],
+                condition=is_real_person_guard,
             ),
             LogInfo(
                 condition=is_real,
